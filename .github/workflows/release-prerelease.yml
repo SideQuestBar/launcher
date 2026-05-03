@@ -1,0 +1,152 @@
+# Publishes a GitHub pre-release with a Linux AppImage for every commit on master.
+#
+# Two artefacts get published from each run:
+#   1. A rolling timestamped release (`prerelease-<sha>`) - kept for 10 builds
+#      so users can grab a specific commit.
+#   2. A stable "rolling-prerelease" release that mirrors the latest build -
+#      the auto-updater on the `prerelease` channel hits this fixed URL. The
+#      tag is recreated (deleted + reuploaded) every run so the URL is
+#      stable while the underlying commit rotates.
+name: Pre-release
+
+on:
+  push:
+    branches: [master]
+
+concurrency:
+  group: prerelease-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+jobs:
+  prerelease:
+    name: Build and publish pre-release
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - name: Set up build environment
+        uses: ./.github/actions/setup-build
+
+      - name: Compute pre-release tag
+        id: tag
+        run: |
+          short_sha="${GITHUB_SHA::7}"
+          echo "tag=prerelease-${short_sha}" >> "$GITHUB_OUTPUT"
+          echo "short_sha=${short_sha}" >> "$GITHUB_OUTPUT"
+
+      - name: Build Tauri application
+        env:
+          # See .github/workflows/release.yml for what these secrets are and
+          # how to generate them. Pre-releases are signed with the same key
+          # so a cabinet on the `prerelease` channel can upgrade itself.
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: bun run tauri:build
+
+      - name: Verify AppImage was produced
+        run: |
+          shopt -s nullglob
+          appimages=(src-tauri/target/release/bundle/appimage/*.AppImage)
+          if [ ${#appimages[@]} -eq 0 ]; then
+            echo "::error::No AppImage found in src-tauri/target/release/bundle/appimage/"
+            ls -la src-tauri/target/release/bundle/appimage/ || true
+            exit 1
+          fi
+          echo "Built AppImages:"
+          printf '  %s\n' "${appimages[@]}"
+
+      - name: Generate latest.json updater manifest
+        run: |
+          set -euo pipefail
+          # The "version" in a pre-release manifest is the package version
+          # plus a `-prerelease.<sha>` suffix so the updater's semver
+          # comparison still treats it as newer than the installed version
+          # (or older if the user has just installed a stable build that
+          # happens to share the same X.Y.Z).
+          pkg_version=$(jq -r '.version' package.json)
+          version="${pkg_version}-prerelease.${{ steps.tag.outputs.short_sha }}"
+          bundle_dir=src-tauri/target/release/bundle/appimage
+          appimage=$(ls "${bundle_dir}"/*.AppImage | head -n1)
+          sig_file="${appimage}.sig"
+          if [ ! -f "${sig_file}" ]; then
+            echo "::error::Signature file ${sig_file} not found. Did the build receive TAURI_SIGNING_PRIVATE_KEY?"
+            exit 1
+          fi
+          signature=$(cat "${sig_file}")
+          appimage_name=$(basename "${appimage}")
+          # Both endpoints download the same AppImage; the difference is
+          # which manifest the updater hits. The rolling-prerelease tag is
+          # what cabinets on the `prerelease` channel hit at boot.
+          download_url="https://github.com/${GITHUB_REPOSITORY}/releases/download/rolling-prerelease/${appimage_name}"
+          pub_date=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+
+          cat > latest.json <<EOF
+          {
+            "version": "${version}",
+            "notes": "Pre-release built from commit ${{ steps.tag.outputs.short_sha }}. See https://github.com/${GITHUB_REPOSITORY}/commit/${GITHUB_SHA} for details.",
+            "pub_date": "${pub_date}",
+            "platforms": {
+              "linux-x86_64": {
+                "signature": "${signature}",
+                "url": "${download_url}"
+              }
+            }
+          }
+          EOF
+          echo "Generated latest.json:"
+          cat latest.json
+
+      - name: Publish timestamped pre-release
+        uses: softprops/action-gh-release@153bb8e04406b158c6c84fc1615b65b24149a1fe # v2.6.1
+        with:
+          tag_name: ${{ steps.tag.outputs.tag }}
+          name: "Pre-release ${{ steps.tag.outputs.short_sha }}"
+          prerelease: true
+          make_latest: "false"
+          files: |
+            src-tauri/target/release/bundle/appimage/*.AppImage
+            src-tauri/target/release/bundle/appimage/*.AppImage.sig
+
+      - name: Refresh rolling-prerelease release
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          # Delete the existing rolling-prerelease release (and its tag) so
+          # the next publish step creates a fresh one at the current SHA.
+          # The updater's URL only depends on the tag name, not the SHA the
+          # tag points at, so this is transparent to clients.
+          if gh release view rolling-prerelease >/dev/null 2>&1; then
+            gh release delete rolling-prerelease --yes --cleanup-tag
+          fi
+
+      - name: Publish rolling-prerelease release
+        uses: softprops/action-gh-release@153bb8e04406b158c6c84fc1615b65b24149a1fe # v2.6.1
+        with:
+          tag_name: rolling-prerelease
+          name: "Rolling pre-release (latest)"
+          body: |
+            This release is automatically overwritten on every push to `master`.
+            It carries the same AppImage as the most recent `prerelease-<sha>` build.
+            The auto-updater on the `prerelease` channel hits this release's
+            `latest.json` to find new builds.
+          prerelease: true
+          make_latest: "false"
+          files: |
+            src-tauri/target/release/bundle/appimage/*.AppImage
+            src-tauri/target/release/bundle/appimage/*.AppImage.sig
+            latest.json
+
+      - name: Prune old pre-releases (keep latest 10)
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release list --limit 100 --json tagName,isPrerelease \
+            | jq -r '[.[] | select(.isPrerelease and (.tagName | test("^prerelease-"))) | .tagName] | .[10:][]' \
+            | xargs -r -I {} gh release delete {} --yes --cleanup-tag

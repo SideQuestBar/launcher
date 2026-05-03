@@ -1,0 +1,436 @@
+# MQTT configuration (optional - remove this section to disable MQTT)
+mqtt:
+  host: "127.0.0.1"
+  port: 1883                   # optional, default 1883
+#   username: "user"          # optional
+#   password: "pass"          # optional
+#   machine_id: "cab-01"      # optional, falls back to system hostname
+  topic_prefix: "gamestation"  # optional, base prefix; default "gamestation"
+  qos: 1                       # optional, default 1 (one of 0/1/2)
+  discovery: false             # optional, publish Home Assistant MQTT-Discovery
+  discovery_prefix: "homeassistant"  # optional, only used when discovery: true
+  allow_system_actions: true   # optional, set to false to ignore restart/reboot/shutdown
+
+# ---------------------------------------------------------------------------
+# Runners - global emulator / compatibility layer configuration
+# All values shown are the built-in defaults; only set what you need to change.
+# ---------------------------------------------------------------------------
+runners:
+  # Proton - run Windows games on Linux via Steam's Proton
+  proton:
+    steamRoot: ~/.steam/root           # Steam installation directory
+    version: "Proton - Experimental"  # directory name under steamapps/common/
+    prefixRoot: ~/.proton              # parent dir for per-game Wine prefixes
+
+  # PCSX2 - PlayStation 2 emulator
+  pcsx2:
+    appImage: ~/.local/bin/PCSX2.AppImage  # path to binary or AppImage; default if omitted: pcsx2-qt
+    defaultArgs:                           # applied unless the game overrides extraArgs
+      - "-bigpicture"
+      - "-fullscreen"
+
+  # DuckStation - PlayStation 1 emulator
+  duckstation:
+    appImage: ~/.local/bin/DuckStation.AppImage  # path to binary or AppImage; default if omitted: duckstation-qt
+    defaultArgs:                                 # applied unless the game overrides extraArgs
+      - "-fullscreen"
+
+# ---------------------------------------------------------------------------
+# Controller (optional - defaults shown commented out)
+# ---------------------------------------------------------------------------
+# controller:
+#   deadzone: 0.2          # 0.0 - 0.99. Inputs within ±deadzone of stick rest are
+#                          # ignored. Bump higher (e.g. 0.35) to silence stick drift
+#                          # on worn pads. Also applied to analog trigger axes.
+#   vibration: true        # Brief rumble pulse on every navigation event.
+#                          # Users can flip this at runtime in Settings; the
+#                          # localStorage choice overrides this default.
+
+# ---------------------------------------------------------------------------
+# Logging (optional - defaults shown commented out)
+# ---------------------------------------------------------------------------
+# Logging is unified across Rust (backend) and SolidJS (frontend) through
+# tauri-plugin-log: every `log::info!()` in Rust and every `log.info()` in
+# the SolidJS code lands in the same file. Frontend log lines carry the
+# `webview` target so they're easy to grep.
+# logging:
+#   level: info                # one of: error / warn / info / debug / trace
+#                              # also overridable via --log-level <LEVEL> CLI flag,
+#                              # SIDELAUNCHER_LOG_LEVEL env var, or RUST_LOG env var
+#   file: ~/sidequest.log      # base path for the per-launch log file. The
+#                              # launcher appends -YYYYMMDD-HHMMSS to the
+#                              # stem, so `~/sidequest.log` produces
+#                              # `~/sidequest-20260522-194523.log`. Defaults
+#                              # to <appDataDir>/sidequest-launcher-<ts>.log.
+#                              # Also overridable via --log-file <PATH> CLI flag.
+#   retentionDays: 7           # delete previous log files older than this on
+#                              # every launch. Set to 0 to keep forever.
+
+# ---------------------------------------------------------------------------
+# Auto-updater (optional - defaults shown commented out)
+# ---------------------------------------------------------------------------
+# Off by default - an arcade cabinet operator generally doesn't want the
+# launcher fetching new binaries mid-event. The plugin is only compiled
+# into release builds; `bun run tauri dev` is always a no-op.
+# updater:
+#   enabled: false              # set true to check for updates on boot
+#   channel: stable             # "stable" (default) or "prerelease"
+#                               #   stable     → follows the latest v*.*.* release
+#                               #   prerelease → follows the rolling 'rolling-prerelease' tag
+#                               #                published by master CI
+#   checkDelaySecs: 30          # seconds to wait after launch before the first check
+
+# ---------------------------------------------------------------------------
+# Autostart (optional - defaults shown commented out)
+# ---------------------------------------------------------------------------
+# Off by default. Flipping `enabled` to true registers an XDG .desktop entry
+# under ~/.config/autostart/ on the next launcher start; flipping it back to
+# false removes the entry. The on-disk state is reconciled with this value
+# every time the launcher starts.
+# autostart:
+#   enabled: false
+#   args: []                    # extra args appended to the Exec= line, e.g.
+#                               # ["--log-level=info"] to lock the cabinet
+#                               # at info-level logs regardless of env vars.
+
+# ---------------------------------------------------------------------------
+# UI feature flags (optional - all default to the values shown)
+# ---------------------------------------------------------------------------
+# ui:
+#   languages: [en, de, fr]       # restrict available languages (default: all)
+#   allowVolumeControl: true       # show volume slider in Settings
+#   allowRestart: true             # show system Restart in main Settings menu
+#   allowRestartLauncher: true     # show "Restart launcher" in main Settings menu (never shown in-game)
+#   allowShutdown: true            # show system Shutdown in main Settings menu
+#   enableProfiles: false          # show avatar + sign-in/profile/log-out options
+#   showClock: false               # show a clock in the bottom-right corner
+#   timeFormat: "24h"              # clock format when showClock is true: "24h" (default) or "12h"
+#   uiScale: 1.0                   # global UI scale multiplier (clamped 0.5–2.0). Lower = smaller; default 1.0
+#   launchDelaySecs: 5             # countdown before launch in seconds (0 to disable)
+#   enablePlaytimeTracking: false  # show per-game total playtime in the info panel
+#   inGameMenu:                    # per-section toggles for the in-game (Guide-button) menu
+#     showSettings: true             # show the "Settings" entry (default true)
+#     showHelp: true                 # show the "Help" entry (default true)
+#     showAboutGame: true            # show the "About game" entry (default true)
+#   notch:                         # optional branding pill anchored to the top of the screen
+#     image: app-asset://logo.png  # image/logo shown in the notch. `app-asset://` resolves
+#                                  # under the appdata root (so logo.png lives next to
+#                                  # config.yaml, no need to put it inside games/).
+#                                  # `game-asset://` (under games/) and https:// also work.
+#     text: "My Arcade"            # short text label shown in the notch
+#   idleMode:                       # screensaver + in-game idle handling, both gated by idleTimeoutSecs
+#     idleTimeoutSecs: 0            # seconds of inactivity before idle handling kicks in; 0 disables it entirely
+#     startDelaySecs: 0             # slideshow only: extra seconds the very first slide stays on screen
+#     slideDurationSecs: 30         # slideshow only: seconds per slide before advancing
+#     bottomLabel: ""               # slideshow only: constant text rendered at the bottom; "" hides it
+#     autoCloseCountdownSecs: 120   # in-game prompt only: seconds before the game is auto-closed
+#     postLaunchGraceSecs: 300      # in-game prompt only: seconds after launch during which the prompt is suppressed (loading-screen grace)
+#     # When no game is running and idleTimeoutSecs elapses, a slideshow of all configured
+#     # games fades in (random screenshot, logo/title, developer, year, country, players,
+#     # tags and first description paragraph). Any controller or keyboard input dismisses it.
+#     # When a game IS running and idleTimeoutSecs elapses with no controller input, the
+#     # launcher is brought back to the foreground and a "Still there?" prompt is shown
+#     # with an "Auto closing in XXX…" countdown before auto-closing the game. The user
+#     # can pick "Return to Game" (right, pre-selected) or "Close Game" (left).
+
+categories:
+  - id: platformer
+    label: Platformer
+    sortOrder: 0
+  - id: rpg
+    label: RPG
+    sortOrder: 1
+  - id: multiplayer
+    label: Multiplayer
+    sortOrder: 2
+  - id: ps2
+    label: PlayStation 2
+    sortOrder: 3
+  - id: ps1
+    label: PlayStation 1
+    sortOrder: 4
+  - id: windows
+    label: Windows
+    sortOrder: 5
+
+games:
+  - id: celeste
+    title: Celeste
+    categoryId: platformer
+    developer: "Maddy Thorson & Noel Berry"
+    publisher: "Maddy Makes Games"  # optional
+    players: "1"
+    country: CA
+    releaseDate: "2018"
+    tags: [Precision Platformer, Indie, Story Rich, Controller]
+    coverUrl: "https://picsum.photos/seed/celeste/400/400"
+    logoUrl: "https://picsum.photos/seed/celestelogo/600/200"
+    backgroundUrl: "https://picsum.photos/seed/celestebg/1920/1080"
+    screenshotUrls:
+      - "https://picsum.photos/seed/celeste-ss1/1920/1080"
+      - "https://picsum.photos/seed/celeste-ss2/1920/1080"
+      - "https://picsum.photos/seed/celeste-ss3/1920/1080"
+    qrUrl: "https://store.steampowered.com/app/504230/Celeste/"
+    qrLabel: "Play on Steam"  # optional - text displayed above the QR code
+    launcher:
+      type: steam
+      appId: 504230
+    description:
+      - "Celeste is a precision platformer about climbing a mountain. Help Madeline
+        survive her inner demons on her journey to the top of Celeste Mountain."
+      - "Created by the team behind TowerFall, this is a game about overcoming
+        self-doubt. Features hundreds of hand-crafted challenges and a deeply
+        personal story about mental health."
+    # Optional per-game help text (Markdown). Shown when the user opens the
+    # in-game menu → Help; falls back to the general help when omitted.
+    helpMd: |
+      ## Celeste - Controls
+
+      - **A** - Jump
+      - **B** - Dash (any direction)
+      - **X** - Climb / grab walls
+      - **Start** - Pause
+
+  - id: hollow-knight
+    title: Hollow Knight
+    categoryId: platformer
+    developer: Team Cherry
+    publisher: Team Cherry  # optional
+    players: "1"
+    country: AU
+    releaseDate: "2017"
+    tags: [Metroidvania, Indie, Challenging, Atmospheric]
+    coverUrl: "https://picsum.photos/seed/hollowknight/400/400"
+    logoUrl: "https://picsum.photos/seed/hollowknightlogo/600/200"
+    backgroundUrl: "https://picsum.photos/seed/hollowknightbg/1920/1080"
+    screenshotUrls:
+      - "https://picsum.photos/seed/hk-ss1/1920/1080"
+      - "https://picsum.photos/seed/hk-ss2/1920/1080"
+      - "https://picsum.photos/seed/hk-ss3/1920/1080"
+    qrUrl: "https://store.steampowered.com/app/367520/Hollow_Knight/"
+    launcher:
+      type: executable
+      path: /usr/bin/echo
+      args:
+        - "hollow knight launched"
+    description:
+      - "Forge your own path in Hollow Knight, a challenging 2D action-adventure
+        through a vast ruined kingdom of insects and heroes."
+      - "Explore twisting caverns, battle tainted creatures, and befriend bizarre
+        bugs, all in a classic, hand-drawn art style."
+
+  - id: spelunky2
+    title: Spelunky 2
+    categoryId: platformer
+    developer: Mossmouth
+    publisher: Mossmouth  # optional
+    players: "1-4"
+    country: US
+    releaseDate: "2020"
+    tags: [Roguelike, Platformer, Co-op, Challenging]
+    coverUrl: "https://picsum.photos/seed/spelunky2/400/400"
+    logoUrl: "https://picsum.photos/seed/spelunky2logo/600/200"
+    backgroundUrl: "https://picsum.photos/seed/spelunky2bg/1920/1080"
+    screenshotUrls:
+      - "https://picsum.photos/seed/sp2-ss1/1920/1080"
+      - "https://picsum.photos/seed/sp2-ss2/1920/1080"
+      - "https://picsum.photos/seed/sp2-ss3/1920/1080"
+    qrUrl: "https://store.steampowered.com/app/418530/Spelunky_2/"
+    launcher:
+      type: steam
+      appId: 418530
+    description:
+      - "Spelunky 2 builds upon the unique, randomized challenges that made the
+        original a roguelike classic, continuing the story of the Spelunky Guy's
+        daughter Ana as she ventures to the moon in search of her parents."
+      - "Meet many colleagues, rivals, and enemies as you try to survive the
+        treacherous caves and reach the end."
+
+  - id: hades
+    title: Hades
+    categoryId: rpg
+    developer: Supergiant Games
+    publisher: Supergiant Games  # optional
+    players: "1"
+    country: US
+    releaseDate: "2020"
+    tags: [Roguelike, Action, Story Rich, Greek Mythology]
+    coverUrl: "https://picsum.photos/seed/hades/400/400"
+    logoUrl: "https://picsum.photos/seed/hadeslogo/600/200"
+    backgroundUrl: "https://picsum.photos/seed/hadesbg/1920/1080"
+    screenshotUrls:
+      - "https://picsum.photos/seed/hades-ss1/1920/1080"
+      - "https://picsum.photos/seed/hades-ss2/1920/1080"
+      - "https://picsum.photos/seed/hades-ss3/1920/1080"
+    qrUrl: "https://store.steampowered.com/app/1145360/Hades/"
+    launcher:
+      type: steam
+      appId: 1145360
+    description:
+      - "Defy the god of the dead as you hack and slash your way out of the Underworld
+        in this rogue-like dungeon crawler from the creators of Bastion, Transistor,
+        and Pyre."
+      - "Each time you play, you'll make some progress toward escaping no matter what.
+        Use the powerful Infernal Arms, equip boons from Olympian gods, and unlock
+        the true story."
+
+  - id: stardew
+    title: Stardew Valley
+    categoryId: rpg
+    developer: ConcernedApe
+    publisher: ConcernedApe  # optional
+    players: "1-4"
+    country: US
+    releaseDate: "2016"
+    tags: [Farming, Relaxing, Co-op, Open World]
+    coverUrl: "https://picsum.photos/seed/stardew/400/400"
+    logoUrl: "https://picsum.photos/seed/stardewlogo/600/200"
+    backgroundUrl: "https://picsum.photos/seed/stardewbg/1920/1080"
+    screenshotUrls:
+      - "https://picsum.photos/seed/sdv-ss1/1920/1080"
+      - "https://picsum.photos/seed/sdv-ss2/1920/1080"
+      - "https://picsum.photos/seed/sdv-ss3/1920/1080"
+    qrUrl: "https://store.steampowered.com/app/413150/Stardew_Valley/"
+    launcher:
+      type: pcsx2
+      isoPath: /media/games/stardew.iso
+      extraArgs:
+        - "--fullscreen"
+        - "--no-gui"
+    description:
+      - "You've inherited your grandfather's old farm plot in Stardew Valley. Armed
+        with hand-me-down tools and a few coins, you set out to begin your new life."
+      - "Can you learn to live off the land and turn these overgrown fields into a
+        thriving home? Play alone or together with up to 3 other players."
+
+  - id: overcooked2
+    title: "Overcooked! 2"
+    categoryId: multiplayer
+    developer: Ghost Town Games
+    publisher: Team17  # optional
+    players: "1-4"
+    country: GB
+    releaseDate: "2018"
+    tags: [Co-op, Party, Local Multiplayer, Cooking]
+    coverUrl: "https://picsum.photos/seed/overcooked2/400/400"
+    logoUrl: "https://picsum.photos/seed/overcooked2logo/600/200"
+    backgroundUrl: "https://picsum.photos/seed/overcooked2bg/1920/1080"
+    screenshotUrls:
+      - "https://picsum.photos/seed/oc2-ss1/1920/1080"
+      - "https://picsum.photos/seed/oc2-ss2/1920/1080"
+      - "https://picsum.photos/seed/oc2-ss3/1920/1080"
+    qrUrl: "https://store.steampowered.com/app/728880/Overcooked_2/"
+    launcher:
+      type: steam
+      appId: 728880
+    description:
+      - "Assemble your team of chefs and cook delicious recipes across a variety of
+        crazy kitchens. Journey back to the Onion Kingdom to save the world from the
+        Never-Ending Hunger."
+      - "Throw ingredients to friends, leap over obstacles, and chop furiously to
+        beat the clock in this chaotic cooperative cooking game."
+
+  - id: thps4
+    title: "Tony Hawk's Pro Skater 4"
+    categoryId: ps2
+    developer: Neversoft Entertainment
+    publisher: Activision  # optional
+    players: "1-2"
+    country: US
+    releaseDate: "2002"
+    tags: [Sports, Skateboarding, Classic, PS2]
+    coverUrl: "game-asset://games/thps4/cover.jpg"
+    logoUrl: "game-asset://games/thps4/logo.png"
+    backgroundUrl: "game-asset://games/thps4/screenshot1.jpg"
+    screenshotUrls:
+      - "game-asset://games/thps4/screenshot1.jpg"
+      - "game-asset://games/thps4/screenshot2.jpg"
+      - "game-asset://games/thps4/screenshot3.jpg"
+    qrUrl: "https://en.wikipedia.org/wiki/Tony_Hawk%27s_Pro_Skater_4"
+    launcher:
+      type: pcsx2
+      isoPath: /media/games/thps4.iso
+      # extraArgs omitted → inherits runners.pcsx2.defaultArgs
+      # extraArgs:        # uncomment to override for this game only
+      #   - "-bigpicture"
+      #   - "-fullscreen"
+    description:
+      - "Tony Hawk's Pro Skater 4 is the fourth installment in the legendary
+        skateboarding franchise. Skate iconic real-world locations including
+        Alcatraz, Kona Skate Park, London, Chicago, and San Francisco."
+      - "For the first time in the series there is no time limit - freely explore
+        each level, earn the respect of locals, and complete over 190 goals at
+        your own pace. Features 13 pro skaters, Create-A-Skater, and an expanded
+        Create-A-Park mode."
+
+  - id: crash-bandicoot
+    title: Crash Bandicoot
+    categoryId: ps1
+    developer: Naughty Dog
+    publisher: Sony Computer Entertainment  # optional
+    players: "1"
+    country: US
+    releaseDate: "1996"
+    tags: [Platformer, Classic, PS1]
+    coverUrl: "game-asset://games/crash-bandicoot/cover.jpg"
+    logoUrl: "game-asset://games/crash-bandicoot/logo.png"
+    backgroundUrl: "game-asset://games/crash-bandicoot/bg.jpg"
+    screenshotUrls:
+      - "game-asset://games/crash-bandicoot/screenshot1.jpg"
+    qrUrl: "https://en.wikipedia.org/wiki/Crash_Bandicoot"
+    launcher:
+      type: duckstation
+      isoPath: /media/games/crash-bandicoot.bin
+      # extraArgs omitted → inherits runners.duckstation.defaultArgs
+    description:
+      - "Crash Bandicoot is a platform game developed by Naughty Dog. Players guide
+        Crash through jungle, temple, and fortress levels to defeat the evil Dr. Neo Cortex."
+
+  - id: my-windows-game
+    title: My Windows Game
+    categoryId: windows
+    developer: Some Studio
+    publisher: Some Publisher  # optional
+    players: "1-2"
+    country: US
+    releaseDate: "2023"
+    coverUrl: "game-asset://games/my-windows-game/cover.jpg"
+    backgroundUrl: "game-asset://games/my-windows-game/bg.jpg"
+    launcher:
+      type: proton
+      exe: /media/games/MyWindowsGame/MyGame.exe
+      # prefix: /custom/prefix/path    # optional: per-game Proton prefix (default: ~/.proton/<exe-name>)
+      # extraEnv:                       # optional: extra environment variables
+      #   DXVK_HUD: "fps"
+      #   MANGOHUD: "1"
+      # extraArgs: []                   # optional: args passed after the exe
+    description:
+      - "A Windows game running through Proton. The Proton prefix is created automatically
+        at ~/.proton/MyGame.exe on first launch."
+
+  - id: towerfall
+    title: TowerFall Ascension
+    categoryId: multiplayer
+    developer: Matt Thorson
+    publisher: Matt Thorson  # optional
+    players: "1-4"
+    country: CA
+    releaseDate: "2014"
+    tags: [Local Multiplayer, Party, Versus, Indie]
+    coverUrl: "https://picsum.photos/seed/towerfall/400/400"
+    logoUrl: "https://picsum.photos/seed/towerfalllogo/600/200"
+    backgroundUrl: "https://picsum.photos/seed/towerfallbg/1920/1080"
+    screenshotUrls:
+      - "https://picsum.photos/seed/tf-ss1/1920/1080"
+      - "https://picsum.photos/seed/tf-ss2/1920/1080"
+      - "https://picsum.photos/seed/tf-ss3/1920/1080"
+    qrUrl: "https://store.steampowered.com/app/251470/TowerFall_Ascension/"
+    launcher:
+      type: executable
+      path: /usr/bin/TowerFall
+    description:
+      - "TowerFall Ascension is the definitive version of the hit archery combat game.
+        Inspired by classics from the golden age of couch multiplayer, it's a game
+        about friendship and betrayal."
+      - "Shoot arrows, stomp heads, and dodge for your life as you battle through
+        dungeon-themed arenas with up to 4 players."

@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# SideLauncher pre-commit hook.
+#
+# Enable per clone with:
+#     git config core.hooksPath .githooks
+#
+# Runs the same gates CI runs, but only on the working tree. Any failing
+# step aborts the commit. To bypass once (e.g. WIP commits):
+#     git commit --no-verify
+
+set -e
+
+ROOT="$(git rev-parse --show-toplevel)"
+cd "$ROOT"
+
+# Skip empty commits / amends with no staged changes.
+if git diff --cached --quiet; then
+    exit 0
+fi
+
+STAGED_TS=$(git diff --cached --name-only --diff-filter=ACMR -- '*.ts' '*.tsx' '*.css' 'package.json' 'biome.json')
+STAGED_RS=$(git diff --cached --name-only --diff-filter=ACMR -- '*.rs' 'Cargo.toml' 'src-tauri/tauri.conf.json')
+
+if [ -n "$STAGED_TS" ]; then
+    echo "→ bun run lint"
+    bun run lint
+    echo "→ bun run typecheck"
+    bun run typecheck
+fi
+
+if [ -n "$STAGED_RS" ]; then
+    echo "→ cargo fmt --check"
+    (cd src-tauri && cargo fmt --check)
+    echo "→ cargo clippy"
+    (cd src-tauri && cargo clippy --all-targets -- -D warnings)
+fi
+
+echo "✓ pre-commit checks passed"

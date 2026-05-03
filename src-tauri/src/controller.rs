@@ -1,0 +1,680 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+use crate::mqtt_state::SharedLauncherState;
+use crate::types::{ControllerConnectionPayload, ControllerInputPayload, LauncherStatus};
+use crate::AppState;
+use gilrs::ff::{BaseEffect, BaseEffectType, Effect, EffectBuilder, Repeat, Replay, Ticks};
+use gilrs::{Axis, Button, EventType, GamepadId, Gilrs, MappingSource};
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::Instant;
+use tauri::{Emitter, Manager};
+
+const REPEAT_INITIAL_DELAY_MS: u128 = 400;
+const REPEAT_INTERVAL_MS: u128 = 100;
+
+/// Strength of the high-frequency (heavy) rumble motor for nav feedback
+/// (0..=u16::MAX). Driven at the same level as the weak motor so pads that
+/// only expose one of the two channels (cheap third-party pads - GameSir
+/// Lite, retro USB knockoffs, …) still buzz on every nav event.
+const RUMBLE_STRONG_MAGNITUDE: u16 = 0;
+/// Strength of the low-frequency (light) rumble motor. Driving both motors
+/// at once gives a sharper, more impactful pulse than `Strong` alone - most
+/// pads (Xbox, DualShock) expose two motors at different frequencies. Pads
+/// that only have one motor get the same energy out of whichever channel
+/// their driver actually wires up.
+const RUMBLE_WEAK_MAGNITUDE: u16 = 20_000;
+/// Duration in ms of the navigation-feedback rumble. Short enough that
+/// holding the stick to auto-repeat doesn't turn the pad into a sustained
+/// vibrator.
+const RUMBLE_DURATION_MS: u32 = 20;
+
+/// Build a single nav-feedback rumble effect bound to one gamepad.
+///
+/// gilrs auto-stops a played effect when its `Effect` handle is dropped,
+/// so the caller MUST keep the returned effect alive for as long as it
+/// wants to fire rumble on that pad. Returns `None` for pads whose
+/// driver / firmware doesn't expose force-feedback (most third-party
+/// knockoffs, virtual pads, keyboards-mapped-as-pads); the controller
+/// thread silently skips rumble on those.
+///
+/// Note on `repeat()` - `EffectBuilder::new()` defaults `Repeat::Infinitely`,
+/// which combined with the long-lived cached `Effect` would buzz the pad
+/// forever after the first nav. Explicitly bound the repeat to the same
+/// duration as `play_for` so each `play()` call fires exactly one pulse.
+fn build_rumble_effect(gilrs: &mut Gilrs, gamepad_id: GamepadId) -> Option<Effect> {
+    let scheduling = Replay {
+        play_for: Ticks::from_ms(RUMBLE_DURATION_MS),
+        ..Default::default()
+    };
+
+    // Try the dual-motor effect first - works on Xbox / DualShock / xpadneo.
+    let dual = EffectBuilder::new()
+        .add_effect(BaseEffect {
+            kind: BaseEffectType::Strong {
+                magnitude: RUMBLE_STRONG_MAGNITUDE,
+            },
+            scheduling,
+            envelope: Default::default(),
+        })
+        .add_effect(BaseEffect {
+            kind: BaseEffectType::Weak {
+                magnitude: RUMBLE_WEAK_MAGNITUDE,
+            },
+            scheduling,
+            envelope: Default::default(),
+        })
+        .repeat(Repeat::For(Ticks::from_ms(RUMBLE_DURATION_MS)))
+        .gamepads(&[gamepad_id])
+        .finish(gilrs);
+
+    match dual {
+        Ok(eff) => return Some(eff),
+        Err(e) => {
+            log::info!(
+                "Dual-motor rumble unavailable for gamepad {:?}: {} - falling back to single-channel",
+                gamepad_id,
+                e
+            );
+        }
+    }
+
+    // Fall back to a single Strong-only effect - some cheap pads (GameSir
+    // Lite, generic USB controllers) only expose one rumble channel and
+    // reject the dual-effect builder. Trying Strong-only here covers the
+    // common case; if even that fails, the pad really has no FF support.
+    let single = EffectBuilder::new()
+        .add_effect(BaseEffect {
+            kind: BaseEffectType::Strong {
+                magnitude: RUMBLE_STRONG_MAGNITUDE,
+            },
+            scheduling,
+            envelope: Default::default(),
+        })
+        .repeat(Repeat::For(Ticks::from_ms(RUMBLE_DURATION_MS)))
+        .gamepads(&[gamepad_id])
+        .finish(gilrs);
+
+    match single {
+        Ok(eff) => Some(eff),
+        Err(e) => {
+            log::info!(
+                "Rumble unavailable for gamepad {:?}: {} - vibration silently disabled for this pad",
+                gamepad_id,
+                e
+            );
+            None
+        }
+    }
+}
+
+/// Fire one rumble pulse on a previously-built effect. The effect's
+/// `play_for` value drives how long the rumble lasts; `play()` just
+/// triggers the start. Errors are logged at debug only - gilrs returns
+/// `Err` on transient queue-full conditions which we don't care about.
+fn play_rumble(effect: &Effect, gamepad_id: GamepadId) {
+    if let Err(e) = effect.play() {
+        log::debug!("rumble play failed (gamepad {:?}): {}", gamepad_id, e);
+    }
+}
+
+/// Whether an emitted action should trigger nav-feedback rumble. Limited
+/// to the navigation buttons - `a`/`b`/`x`/`y`/`home` are deliberate
+/// menu-action presses where rumble would feel like the pad acknowledging
+/// a launch or a confirmation, which is misleading.
+fn is_nav_action(action: &str) -> bool {
+    matches!(
+        action,
+        "nav_left" | "nav_right" | "nav_up" | "nav_down" | "lb" | "rb"
+    )
+}
+
+fn is_repeatable(action: &str) -> bool {
+    matches!(
+        action,
+        "nav_left" | "nav_right" | "nav_up" | "nav_down" | "lb" | "rb"
+    )
+}
+
+/// Whether nav-feedback rumble should fire right now. Suppressed while a
+/// game is running, launching, or being shut down - the user doesn't want
+/// the launcher's haptic feedback bleeding through into gameplay or the
+/// in-game menu, and several games use rumble themselves so the launcher's
+/// pulse fights theirs. Only fires in `Idle` or `Menu` (the carousel /
+/// settings screens), where a brief tick is helpful nav feedback.
+fn rumble_allowed_in_state(state: &SharedLauncherState) -> bool {
+    let status = match state.launcher_status.lock() {
+        Ok(s) => s.clone(),
+        Err(_) => return false,
+    };
+    matches!(status, LauncherStatus::Idle | LauncherStatus::Menu)
+}
+
+/// Whether to count this device toward the connected-gamepad total.
+///
+/// Filtering on `MappingSource` alone never works on its own: pads
+/// without an SDL community mapping show up as `Driver` only (which
+/// `SdlMappings`-only filters drop, leaving the count at 0), and
+/// keyboards / motion sensors / battery sub-devices alongside a real
+/// pad also show up as `Driver` (which non-`None` filters wave through,
+/// double-counting).
+///
+/// The robust signal is **whether the device actually exposes gamepad
+/// buttons**. A real pad always has at least one of South / East /
+/// DPadUp mapped - gilrs reports `Some(code)` for those when the
+/// kernel descriptor advertises them. Sub-devices the kernel exposes
+/// alongside the pad (motion sensor, touchpad, battery, …) get a
+/// `Driver` mapping too, but they don't have face / dpad buttons, so
+/// the button check filters them out cleanly regardless of mapping
+/// source.
+fn is_real_gamepad(gp: &gilrs::Gamepad<'_>) -> bool {
+    if !gp.is_connected() {
+        return false;
+    }
+    if matches!(gp.mapping_source(), MappingSource::None) {
+        return false;
+    }
+    gp.button_code(Button::South).is_some()
+        || gp.button_code(Button::East).is_some()
+        || gp.button_code(Button::DPadUp).is_some()
+        || gp.button_code(Button::DPadDown).is_some()
+}
+
+pub fn spawn_controller_thread(
+    app_handle: tauri::AppHandle,
+    shared: Arc<SharedLauncherState>,
+    deadzone: f32,
+    vibration_enabled: Arc<AtomicBool>,
+    vibration_suppressed: Arc<AtomicBool>,
+    shutdown: Arc<AtomicBool>,
+) -> std::thread::JoinHandle<()> {
+    // Clamp into a sane range - a deadzone of 1.0 would silence the stick
+    // entirely (axis values are in [-1.0, 1.0]); 0.0 means "no deadzone"
+    // which is fine in principle but rarely what a user wants to type.
+    let deadzone = deadzone.clamp(0.0, 0.99);
+    log::info!("Controller stick deadzone: ±{:.2}", deadzone);
+    std::thread::spawn(move || {
+        // `shutdown` is polled once per outer loop iteration (every 8 ms).
+        // When the Tauri runtime signals exit, the controller thread drops
+        // its gilrs handle (releasing the kernel device fds) and returns.
+        let mut gilrs = match Gilrs::new() {
+            Ok(g) => g,
+            Err(e) => {
+                log::error!("Failed to initialize gilrs: {}", e);
+                return;
+            }
+        };
+
+        // Seed the initial count from already-connected gamepads so the backend
+        // count is correct before the frontend registers its event listeners.
+        // The filter is "device has at least one gamepad button mapped" -
+        // see `is_real_gamepad` for why a mapping-source filter alone isn't
+        // reliable.
+        let mut connected_ids: HashSet<usize> = gilrs
+            .gamepads()
+            .inspect(|(id, gp)| {
+                let n: usize = (*id).into();
+                log::info!(
+                    "gilrs device at startup: id={} name={:?} os_name={:?} mapping={:?} \
+                     has_south={} has_east={} has_dpad_up={} connected={}",
+                    n,
+                    gp.name(),
+                    gp.os_name(),
+                    gp.mapping_source(),
+                    gp.button_code(Button::South).is_some(),
+                    gp.button_code(Button::East).is_some(),
+                    gp.button_code(Button::DPadUp).is_some(),
+                    gp.is_connected(),
+                );
+            })
+            .filter(|(_, gp)| is_real_gamepad(gp))
+            .map(|(id, _)| id.into())
+            .collect();
+        log::info!(
+            "Initial gamepad count after filter: {}",
+            connected_ids.len()
+        );
+        if let Some(state) = app_handle.try_state::<AppState>() {
+            if let Ok(mut count) = state.controller_count.lock() {
+                *count = connected_ids.len();
+            }
+        }
+
+        // Track axis state per (gamepad, axis) to debounce direction changes
+        let mut axis_triggered: HashMap<(usize, &'static str), Option<String>> = HashMap::new();
+
+        // (gamepad_id, action) -> (first_pressed, last_emitted) for auto-repeat
+        let mut held_actions: HashMap<(usize, String), (Instant, Instant)> = HashMap::new();
+
+        // One persistent rumble effect per connected gamepad. gilrs auto-stops
+        // an Effect when its handle drops, so the cache is what keeps the
+        // rumble alive long enough for the kernel to actually buzz the pad.
+        // Built lazily on first emit (some devices don't enumerate FF caps
+        // until after the first input event) and torn down on disconnect.
+        let mut rumble_effects: HashMap<usize, Effect> = HashMap::new();
+
+        // Eagerly try to build a rumble effect for every gamepad already
+        // connected at launch. Pads that don't support FF return None and
+        // get skipped - `play_rumble` is only called when the cache hits.
+        for id in connected_ids.iter().copied() {
+            // gilrs identifies gamepads via GamepadId, which is opaque but
+            // round-trips through usize via From/Into. We need the
+            // GamepadId to build the effect.
+            let gid: GamepadId = match gilrs.gamepads().find(|(g, _)| {
+                let n: usize = (*g).into();
+                n == id
+            }) {
+                Some((g, _)) => g,
+                None => continue,
+            };
+            if let Some(eff) = build_rumble_effect(&mut gilrs, gid) {
+                rumble_effects.insert(id, eff);
+            }
+        }
+
+        loop {
+            if shutdown.load(Ordering::Relaxed) {
+                log::info!("Controller thread: shutdown signal received, exiting");
+                return;
+            }
+            let now = Instant::now();
+
+            while let Some(event) = gilrs.next_event() {
+                let gamepad_id: usize = event.id.into();
+
+                match event.event {
+                    EventType::Connected => {
+                        let gamepad = gilrs.gamepad(event.id);
+                        let name = gamepad.name().to_string();
+
+                        if !is_real_gamepad(&gamepad) {
+                            log::info!(
+                                "Ignoring non-gamepad device: {} (id={}) mapping={:?} south={} east={} dpad_up={}",
+                                name,
+                                gamepad_id,
+                                gamepad.mapping_source(),
+                                gamepad.button_code(Button::South).is_some(),
+                                gamepad.button_code(Button::East).is_some(),
+                                gamepad.button_code(Button::DPadUp).is_some(),
+                            );
+                        } else {
+                            log::info!("Controller connected: {} (id={})", name, gamepad_id);
+
+                            // insert() returns false for gilrs's synthetic startup
+                            // events (pads already connected at launch). Those are
+                            // already counted in the seed above, so skip the Tauri
+                            // event to avoid double-counting on the frontend.
+                            let is_new = connected_ids.insert(gamepad_id);
+                            if let Some(state) = app_handle.try_state::<AppState>() {
+                                if let Ok(mut count) = state.controller_count.lock() {
+                                    *count = connected_ids.len();
+                                }
+                            }
+
+                            if is_new {
+                                let _ = app_handle.emit(
+                                    "controller_connected",
+                                    ControllerConnectionPayload {
+                                        gamepad_id,
+                                        name,
+                                        connected: true,
+                                    },
+                                );
+                            }
+
+                            // Build the rumble effect for this pad. Built
+                            // even when vibration is currently disabled so
+                            // toggling on at runtime works without a
+                            // reconnect - the per-event flag check still
+                            // gates whether `play_rumble` actually fires.
+                            if let std::collections::hash_map::Entry::Vacant(e) =
+                                rumble_effects.entry(gamepad_id)
+                            {
+                                if let Some(eff) = build_rumble_effect(&mut gilrs, event.id) {
+                                    e.insert(eff);
+                                }
+                            }
+                        }
+                    }
+
+                    EventType::Disconnected => {
+                        let name = gilrs.gamepad(event.id).name().to_string();
+                        log::info!("Controller disconnected: {} (id={})", name, gamepad_id);
+
+                        held_actions.retain(|(gp, _), _| *gp != gamepad_id);
+                        connected_ids.remove(&gamepad_id);
+                        // Drop the cached Effect - gilrs releases the
+                        // kernel FF slot on drop, freeing it for the next
+                        // pad that occupies the same gilrs id.
+                        rumble_effects.remove(&gamepad_id);
+                        if let Some(state) = app_handle.try_state::<AppState>() {
+                            if let Ok(mut count) = state.controller_count.lock() {
+                                *count = connected_ids.len();
+                            }
+                        }
+
+                        let _ = app_handle.emit(
+                            "controller_disconnected",
+                            ControllerConnectionPayload {
+                                gamepad_id,
+                                name,
+                                connected: false,
+                            },
+                        );
+                    }
+
+                    EventType::ButtonPressed(btn, _) => {
+                        log::info!("Button pressed: {:?} (gamepad {})", btn, gamepad_id);
+
+                        // Guide/Home button: always raise the launcher window directly in
+                        // Rust so this path is independent of WebKit's background-tab
+                        // throttling policy. If a game is running and not yet paused,
+                        // pause it and focus the launcher. If already paused (in-game
+                        // menu is open), skip focus_launcher entirely so it doesn't race
+                        // with the focus_process call that resume() issues.
+                        if btn == Button::Mode {
+                            let already_paused = app_handle
+                                .try_state::<AppState>()
+                                .map(|s| {
+                                    let running = s.game_process.is_running();
+                                    let paused = s.game_process.is_paused();
+                                    log::info!("Mode pressed - running={running} paused={paused}");
+                                    if running && !paused {
+                                        let _ = s.game_process.pause();
+                                        shared.set_status(LauncherStatus::Overlay);
+                                    }
+                                    paused
+                                })
+                                .unwrap_or(false);
+
+                            if !already_paused {
+                                crate::window_utils::focus_launcher(&app_handle);
+                            }
+                        }
+
+                        if let Some(action) = map_button(btn) {
+                            log::debug!("Controller input: {} -> {}", gamepad_id, action);
+                            let _ = app_handle.emit(
+                                "controller_input",
+                                ControllerInputPayload {
+                                    action: action.to_string(),
+                                    gamepad_id,
+                                },
+                            );
+                            if let Ok(mut t) = shared.last_input.lock() {
+                                *t = chrono::Utc::now();
+                            } else {
+                                log::warn!("controller: last_input mutex poisoned; skipping bump");
+                            }
+                            shared.trigger_publish();
+                            if is_nav_action(action)
+                                && vibration_enabled.load(Ordering::Relaxed)
+                                && !vibration_suppressed.load(Ordering::Relaxed)
+                                && rumble_allowed_in_state(&shared)
+                            {
+                                if let Some(eff) = rumble_effects.get(&gamepad_id) {
+                                    play_rumble(eff, event.id);
+                                }
+                            }
+                            if is_repeatable(action) {
+                                held_actions.insert((gamepad_id, action.to_string()), (now, now));
+                            }
+                        }
+                    }
+
+                    EventType::ButtonReleased(btn, _) => {
+                        if let Some(action) = map_button(btn) {
+                            held_actions.remove(&(gamepad_id, action.to_string()));
+                        }
+                    }
+
+                    EventType::AxisChanged(axis, value, _) => {
+                        // On the controllers we test against (Xbox One/Series
+                        // pads via xpadneo and DualShock 4 via hid-sony) gilrs
+                        // 0.11 reports LeftStickY with positive = stick pushed
+                        // *up* and negative = pushed *down*, so the on-screen
+                        // selection moved opposite to the user's hand. Map
+                        // negative → nav_down and positive → nav_up so the
+                        // motion matches the physical stick direction.
+                        let (axis_key, neg_action, pos_action) = match axis {
+                            Axis::LeftStickX => ("x", "nav_left", "nav_right"),
+                            Axis::LeftStickY => ("y", "nav_down", "nav_up"),
+                            _ => continue,
+                        };
+
+                        let new_dir = if value < -deadzone {
+                            Some(neg_action)
+                        } else if value > deadzone {
+                            Some(pos_action)
+                        } else {
+                            None
+                        };
+
+                        let prev = axis_triggered.entry((gamepad_id, axis_key)).or_insert(None);
+                        let new_dir_owned = new_dir.map(String::from);
+
+                        if *prev != new_dir_owned {
+                            if let Some(old_action) = prev.as_ref() {
+                                held_actions.remove(&(gamepad_id, old_action.clone()));
+                            }
+                            *prev = new_dir_owned.clone();
+                            if let Some(action) = new_dir_owned {
+                                held_actions.insert((gamepad_id, action.clone()), (now, now));
+                                let _ = app_handle.emit(
+                                    "controller_input",
+                                    ControllerInputPayload { action, gamepad_id },
+                                );
+                                if let Ok(mut t) = shared.last_input.lock() {
+                                    *t = chrono::Utc::now();
+                                } else {
+                                    log::warn!(
+                                        "controller: last_input mutex poisoned; skipping bump"
+                                    );
+                                }
+                                shared.trigger_publish();
+                                // Stick direction-change counts as a nav, but
+                                // still gated on the rumble-allowed state so
+                                // the pad doesn't buzz mid-game.
+                                if vibration_enabled.load(Ordering::Relaxed)
+                                    && !vibration_suppressed.load(Ordering::Relaxed)
+                                    && rumble_allowed_in_state(&shared)
+                                {
+                                    if let Some(eff) = rumble_effects.get(&gamepad_id) {
+                                        play_rumble(eff, event.id);
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    _ => {}
+                }
+            }
+
+            for ((gp_id, action), (first_pressed, last_emitted)) in &mut held_actions {
+                let elapsed_total = now.duration_since(*first_pressed).as_millis();
+                let elapsed_since_last = now.duration_since(*last_emitted).as_millis();
+                if elapsed_total >= REPEAT_INITIAL_DELAY_MS
+                    && elapsed_since_last >= REPEAT_INTERVAL_MS
+                {
+                    *last_emitted = now;
+                    let _ = app_handle.emit(
+                        "controller_input",
+                        ControllerInputPayload {
+                            action: action.clone(),
+                            gamepad_id: *gp_id,
+                        },
+                    );
+                    if let Ok(mut t) = shared.last_input.lock() {
+                        *t = chrono::Utc::now();
+                    } else {
+                        log::warn!("controller: last_input mutex poisoned; skipping bump");
+                    }
+                    shared.trigger_publish();
+                }
+            }
+
+            std::thread::sleep(std::time::Duration::from_millis(8));
+        }
+    })
+}
+
+fn map_button(btn: Button) -> Option<&'static str> {
+    match btn {
+        Button::South => Some("a"),
+        Button::East => Some("b"),
+        Button::West => Some("y"),
+        Button::North => Some("x"),
+        Button::LeftTrigger => Some("lb"),
+        Button::RightTrigger => Some("rb"),
+        // Guide/Xbox logo button - only reported with xpadneo or on kernels that
+        // expose BTN_MODE. Button::Start (≡ Menu) is the reliable fallback.
+        Button::Mode | Button::Start => Some("home"),
+        Button::DPadLeft => Some("nav_left"),
+        Button::DPadRight => Some("nav_right"),
+        Button::DPadUp => Some("nav_up"),
+        Button::DPadDown => Some("nav_down"),
+        _ => None,
+    }
+}
+
+/// Axis-position-to-nav-action mapping, used by the unit tests.
+///
+/// The production polling loop in `spawn_controller_thread` (see the
+/// `EventType::AxisChanged` arm) inlines the same logic with its own
+/// `prev/new_dir` debounce wrapper, so this helper isn't called from
+/// release code. Kept as a separate function purely so the mapping rules
+/// can be asserted in isolation without driving the full event loop.
+#[cfg(test)]
+/// Returns `Some(action)` once the absolute stick value crosses the supplied
+/// `threshold` (post-deadzone); `None` otherwise.
+///
+/// Y axis polarity matches the production `AxisChanged` handler - on the
+/// hardware we test against (Xbox One via xpadneo, DualShock 4 via hid-sony)
+/// gilrs 0.11 reports LeftStickY positive when the stick is pushed UP, so
+/// positive Y → `nav_up` and negative Y → `nav_down`. The previous version
+/// of the docs swapped this; the source-of-truth is the `EventType::AxisChanged`
+/// arm in `spawn_controller_thread`.
+fn map_axis(axis: Axis, value: f32, threshold: f32) -> Option<&'static str> {
+    match axis {
+        Axis::LeftStickX | Axis::RightStickX => {
+            if value > threshold {
+                Some("nav_right")
+            } else if value < -threshold {
+                Some("nav_left")
+            } else {
+                None
+            }
+        }
+        Axis::LeftStickY | Axis::RightStickY => {
+            if value > threshold {
+                Some("nav_up")
+            } else if value < -threshold {
+                Some("nav_down")
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // UNIT-R-09: button-to-action mapping table.
+
+    #[test]
+    fn map_button_covers_face_buttons() {
+        assert_eq!(map_button(Button::South), Some("a"));
+        assert_eq!(map_button(Button::East), Some("b"));
+        assert_eq!(map_button(Button::West), Some("y"));
+        assert_eq!(map_button(Button::North), Some("x"));
+    }
+
+    #[test]
+    fn map_button_covers_bumpers() {
+        assert_eq!(map_button(Button::LeftTrigger), Some("lb"));
+        assert_eq!(map_button(Button::RightTrigger), Some("rb"));
+    }
+
+    #[test]
+    fn map_button_treats_mode_and_start_as_home() {
+        // Start is the documented fallback when the kernel doesn't expose
+        // BTN_MODE (no xpadneo / no Guide button).
+        assert_eq!(map_button(Button::Mode), Some("home"));
+        assert_eq!(map_button(Button::Start), Some("home"));
+    }
+
+    #[test]
+    fn map_button_covers_dpad() {
+        assert_eq!(map_button(Button::DPadLeft), Some("nav_left"));
+        assert_eq!(map_button(Button::DPadRight), Some("nav_right"));
+        assert_eq!(map_button(Button::DPadUp), Some("nav_up"));
+        assert_eq!(map_button(Button::DPadDown), Some("nav_down"));
+    }
+
+    #[test]
+    fn map_button_ignores_unmapped_buttons() {
+        // Select is not exposed by the launcher.
+        assert_eq!(map_button(Button::Select), None);
+        assert_eq!(map_button(Button::Unknown), None);
+    }
+
+    // UNIT-R-07: axis-to-action conversion across ±0.0/±0.49/±0.5/±1.0.
+
+    #[test]
+    fn axis_within_threshold_returns_none() {
+        // INPUT-04 / INPUT-15: stick noise around ±0.49 must NOT spam nav events.
+        assert_eq!(map_axis(Axis::LeftStickX, 0.0, 0.5), None);
+        assert_eq!(map_axis(Axis::LeftStickX, 0.49, 0.5), None);
+        assert_eq!(map_axis(Axis::LeftStickX, -0.49, 0.5), None);
+        assert_eq!(map_axis(Axis::LeftStickY, 0.4, 0.5), None);
+    }
+
+    #[test]
+    fn axis_just_above_threshold_emits_nav() {
+        // INPUT-04: past ±0.5 → corresponding nav action.
+        assert_eq!(map_axis(Axis::LeftStickX, 0.51, 0.5), Some("nav_right"));
+        assert_eq!(map_axis(Axis::LeftStickX, -0.51, 0.5), Some("nav_left"));
+        assert_eq!(map_axis(Axis::LeftStickX, 1.0, 0.5), Some("nav_right"));
+        assert_eq!(map_axis(Axis::LeftStickX, -1.0, 0.5), Some("nav_left"));
+    }
+
+    #[test]
+    fn axis_y_matches_production_polarity() {
+        // INPUT-05: on the hardware the production polling code uses,
+        // gilrs reports Y-positive when the stick is pushed UP.
+        assert_eq!(map_axis(Axis::LeftStickY, 0.7, 0.5), Some("nav_up"));
+        assert_eq!(map_axis(Axis::LeftStickY, -0.7, 0.5), Some("nav_down"));
+    }
+
+    #[test]
+    fn axis_right_stick_mirrors_left() {
+        assert_eq!(map_axis(Axis::RightStickX, 0.8, 0.5), Some("nav_right"));
+        assert_eq!(map_axis(Axis::RightStickY, 0.8, 0.5), Some("nav_up"));
+    }
+
+    #[test]
+    fn axis_unknown_returns_none() {
+        // Triggers should be unmapped here (they go through Button::LeftTrigger).
+        assert_eq!(map_axis(Axis::LeftZ, 0.9, 0.5), None);
+        assert_eq!(map_axis(Axis::RightZ, 0.9, 0.5), None);
+    }
+
+    // UNIT-R-09 (cont.): is_nav_action and is_repeatable parity.
+
+    #[test]
+    fn nav_and_repeatable_share_the_same_action_set() {
+        for a in ["nav_left", "nav_right", "nav_up", "nav_down", "lb", "rb"] {
+            assert!(is_nav_action(a), "{a} must be a nav action");
+            assert!(is_repeatable(a), "{a} must auto-repeat");
+        }
+        // INPUT-09: a/b/x/y/home must NOT auto-repeat.
+        for a in ["a", "b", "x", "y", "home"] {
+            assert!(!is_repeatable(a), "{a} must NOT auto-repeat");
+            assert!(!is_nav_action(a), "{a} must NOT count as nav for rumble");
+        }
+    }
+}

@@ -1,0 +1,878 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+import './App.css';
+import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
+import { createEffect, createMemo, createSignal, lazy, onCleanup, onMount, Show } from 'solid-js';
+import Background from './components/Background';
+import BottomBar from './components/BottomBar';
+import CenterPanel from './components/CenterPanel';
+import ExitGameDialog from './components/ExitGameDialog';
+import GameCarousel from './components/GameCarousel';
+import IdleOverlay from './components/IdleOverlay';
+import LaunchCountdown from './components/LaunchCountdown';
+import LoadingScreen from './components/LoadingScreen';
+import LockOverlay from './components/LockOverlay';
+import MediaOverlay from './components/MediaOverlay';
+import PlayingView, { buildMenuItems, type PlayingMenuItem } from './components/PlayingView';
+import SettingsMenu from './components/SettingsMenu';
+import TopNotch from './components/TopNotch';
+import { useControllerCount } from './hooks/useControllerCount';
+import { useGameLifecycle } from './hooks/useGameLifecycle';
+import { useIdleController } from './hooks/useIdleController';
+import { useMqttStateListeners } from './hooks/useMqttStateListeners';
+import { usePlaytime } from './hooks/usePlaytime';
+import { locale as currentLocale, t } from './i18n';
+import { type DispatchContext, dispatchAction } from './lib/dispatchAction';
+import { log, logError } from './lib/log';
+import { renderMarkdown } from './lib/markdown';
+import { setSettingsInitialSubView } from './settingsEvents';
+import { LauncherStoreProvider, useLauncherStore } from './store';
+import type {
+  Category,
+  ControllerAction,
+  ControllerInputPayload,
+  Game,
+  PlayingPhase,
+  PlayingSubView,
+  UiConfig,
+} from './types';
+
+// Lazy-loaded: pulls in Three.js + the GLB only when the easter egg fires.
+const EasterEggOverlay = lazy(() => import('./components/EasterEggOverlay'));
+
+// ---------------------------------------------------------------------------
+// Tunable timing constants
+// ---------------------------------------------------------------------------
+
+/**
+ * Window after the idle slideshow is dismissed during which all controller /
+ * keyboard input is swallowed. Prevents the wake press from doubling as a
+ * game launch / menu open. Tuned by feel - 500 ms covers a fast double-press
+ * on a healthy controller without feeling laggy.
+ */
+const IDLE_DISMISS_COOLDOWN_MS = 500;
+
+/**
+ * Hard upper bound on how long `doCloseGame` waits for the backend to report
+ * `game_stopped` before falling back to a forced `stop_game`. The backend
+ * normally emits within hundreds of ms of `kill -9`; this fallback is purely
+ * a defence against a stuck process tree.
+ */
+const FORCE_CLOSE_TIMEOUT_MS = 30_000;
+
+function preloadImages(games: Game[]): Promise<unknown> {
+  const urls = games.flatMap((g) =>
+    [g.coverUrl, g.logoUrl, g.backgroundUrl, ...g.screenshotUrls].filter((u): u is string => !!u),
+  );
+  return Promise.all(
+    urls.map(
+      (url) =>
+        new Promise<undefined>((resolve) => {
+          const img = new Image();
+          img.onload = () => resolve(undefined);
+          img.onerror = () => resolve(undefined); // resolve even on error - don't block forever
+          img.src = url;
+        }),
+    ),
+  );
+}
+
+function LauncherApp() {
+  const [state, actions] = useLauncherStore();
+  const [closingGame, setClosingGame] = createSignal(false);
+  const [closeConfirmActive, setCloseConfirmActive] = createSignal(false);
+  // 0 = Close Game (danger), 1 = Cancel (pre-selected)
+  const [closeConfirmFocusIndex, setCloseConfirmFocusIndex] = createSignal(1);
+  // Monotonic clock for idle-detection. `performance.now()` (and not `Date.now()`)
+  // because an NTP step backwards mid-session would otherwise make the idle
+  // delta negative and the slideshow / in-game prompt would never fire until
+  // the next user input bumped the signal back into range.
+  const [lastInputAt, setLastInputAt] = createSignal<number>(performance.now());
+  // Timestamp of the last idle-dismiss event. For `IDLE_DISMISS_COOLDOWN_MS`
+  // after this, all controller and keyboard input is swallowed so the wake
+  // press doesn't accidentally launch a game / open settings / etc.
+  const [idleDismissedAt, setIdleDismissedAt] = createSignal(0);
+  // In-game idle prompt: shown when no input is received for `idleTimeoutSecs`
+  // while a game is running. The prompt brings the launcher back to the
+  // foreground and runs an auto-close countdown (`autoCloseCountdownSecs`).
+  const [inGameIdlePromptActive, setInGameIdlePromptActive] = createSignal(false);
+  // 0 = Close Game (danger), 1 = Return to Game (pre-selected)
+  const [inGameIdleFocusIndex, setInGameIdleFocusIndex] = createSignal(1);
+  // Latched at the moment the in-game idle prompt fires: was the in-game
+  // menu already on screen? If so, resolving "Return to Game" must NOT
+  // resume the game (the user wants to stay on the paused menu, not be
+  // thrown back into gameplay).
+  const [idlePromptOpenedOverMenu, setIdlePromptOpenedOverMenu] = createSignal(false);
+  // Whether the auto-close countdown is currently ticking. The prompt
+  // mounts with this `true`; any user input on the prompt flips it to
+  // `false` (the dialog stays up but converts to the static unsaved-
+  // progress style). If the user goes idle again while the prompt is
+  // still up, the idle interval flips this back to `true` to restart the
+  // countdown from the configured total.
+  const [idleCountdownActive, setIdleCountdownActive] = createSignal(false);
+  // Latched when a game close was caused by the in-game idle prompt (either
+  // the auto-close countdown firing or the user picking "Close Game" while
+  // the prompt was up). When `game_stopped` fires we use this flag to skip
+  // the post-game `lastInputAt` bump and re-arm the slideshow immediately.
+  const [closedByIdle, setClosedByIdle] = createSignal(false);
+  // Timestamp of the most recent `game_started` event. The in-game idle
+  // prompt is suppressed for `postLaunchGraceSecs` after this so loading
+  // screens don't trip the auto-close.
+  const [gameStartedAt, setGameStartedAt] = createSignal(0);
+  // In-game menu state (lives inside the `playing` view). When `menuActive`
+  // is true the consolidated PlayingView shows the menu list; A/B nav cycles
+  // selectedMenuIndex.
+  const [playingMenuActive, setPlayingMenuActive] = createSignal(false);
+  const [playingMenuIndex, setPlayingMenuIndex] = createSignal(0);
+  // Sub-view inside the playing menu: 'help' / 'about-game' / null (root).
+  const [playingSubView, setPlayingSubView] = createSignal<PlayingSubView>(null);
+  // Cached general help markdown (rendered once, reused for the
+  // playing-view help fallback).
+  const [generalHelpHtml, setGeneralHelpHtml] = createSignal('');
+  // The id of the game currently being displayed by the IdleOverlay. Updated
+  // on every slide change; consumed when the slideshow is dismissed by
+  // keyboard or controller input (the direct-click path also passes the id
+  // through `onDismiss` for free).
+  const [idleCurrentGameId, setIdleCurrentGameId] = createSignal<string | null>(null);
+  let closeTimeout: ReturnType<typeof setTimeout> | null = null;
+
+  const filteredGames = createMemo(() => {
+    if (state.onlyGameId !== null) return state.games.filter((g) => g.id === state.onlyGameId);
+    return state.games.filter((g) => g.categoryId === state.selectedCategoryId);
+  });
+
+  const currentGame = createMemo(() => filteredGames()[state.selectedGameIndex]);
+
+  const runningGame = createMemo(
+    () => state.games.find((g) => g.id === state.runningGameId) ?? null,
+  );
+
+  const runningGameTitle = createMemo(() => runningGame()?.title ?? t('game.fallbackTitle'));
+
+  const playingPhase = createMemo<PlayingPhase>(() => {
+    if (closingGame()) return 'exiting';
+    if (state.gameRunning) return 'playing';
+    // We arrive in the 'playing' view as soon as `launching` flips on; until
+    // game_started fires the phase is 'launching'.
+    return 'launching';
+  });
+
+  const playingMenuItems = createMemo<PlayingMenuItem[]>(() =>
+    buildMenuItems({
+      showSettings: state.uiConfig.inGameMenu.showSettings,
+      showHelp: state.uiConfig.inGameMenu.showHelp,
+      showAboutGame: state.uiConfig.inGameMenu.showAboutGame,
+    }),
+  );
+
+  const { sessionPlaytimeSecs, totalPlaytimeSecs } = usePlaytime({
+    state,
+    gameStartedAt,
+    runningGame,
+  });
+
+  // Per-game help markdown. Falls back to the empty string (and the playing
+  // view substitutes the general help) when the game doesn't ship its own.
+  const perGameHelpHtml = createMemo(() => {
+    const g = runningGame();
+    const md = (g as Game | null)?.helpMd ?? '';
+    if (!md.trim()) return '';
+    return renderMarkdown(md);
+  });
+
+  // The launcher view derives from gameRunning / launching / closingGame:
+  // any of those puts us in the consolidated `playing` view. We DON'T flip
+  // back to `main` here - the original lifecycle (game_stopped → setView)
+  // handles the back-transition explicitly. Views that are explicitly opened
+  // on top of the playing session (settings, easter-egg, media) are
+  // exempted so the user can navigate into them without the effect snapping
+  // them straight back to `playing`.
+  const VIEW_EXEMPT_FROM_PROMOTE = new Set(['playing', 'settings', 'easter-egg', 'media']);
+  createEffect(() => {
+    const inGame = state.gameRunning || state.launching || closingGame();
+    if (inGame && !VIEW_EXEMPT_FROM_PROMOTE.has(state.view)) {
+      actions.setView('playing');
+    }
+  });
+
+  // Notify backend of selected game changes for MQTT state reporting
+  createEffect(() => {
+    const game = currentGame();
+    invoke('notify_selected_game', { gameId: game?.id ?? null }).catch((err) =>
+      logError('notify_selected_game failed', err),
+    );
+  });
+
+  // Mirror the slideshow flag onto the MQTT state so external dashboards can
+  // distinguish "launcher idle on the menu" from "screensaver is playing".
+  createEffect(() => {
+    const active = state.idleActive;
+    invoke('notify_slideshow_active', { active }).catch((err) =>
+      logError('notify_slideshow_active failed', err),
+    );
+  });
+
+  function refetchPlaytimes() {
+    invoke<Record<string, number>>('get_playtimes')
+      .then((p) => actions.setPlaytimes(p))
+      .catch((err) => logError('get_playtimes failed', err));
+  }
+
+  // Pre-fetch + render the general help markdown. Re-runs whenever the
+  // user changes language so the in-game menu's help fallback follows the
+  // locale - `get_help_content` reads `help-<locale>.md` and falls back to
+  // `help.md` for any missing translation.
+  createEffect(() => {
+    const loc = currentLocale();
+    invoke<string>('get_help_content', { locale: loc })
+      .then((md) => setGeneralHelpHtml(renderMarkdown(md)))
+      .catch((err) => logError('get_help_content failed', err));
+  });
+
+  onMount(async () => {
+    try {
+      const [games, categories, uiConfig] = await Promise.all([
+        invoke<Game[]>('get_games'),
+        invoke<Category[]>('get_categories'),
+        invoke<UiConfig>('get_ui_config'),
+      ]);
+
+      actions.setData(games, categories);
+      actions.setUiConfig(uiConfig);
+      refetchPlaytimes();
+      await preloadImages(games);
+      actions.setView('main');
+    } catch (err) {
+      logError('Failed to load launcher data', err);
+    }
+
+    // Shared Konami sequence (keyboard keys are mapped to their controller-action equivalents)
+    const KONAMI: ControllerAction[] = [
+      'nav_up',
+      'nav_up',
+      'nav_down',
+      'nav_down',
+      'nav_left',
+      'nav_right',
+      'nav_left',
+      'nav_right',
+      'b',
+      'a',
+    ];
+    let konamiStep = 0;
+
+    function advanceKonami(action: ControllerAction): boolean {
+      if (action === KONAMI[konamiStep]) {
+        konamiStep++;
+        if (konamiStep === KONAMI.length) {
+          konamiStep = 0;
+          return true;
+        }
+      } else {
+        konamiStep = action === KONAMI[0] ? 1 : 0;
+      }
+      return false;
+    }
+
+    function startLaunchOrCountdown(game: Game) {
+      if (state.uiConfig.launchDelaySecs > 0) {
+        actions.setLaunchingGame(game);
+        invoke('notify_pre_launching', { gameId: game.id }).catch((err) =>
+          logError('notify_pre_launching failed', err),
+        );
+      } else {
+        actions.setLaunching(true);
+        invoke('launch_game', { id: game.id }).catch((err) => logError('launch_game failed', err));
+      }
+    }
+
+    function cancelPreLaunch() {
+      actions.setLaunchingGame(null);
+      invoke('cancel_pre_launching').catch((err) => logError('cancel_pre_launching failed', err));
+    }
+
+    // Build the dispatcher context once and reuse for every input event.
+    // The accessors close over the LauncherApp signals; the callbacks
+    // close over the in-onMount and module-level helpers above. Keeping
+    // the heavy dispatch logic in `lib/dispatchAction.ts` lets unit tests
+    // drive it with mock callbacks.
+    const dispatchCtx: DispatchContext = {
+      state,
+      actions,
+      closeConfirmActive,
+      closeConfirmFocusIndex,
+      inGameIdlePromptActive,
+      inGameIdleFocusIndex,
+      idleCountdownActive,
+      playingMenuActive,
+      playingMenuIndex,
+      playingSubView,
+      idleDismissedAt,
+      idleDismissCooldownMs: IDLE_DISMISS_COOLDOWN_MS,
+      idleCurrentGameId,
+      playingPhase,
+      currentGame,
+      playingMenuItems,
+      setIdleDismissedAt,
+      setLastInputAt,
+      setCloseConfirmActive,
+      setCloseConfirmFocusIndex,
+      setInGameIdlePromptActive,
+      setInGameIdleFocusIndex,
+      setIdleCountdownActive,
+      setPlayingMenuActive,
+      setPlayingMenuIndex,
+      setPlayingSubView,
+      startLaunchOrCountdown,
+      cancelPreLaunch,
+      doCloseGame,
+      resolveIngameIdlePrompt,
+      returnToGame,
+      handlePlayingMenuItem,
+      advanceKonami,
+      openSettingsAt: setSettingsInitialSubView,
+    };
+
+    const dispatch = (action: ControllerAction, source: 'kb' | 'pad') =>
+      dispatchAction(action, source, dispatchCtx);
+
+    // Keyboard → ControllerAction map. Tab is handled separately because key
+    // maps can't represent the Shift modifier (Shift+Tab → lb, Tab → rb).
+    // 'a' and 'b' lowercase are intentionally absent: they're konami-only on
+    // the keyboard and must not trigger the launch / cancel actions.
+    const KB_TO_ACTION: Partial<Record<string, ControllerAction>> = {
+      ArrowLeft: 'nav_left',
+      ArrowRight: 'nav_right',
+      ArrowUp: 'nav_up',
+      ArrowDown: 'nav_down',
+      Enter: 'a',
+      ' ': 'x',
+      Escape: 'y',
+      Backspace: 'b',
+    };
+
+    // Keys that don't map to a dispatched action but should still advance the
+    // konami sequence (preserves the legacy keyboard behaviour where pressing
+    // 'a' / 'b' silently advances konami without launching a game).
+    const KB_KONAMI_ONLY: Partial<Record<string, ControllerAction>> = {
+      a: 'a',
+      b: 'b',
+    };
+
+    // Keys whose default browser action must be suppressed (arrow scroll,
+    // space scroll, Tab focus traversal).
+    const KB_PREVENT_DEFAULT = new Set<string>([
+      'ArrowLeft',
+      'ArrowRight',
+      'ArrowUp',
+      'ArrowDown',
+      ' ',
+    ]);
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      // Lock is the most-restrictive gate: when the launcher is locked
+      // we want absolutely no input to be observable - not idle dismiss,
+      // not easter-egg dismiss, not the lastInputAt bump (which could
+      // mask "lock fired while user happened to be pressing keys" as a
+      // valid wake event). Just drop the event entirely.
+      if (state.locked) {
+        e.preventDefault();
+        return;
+      }
+
+      // Bump activity timestamp BEFORE any gating, so even ignored inputs
+      // count for the idle-mode timer (matches screensaver behaviour).
+      setLastInputAt(performance.now());
+
+      // Idle overlay dismissal: any key dismisses it and is then swallowed.
+      // This sits above the easter-egg gate so the screensaver wakes the
+      // launcher reliably regardless of what view we left it on. We also
+      // start the post-dismiss cooldown so the next keys are ignored, and
+      // hand the user the game that was on screen at the moment of dismissal.
+      if (state.idleActive) {
+        actions.setIdleActive(false);
+        setIdleDismissedAt(Date.now());
+        const gameId = idleCurrentGameId();
+        if (gameId) actions.selectGameById(gameId);
+        return;
+      }
+
+      // During the post-dismiss cooldown, swallow every key.
+      if (Date.now() - idleDismissedAt() < IDLE_DISMISS_COOLDOWN_MS) {
+        e.preventDefault();
+        return;
+      }
+
+      // Easter-egg overlay: only Escape/Backspace (the keyboard equivalent
+      // of B) dismisses. Every other key is swallowed so accidental
+      // presses don't kick the user out while they're rotating the model.
+      if (state.view === 'easter-egg') {
+        if (e.key === 'Escape' || e.key === 'Backspace') {
+          actions.setView('main');
+        }
+        e.preventDefault();
+        return;
+      }
+
+      // During gameplay the launcher has no OS focus - but the in-game idle
+      // prompt and the in-game menu overlay both re-focus it, so allow
+      // keyboard input through specifically for those overlays.
+      if (
+        state.gameRunning &&
+        !inGameIdlePromptActive() &&
+        !state.ingameMenuActive &&
+        !closeConfirmActive()
+      )
+        return;
+      if (state.launching) return;
+      if (closingGame()) return;
+
+      // Konami-only keys: advance the sequence but don't dispatch as an action.
+      const ko = KB_KONAMI_ONLY[e.key];
+      if (ko !== undefined) {
+        if (advanceKonami(ko)) actions.setView('easter-egg');
+        return;
+      }
+
+      if (e.code === 'Tab') {
+        e.preventDefault();
+        e.stopPropagation();
+        dispatch(e.shiftKey ? 'lb' : 'rb', 'kb');
+        return;
+      }
+
+      const action = KB_TO_ACTION[e.key];
+      if (action === undefined) return;
+
+      if (KB_PREVENT_DEFAULT.has(e.key)) e.preventDefault();
+      dispatch(action, 'kb');
+    };
+    window.addEventListener('keydown', handleKeyDown, { capture: true });
+
+    // Controller input
+    const unlistenInput = await listen<ControllerInputPayload>(
+      'controller_input',
+      ({ payload }) => {
+        // Lock is the most-restrictive gate - when the launcher is
+        // locked, swallow every controller event silently. We also skip
+        // the lastInputAt bump so the locked window doesn't accidentally
+        // count as activity for the idle timer (which is gated by lock
+        // anyway, but symmetry helps).
+        if (state.locked) return;
+
+        // Bump activity timestamp BEFORE any gating, so even ignored controller
+        // inputs reset the idle timer.
+        setLastInputAt(performance.now());
+
+        // Idle overlay dismissal: any controller input dismisses it and is
+        // then swallowed (acts like a screensaver wake-up press). The
+        // cooldown timestamp is set here too so the next inputs are ignored.
+        // We also navigate the carousel to whichever game was on screen.
+        if (state.idleActive) {
+          actions.setIdleActive(false);
+          setIdleDismissedAt(Date.now());
+          const gameId = idleCurrentGameId();
+          if (gameId) actions.selectGameById(gameId);
+          return;
+        }
+
+        // Post-dismiss cooldown: swallow controller events for a short
+        // window after the slideshow is dismissed.
+        if (Date.now() - idleDismissedAt() < IDLE_DISMISS_COOLDOWN_MS) {
+          return;
+        }
+
+        // Ignore inputs when this window isn't focused (e.g. user alt-tabbed, ingame menu is open)
+        // Exception: while a game is running the launcher window has no OS focus,
+        // but we still need the 'home' action to reach us so the in-game menu can be opened.
+        if (import.meta.env.DEV) {
+          log.debug(
+            `[input] ${payload.action} hasFocus=${document.hasFocus()} gameRunning=${state.gameRunning} ingameMenuActive=${state.ingameMenuActive} closingGame=${closingGame()} closeConfirmActive=${closeConfirmActive()}`,
+          );
+        }
+
+        if (!document.hasFocus() && !state.gameRunning) return;
+        if (state.launching) return;
+        if (closingGame()) return;
+
+        // While a game is running but the launcher isn't focused (the game
+        // window has OS focus), only `home` is allowed - it's the wake
+        // signal that pauses the game and brings the launcher forward.
+        // Everything else MUST be blocked here, even when stale frontend
+        // flags (`ingameMenuActive`, `closeConfirmActive`, …) still claim
+        // the launcher's menu is up. Otherwise controller events the user
+        // is sending TO THE GAME also fire actions on a menu they can't
+        // see, which is the bug being fixed.
+        if (state.gameRunning && !document.hasFocus() && payload.action !== 'home') return;
+
+        // While a game is running and the launcher IS focused, only 'home'
+        // and the active modals are meaningful. The dispatcher handles
+        // the modal cases internally; the in-game idle prompt is one of
+        // those modals - when it's active we want every controller input
+        // to reach the dispatcher.
+        if (
+          state.gameRunning &&
+          payload.action !== 'home' &&
+          !state.ingameMenuActive &&
+          !closeConfirmActive() &&
+          !inGameIdlePromptActive()
+        )
+          return;
+
+        dispatch(payload.action, 'pad');
+      },
+    );
+
+    const unlistenControllerCount = await useControllerCount({ actions });
+
+    const unlistenLifecycle = await useGameLifecycle({
+      state,
+      actions,
+      setGameStartedAt,
+      setPlayingMenuActive,
+      setPlayingSubView,
+      setCloseConfirmActive,
+      setInGameIdlePromptActive,
+      setIdleCountdownActive,
+      setIdlePromptOpenedOverMenu,
+      setClosingGame,
+      closedByIdle,
+      setClosedByIdle,
+      bumpLastInput: () => setLastInputAt(performance.now()),
+      refetchPlaytimes,
+      clearCloseTimeout: () => {
+        if (closeTimeout !== null) {
+          clearTimeout(closeTimeout);
+          closeTimeout = null;
+        }
+      },
+    });
+
+    const unlistenMqttState = await useMqttStateListeners({ state, actions });
+
+    // Idle-mode timer: ticks every 2 s and decides whether to fire the
+    // slideshow (no game running) or the in-game "still there?" prompt
+    // (game running). Centralised in `useIdleController`; everything it
+    // touches is exposed via the args below.
+    const stopIdleInterval = useIdleController({
+      state,
+      actions,
+      lastInputAt,
+      closeConfirmActive,
+      closingGame,
+      inGameIdlePromptActive,
+      idleCountdownActive,
+      gameStartedAt,
+      setIdleCountdownActive,
+      setInGameIdleFocusIndex,
+      setIdlePromptOpenedOverMenu,
+      setInGameIdlePromptActive,
+    });
+
+    onCleanup(() => {
+      window.removeEventListener('keydown', handleKeyDown, { capture: true });
+      stopIdleInterval();
+      if (closeTimeout !== null) {
+        clearTimeout(closeTimeout);
+        closeTimeout = null;
+      }
+      unlistenInput();
+      unlistenControllerCount();
+      unlistenLifecycle();
+      unlistenMqttState();
+    });
+  });
+
+  const backgroundUrl = createMemo(() => currentGame()?.backgroundUrl ?? '');
+
+  function returnToGame() {
+    log.debug('[returnToGame] called');
+    actions.setIngameMenuActive(false);
+    invoke('close_ingame_menu', { leaveGame: false })
+      .then(() => log.debug('[returnToGame] close_ingame_menu resolved'))
+      .catch((err) => logError('close_ingame_menu (returnToGame) failed', err));
+  }
+
+  /**
+   * Tell the backend the in-game idle prompt has been dismissed.
+   *
+   * `closeGame` true → kill the running game (used by the auto-close path
+   *  and by the user-confirmed "Close Game" button).
+   *
+   * `closeGame` false → game stays alive. We only resume the process when
+   *  the prompt fired from gameplay; if it fired with the in-game menu
+   *  already up, the game must stay paused so the user lands back on the
+   *  menu instead of being dropped into the game.
+   */
+  function resolveIngameIdlePrompt(closeGame: boolean) {
+    const resume = closeGame ? false : !idlePromptOpenedOverMenu();
+    invoke('resolve_ingame_idle_prompt', { closeGame, resume }).catch((err) =>
+      logError('resolve_ingame_idle_prompt failed', err),
+    );
+    setIdlePromptOpenedOverMenu(false);
+  }
+
+  function doCloseGame() {
+    actions.setIngameMenuActive(false);
+    setPlayingMenuActive(false);
+    setPlayingSubView(null);
+    setClosingGame(true);
+    closeTimeout = setTimeout(() => {
+      invoke('stop_game').catch((err) => logError('stop_game (force close) failed', err));
+    }, FORCE_CLOSE_TIMEOUT_MS);
+    invoke('close_ingame_menu', { leaveGame: true }).catch((err) =>
+      logError('close_ingame_menu (leave game) failed', err),
+    );
+  }
+
+  /**
+   * Handle a selection from the consolidated in-game menu. Items: Resume
+   * game, Settings, Help, About game (each individually toggle-able via
+   * config), Exit game. Launcher-wide concerns (Restart launcher, Restart
+   * PC, Shutdown PC) are intentionally NOT exposed here - they live in the
+   * main Settings menu instead.
+   */
+  function handlePlayingMenuItem(id: PlayingMenuItem['id']) {
+    switch (id) {
+      case 'resume':
+        setPlayingMenuActive(false);
+        setPlayingSubView(null);
+        returnToGame();
+        break;
+      case 'settings':
+        // From the in-game menu, "Settings" should land directly on the
+        // language/volume preferences pane - the user already paused a
+        // game; surfacing the full main-menu list (with Help / About /
+        // Restart / Shutdown) would be noisy. The SettingsMenu honours
+        // the one-shot subview hint and treats the back action as
+        // "close all the way out" when it was opened directly into a
+        // subview, which is exactly the behaviour we want here.
+        setSettingsInitialSubView('preferences');
+        actions.setView('settings');
+        // Keep the playing-menu state so we can return to it after settings
+        // closes. SettingsMenu's close() resets view to 'main', which would
+        // wipe the in-game state - but the lifecycle effect that promotes
+        // gameRunning back to 'playing' will re-enter cleanly.
+        break;
+      case 'help':
+        setPlayingSubView('help');
+        break;
+      case 'about':
+        setPlayingSubView('about-game');
+        break;
+      case 'exit':
+        setCloseConfirmFocusIndex(1);
+        setCloseConfirmActive(true);
+        break;
+    }
+  }
+
+  function doLaunch(gameId: string) {
+    invoke('launch_game', { id: gameId }).catch((err) => logError('launch_game failed', err));
+  }
+
+  return (
+    <div class="appRoot">
+      <Background url={backgroundUrl()} />
+
+      <Show when={state.view === 'loading'}>
+        <LoadingScreen />
+      </Show>
+
+      {/*
+        Background carousel + main UI. Hidden during the entire in-game
+        lifecycle (launching / playing / closing) regardless of which
+        view the user is on, so when they open Settings or any other
+        modal from the in-game menu, the launcher's main UI doesn't bleed
+        through behind it. The dark `PlayingView` backdrop covers the
+        screen instead, providing visual continuity with the in-game menu.
+      */}
+      <Show
+        when={
+          state.view !== 'loading' &&
+          !state.gameRunning &&
+          !state.launching &&
+          !closingGame() &&
+          !state.idleActive &&
+          !state.locked
+        }
+      >
+        <CenterPanel />
+        <GameCarousel />
+        <BottomBar />
+        <Show when={state.uiConfig.notch?.image || state.uiConfig.notch?.text}>
+          <TopNotch image={state.uiConfig.notch?.image} text={state.uiConfig.notch?.text} />
+        </Show>
+      </Show>
+
+      <Show when={state.view === 'settings'}>
+        <SettingsMenu />
+      </Show>
+
+      <Show when={state.view === 'media'}>
+        <MediaOverlay />
+      </Show>
+
+      <Show when={state.launchingGame}>
+        {(game) => (
+          <LaunchCountdown
+            game={game()}
+            delaySecs={state.uiConfig.launchDelaySecs}
+            onLaunch={() => {
+              const id = game().id;
+              actions.setLaunchingGame(null);
+              actions.setLaunching(true);
+              doLaunch(id);
+            }}
+            onCancel={() => {
+              actions.setLaunchingGame(null);
+              invoke('cancel_pre_launching').catch((err) =>
+                logError('cancel_pre_launching failed', err),
+              );
+            }}
+          />
+        )}
+      </Show>
+
+      {/*
+        PlayingView is the canonical in-game backdrop. It's mounted any
+        time the launcher is mid-lifecycle for a game (launching / playing
+        / closing) regardless of the current `view`, so that opening
+        Settings or any other modal layers cleanly on top of the same
+        dark backdrop the in-game menu uses. The `view === 'playing'`
+        gate is kept as a fallback for the brief window before
+        gameRunning is flipped.
+      */}
+      <Show
+        when={state.gameRunning || state.launching || closingGame() || state.view === 'playing'}
+      >
+        <PlayingView
+          phase={playingPhase()}
+          game={runningGame() ?? state.launchingGame ?? currentGame() ?? null}
+          totalPlaytimeSecs={totalPlaytimeSecs()}
+          sessionPlaytimeSecs={sessionPlaytimeSecs()}
+          menuActive={playingMenuActive()}
+          selectedMenuIndex={playingMenuIndex()}
+          subView={playingSubView()}
+          helpHtml={perGameHelpHtml()}
+          generalHelpHtml={generalHelpHtml()}
+          menuVisibility={{
+            showSettings: state.uiConfig.inGameMenu.showSettings,
+            showHelp: state.uiConfig.inGameMenu.showHelp,
+            showAboutGame: state.uiConfig.inGameMenu.showAboutGame,
+          }}
+          onMenuItemClicked={handlePlayingMenuItem}
+          onBackFromSubView={() => setPlayingSubView(null)}
+        />
+      </Show>
+
+      {/* Exit confirmation dialog (explicit) - sits over the playing view. */}
+      <Show when={closeConfirmActive() && !closingGame()}>
+        <ExitGameDialog
+          gameTitle={runningGameTitle()}
+          variant="exit"
+          focusIndex={closeConfirmFocusIndex()}
+          cancelLabel={t('hints.cancel')}
+          onClose={doCloseGame}
+          onCancel={() => setCloseConfirmActive(false)}
+        />
+      </Show>
+
+      {/*
+        In-game idle prompt - same dialog. The countdown is armed when the
+        prompt first fires; any input pauses it (the dialog stays mounted
+        and shows the static unsaved-progress style). If the user goes idle
+        again the idle interval flips `idleCountdownActive` back on, which
+        re-runs the dialog's timer effect and starts a fresh countdown
+        from `autoCloseCountdownSecs`.
+      */}
+      <Show when={inGameIdlePromptActive() && !closingGame()}>
+        <ExitGameDialog
+          gameTitle={runningGameTitle()}
+          variant="idle"
+          countdownSecs={state.uiConfig.idleMode.autoCloseCountdownSecs}
+          countdownActive={idleCountdownActive()}
+          focusIndex={inGameIdleFocusIndex()}
+          /*
+           * "Return to menu" when the in-game menu was already up at the
+           * moment the idle prompt fired; "Return to game" when it was
+           * triggered straight from gameplay. The resolution path
+           * (`resolveIngameIdlePrompt`) already keeps the game paused or
+           * resumes it accordingly - this just makes the button label
+           * match what actually happens when the user picks it.
+           */
+          cancelLabel={
+            idlePromptOpenedOverMenu() ? t('playing.returnToMenu') : t('idle.returnToGame')
+          }
+          /*
+           * User-initiated Close Game (mouse click on the danger button OR
+           * 'a' on focusIndex=0). They gave input, so we leave
+           * `closedByIdle` false and the post-game flow treats this like
+           * any normal close - the slideshow won't slam on, and the
+           * lastInputAt bump runs so a subsequent input doesn't get
+           * swallowed by the slideshow's wake-up cooldown.
+           */
+          onClose={() => {
+            setInGameIdlePromptActive(false);
+            setIdleCountdownActive(false);
+            doCloseGame();
+          }}
+          /*
+           * Countdown reached zero with no input - the user genuinely
+           * walked away. Latch `closedByIdle` so the unlistenStopped
+           * handler skips the input-bump and arms the slideshow
+           * immediately, exactly the behaviour the auto-close path is
+           * designed for.
+           */
+          onAutoClose={() => {
+            setInGameIdlePromptActive(false);
+            setIdleCountdownActive(false);
+            setClosedByIdle(true);
+            doCloseGame();
+          }}
+          onCancel={() => {
+            setInGameIdlePromptActive(false);
+            setIdleCountdownActive(false);
+            resolveIngameIdlePrompt(false);
+          }}
+        />
+      </Show>
+
+      <Show when={state.view === 'easter-egg'}>
+        <EasterEggOverlay />
+      </Show>
+
+      <Show when={state.idleActive}>
+        <IdleOverlay
+          games={state.games}
+          categories={state.categories}
+          slideDurationSecs={state.uiConfig.idleMode.slideDurationSecs}
+          startDelaySecs={state.uiConfig.idleMode.startDelaySecs}
+          bottomLabel={state.uiConfig.idleMode.bottomLabel}
+          onSlideChange={(gameId) => setIdleCurrentGameId(gameId)}
+          onDismiss={(gameId) => {
+            actions.setIdleActive(false);
+            setIdleDismissedAt(Date.now());
+            setLastInputAt(performance.now());
+            // Drop the user back on the carousel pointing at whichever game
+            // happened to be on screen when they wake the launcher up. This
+            // turns the slideshow into a passive discovery surface.
+            if (gameId) actions.selectGameById(gameId);
+          }}
+        />
+      </Show>
+
+      <Show when={state.locked}>
+        <LockOverlay />
+      </Show>
+    </div>
+  );
+}
+
+export default function App() {
+  return (
+    <LauncherStoreProvider>
+      <LauncherApp />
+    </LauncherStoreProvider>
+  );
+}

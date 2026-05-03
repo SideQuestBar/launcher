@@ -1,0 +1,21 @@
+.root {
+  display: contents;
+}
+
+.bgLayer {
+  position: fixed;
+  inset: -2rem;
+  background-size: cover;
+  background-position: center;
+  background-repeat: no-repeat;
+  transition: opacity var(--transition);
+  z-index: -2;
+  will-change: opacity;
+}
+
+.bgOverlay {
+  position: fixed;
+  inset: 0;
+  background: var(--overlay);
+  z-index: -1;
+}

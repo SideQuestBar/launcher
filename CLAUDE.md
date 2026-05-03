@@ -1,0 +1,180 @@
+# CLAUDE.md - SideLauncher
+
+Developer instructions for working with this codebase.
+
+---
+
+## Project overview
+
+SideLauncher is a full-screen game launcher for arcade cabinets and kiosk setups. It is a **Tauri** desktop application: the frontend is **SolidJS** (not React) compiled to a WebView, and the backend is **Rust**.
+
+- Version: 1.0.0
+- Package manager: **Bun** (not npm or yarn - do not use `npm install`)
+- Lint/format: **Biome** (TypeScript), **cargo fmt + clippy** (Rust)
+
+---
+
+## Quick start
+
+```bash
+bun install                   # install frontend deps
+bun run tauri dev             # dev build: windowed, hot-reload, devtools open
+bun run tauri:build           # production build: full-screen, cursor hidden
+```
+
+Format and lint:
+```bash
+bun run lint               # show TypeScript/SolidJS issues
+bun run lint:fix           # fix TypeScript/SolidJS issues
+cargo fmt                  # format Rust
+cargo clippy --all-targets -- -D warnings  # lint Rust (no warnings)
+```
+
+Run tests:
+```bash
+cd src-tauri && cargo test --workspace          # Rust unit + integration (~7 s)
+bun run test:unit                                # Vitest (SolidJS, happy-dom) (~1 s)
+bun run test:e2e                                 # WebdriverIO + virtual gamepad (needs setup)
+```
+
+Full layered breakdown and one-time setup (uinput permissions, tauri-driver, AppImage fixtures, Mosquitto) live in [docs/testing-setup.md](docs/testing-setup.md). The canonical case list with IDs (`UNIT-R-*`, `UNIT-F-*`, `INT-*`, `LAUNCH-*`, etc.) is [docs/TEST_PLAN.md](docs/TEST_PLAN.md).
+
+---
+
+## Tech stack
+
+| Layer | Technology |
+|---|---|
+| Frontend framework | SolidJS (reactive signals, not React/hooks) |
+| Frontend build | Vite + vite-plugin-solid |
+| Styling | CSS Modules + PandaCSS design tokens |
+| Desktop shell | Tauri 2 |
+| Rust async | Tauri's built-in async runtime |
+| Gamepad input | gilrs |
+| MQTT | rumqttc |
+| Config | serde_norway (maintained fork of `serde_yaml`) |
+| Linter (TS) | Biome |
+| Package manager | Bun |
+
+---
+
+## Key file locations
+
+### Frontend (`src/`)
+
+| File / dir | Purpose |
+|---|---|
+| `src/App.tsx` | Root component: Tauri event listeners, top-level UI, app init |
+| `src/index.tsx` | Vite entry point - mounts `App.tsx` under `#root` |
+| `src/store/index.tsx` | Single reactive state store (`LauncherState`); all UI state lives here |
+| `src/types/index.ts` | TypeScript types (mirrors Rust types in `src-tauri/src/types.rs`) |
+| `src/components/` | One component + one CSS Module per file |
+| `src/hooks/` | Reactive hooks (controller count, game lifecycle, idle controller, MQTT listeners, playtime) |
+| `src/lib/country.ts` | `resolveCountry` - country code → localised name + flag |
+| `src/lib/dispatchAction.ts` | Central controller-action router (where new button mappings are handled) |
+| `src/lib/eventBus.ts` | Tiny in-process pub/sub used by hooks to talk to components |
+| `src/lib/log.ts` | Frontend logging facade - wraps `@tauri-apps/plugin-log` so SolidJS code writes to the same file as the Rust backend. Falls back to `console.*` in unit tests (no Tauri shell). Prefer `log.info()` / `logError(prefix, err)` over `console.*` in new code. |
+| `src/lib/markdown.ts` | `renderMarkdown` - sandboxed wrapper around `marked.parse` (strips script tags, `on*` attrs, unsafe schemes) |
+| `src/lib/media.ts` | Thin media URL helper (`ClassifiedMedia`, `classifyMedia`). Currently image-only; kept as a wrapper so future video support can re-introduce classification without churning call sites. |
+| `src/i18n/` | `en.ts` / `de.ts` / `fr.ts` dictionaries + `countries-*.ts` per-locale tables + the `t` / `tDynamic` runtime |
+| `src/theme/` | PandaCSS tokens, conditions, keyframes, recipes |
+| `src/settingsEvents.ts`, `src/panelEvents.ts`, `src/playingViewEvents.ts` | Custom event dispatchers for menu / panel / playing-view input routing |
+| `src/App.css` | CSS custom properties: colours, z-indices, heights, transitions |
+
+### Backend (`src-tauri/src/`)
+
+| File | Purpose |
+|---|---|
+| `main.rs` | Thin binary entry point - calls `lib::run()` |
+| `lib.rs` | App setup, plugin registration (single-instance, log, opener, autostart, updater), `AppState` init, thread spawning, `game-asset://` / `app-asset://` URI scheme handlers |
+| `commands.rs` | All `#[tauri::command]` handlers (called from frontend via `invoke()`) |
+| `config/mod.rs`, `config/types.rs` | Config loader (`load_config`, `ensure_config`, early-boot `read_log_level` / `read_log_file` / `read_autostart_args` / `early_app_data_dir` peeks) + the serde structs (incl. `UpdaterConfig`, `AutostartConfig`) |
+| `logging.rs` | CLI parsing (`--log-level`, `--log-file`) and `tauri-plugin-log` builder configuration - backend + frontend logs share one stderr+file pipeline |
+| `updater.rs` | Auto-update plumbing: channel-aware endpoint selection (`stable`/`prerelease`) and the boot-time check-and-install task. Compiled into release builds only via `cfg(not(debug_assertions))` checks at the call site. |
+| `autostart.rs` | Reconciles the XDG `.desktop` autostart entry with `autostart.enabled` on every launcher boot |
+| `types.rs` | Rust structs and Tauri event payload types |
+| `game_process/mod.rs` | `GameProcessManager`: start/stop/pause/resume + signal helpers |
+| `game_process/launchers.rs` | Per-variant launch routines (Steam, Executable, Proton, PCSX2, DuckStation) |
+| `proc.rs` | `/proc` scanning (PID lookup by cmdline, process tree walks) |
+| `steam.rs` | Steam appmanifest discovery |
+| `playtime.rs` | Per-game lifetime totals, persisted JSON, atomic + fsynced writes |
+| `effects.rs` | `ActionEffects` trait - frontend-facing side-effects MQTT actions can fire |
+| `controller.rs` | gilrs gamepad polling loop (8ms), button/axis mapping, event emit |
+| `mqtt/mod.rs` | MQTT client setup + reconnect loop |
+| `mqtt/actions.rs` | Inbound action handlers (launch, lock, system shutdown, …) |
+| `mqtt/discovery.rs` | Home Assistant MQTT-Discovery payload builder |
+| `mqtt/state.rs` | Outbound launcher-state publisher |
+| `mqtt/topics.rs` | Topic-string builder |
+| `mqtt_state.rs` | `SharedLauncherState` - cross-thread state for MQTT and controller |
+| `window_utils.rs` | Compositor-specific window focus (Hyprland, Sway, KDE, generic Wayland, X11) |
+
+### Config / docs
+
+| File | Purpose |
+|---|---|
+| `config.yaml.example` | Canonical example of every config option - keep in sync with code |
+| `src-tauri/help.md` | Default in-app help page (copied to config dir on first run). Translations: drop `help-<locale>.md` in the appdata dir; lookup falls back to `help.md` if absent. |
+| `src-tauri/licenses.json` | Generated by `bun run licenses` (auto-runs from the `prepare` lifecycle hook after `bun install`, and again before every `tauri:build`). Bundled via `include_str!` and rendered into a localised table at runtime. Gitignored - safe to delete. |
+| `docs/` | Developer documentation (architecture, config, launchers, MQTT, etc.) |
+
+---
+
+## Coding conventions
+
+- **SolidJS, not React**: use `createSignal`, `createMemo`, `createEffect`, `Show`, `For`. Do not use `useState`, `useEffect`, or JSX fragments (`<>`).
+- **No unused imports**: TypeScript strict mode enforces `noUnusedLocals` and `noUnusedParameters`. Biome will flag unused imports.
+- **CSS Modules**: all component styles go in a co-located `.module.css` file. No inline styles. No unused CSS classes.
+- **State mutations**: use `setState` / `produce` from the store - never mutate `state` directly.
+- **Rust error handling**: commands return `Result<T, String>`. Use `.map_err(|e| e.to_string())?` for propagation.
+- **No comments explaining what the code does**: only add a comment when the *why* is non-obvious.
+- **i18n**: every user-facing string must live in `src/i18n/en.ts` (and matching keys added to `de.ts` and `fr.ts`). Import `t` or `tDynamic` from `../i18n` - never hardcode UI text in components. Template variables use `{{ placeholder }}` syntax (e.g. `"Launching {{ title }}…"`). Run `bun run i18n:countries` after adding a new country code. Run `bun run i18n:check` to assert key parity across the three locale dictionaries.
+
+---
+
+## Testing - what to add when
+
+Every behaviour change should land with tests in the layer that exercises the actual code path. Pick whichever applies; in many cases a Rust unit + a frontend unit cover the same feature from both sides.
+
+| You're changing… | Add/update tests in… |
+|---|---|
+| A pure Rust function (config parsing, /proc walk, mqtt topic, playtime persist, controller axis math, locale validation, error JSON shape) | Inline `#[cfg(test)] mod tests` in the same module |
+| A Rust function that needs `/proc`, real binaries, or disk I/O | `src-tauri/tests/*.rs` (integration). Use `tempfile::TempDir` for filesystem state; gate launcher-binary tests with `#[ignore]` and document the env var / install they need |
+| A `#[tauri::command]` or anything touching `AppHandle` | E2E spec in `e2e/test/specs/`; assert via `getFrontendState()` / `getRustState()` |
+| A SolidJS hook, the store, `dispatchAction`, `lib/markdown`, `lib/country`, `i18n` runtime, `eventBus` | Co-located `*.test.ts(x)` in `src/`, run via `vitest` (happy-dom + `@solidjs/testing-library`) |
+| Input dispatch / gating order, view transitions, controller mapping | `src/lib/dispatchAction.test.ts` (matrix already covers INPUT-70..77, RT-*, IDLE-*; extend it) |
+| A new component | Smoke render test minimum; add a real interaction test if the component owns nontrivial state |
+| MQTT contract (topic name, payload shape, action verb) | Unit test the helper (`extract_*`, `is_*_sentinel`, `Topics::new`); manual broker test for the full handler |
+| A controller button / axis mapping | `src-tauri/src/controller.rs::tests` (button table + axis matrix) and `src/lib/dispatchAction.test.ts` (downstream routing) |
+| Anything user-visible going through the carousel, settings, in-game menu, or idle prompt | E2E spec - drive via `pad().press(...)` and assert with `getFrontendState()` |
+
+Bug fixes should add the regression test before the fix. If a test catches the bug (like `markdown.test.ts` caught the `DocumentFragment.tagName` issue), prefer fixing the production code over deleting the test.
+
+Tests must stay aligned with the canonical case list in [docs/TEST_PLAN.md](docs/TEST_PLAN.md). If you add coverage for a new case ID, leave a comment with the ID (`// UNIT-R-XX:`) so a refactor can trace forward.
+
+If you change a debug-only hook (`_test_inspect_state`, `window.__APP_STATE__`), update the E2E `e2e/test/support/state.ts` types and any spec that reads the changed field.
+
+The release gate in [docs/TEST_PLAN.md §18](docs/TEST_PLAN.md) lists which tests must be green before tagging. `bun run test:rust && bun run test:unit && bun run test:e2e` covers most of it; the rest is manual (perf, soak, compositor matrix).
+
+---
+
+## Update checklist
+
+When making any change, check whether the following also need updating:
+
+- **`README.md`** - update if you add, remove, or significantly change a user-facing feature (controls, MQTT actions, system requirements, etc.)
+- **`config.yaml.example`** - update if you add, rename, or remove any configuration field. Every option must be represented with a comment explaining it.
+- **`docs/`** - update the relevant doc file if you change architecture, backend behaviour, a launcher type, MQTT protocol, or the window management approach.
+- **Tests** - every behaviour change needs a test in the layer that exercises it (see [Testing](#testing--what-to-add-when) above). Bug fixes get a regression test first; new commands/hooks/actions get at least one happy-path and one error-path test.
+- **`package.json`, `src-tauri/Cargo.toml`, `src-tauri/tauri.conf.json`** - the version number in all three must stay in sync. release-please bumps them together on every release PR; the `release` workflow verifies they match. See [docs/releasing.md](docs/releasing.md) for the full pipeline.
+- **`src/types/index.ts`** - keep in sync with `src-tauri/src/types.rs` when changing shared types.
+
+---
+
+## Known quirks
+
+- **`WEBKIT_DISABLE_DMABUF_RENDERER=1`** - set automatically by the npm/bun scripts. Required on some Mesa/WebKit combinations to avoid a blank window.
+- **Guide button (Xbox logo)** - only reported by the kernel if `xpadneo` is installed. `Button::Start` (≡ Menu) is the reliable fallback and is mapped to the same `"home"` action.
+- **KDE Plasma FSP** - Focus Stealing Prevention must be set to None or Low for the in-game menu to work. See [docs/window-management.md](docs/window-management.md).
+- **Bun, not npm** - running `npm install` in this repo will work (Bun is npm-compatible) but `bun install` is faster and produces a `bun.lock` file. Always commit `bun.lock`.
+- **PandaCSS codegen** - `styled-system/` is generated, gitignored, and regenerated automatically by Bun's `prepare` lifecycle script (i.e. on every `bun install`). Run `bun run prepare` manually after editing `panda.config.ts`.
+- **Dev config lookup** - in debug builds, the launcher checks for `./config.yaml` in the working directory before the standard `~/.config/sidequest-launcher/config.yaml`. Keep a `config.yaml` in the repo root for local testing (it is gitignored).

@@ -1,0 +1,183 @@
+@layer reset, base, tokens, recipes, utilities;
+
+/* ─── Design Tokens (ARK UI / Park UI compatible) ─────────────────────────── */
+:root {
+  /* Coral semantic tokens */
+  --demo-coral-solid: #eb5e41;
+  --demo-coral-emphasized: #de5045;
+  --demo-coral-muted: #ffdbda;
+  --demo-coral-subtle: #ffe5e4;
+  --demo-coral-fg: #c9453b;
+  --demo-coral-contrast: white;
+  --demo-coral-focus-ring: #ffb2a8;
+
+  /* Neutral semantic tokens (Sand from park-ui) */
+  --demo-neutral-solid: #8d8d86;
+  --demo-neutral-emphasized: #82827c;
+  --demo-neutral-muted: #e2e1de;
+  --demo-neutral-subtle: #f1f0ef;
+  --demo-neutral-fg: #21201c;
+  --demo-neutral-fg-muted: #61605b;
+  --demo-neutral-contrast: white;
+  --demo-neutral-focus-ring: #bcbbb5;
+
+  /* Border semantic tokens */
+  --demo-border: #e9e8e6;
+  --demo-border-muted: #f9f9f8;
+  --demo-border-emphasized: #dad9d6;
+
+  /* Error semantic tokens */
+  --demo-error: #ff4444;
+
+  /* Popover */
+  --demo-bg-popover: white;
+  --demo-bg-thumb: white;
+  --demo-bg-checkbox: white;
+
+  /* Z-index tokens */
+  --demo-popover-z-index: 50;
+
+  /* Shadow tokens */
+  --demo-shadow-xs: 0 1px 2px 0 rgb(0 0 0 / 0.05);
+  --demo-shadow-sm: 0 1px 3px 0 rgb(0 0 0 / 0.08), 0 1px 2px -1px rgb(0 0 0 / 0.08);
+  --demo-shadow-md: 0 4px 6px -1px rgb(0 0 0 / 0.08), 0 2px 4px -2px rgb(0 0 0 / 0.06);
+  --demo-shadow-lg: 0 10px 15px -3px rgb(0 0 0 / 0.08), 0 4px 6px -4px rgb(0 0 0 / 0.04);
+  --demo-shadow-xl: 0 20px 25px -5px rgb(0 0 0 / 0.08), 0 8px 10px -6px rgb(0 0 0 / 0.04);
+  --demo-shadow-2xl: 0 25px 50px -12px rgb(0 0 0 / 0.15);
+
+  /* ─── Launcher variables ─── */
+  --bottombar-h: 2.75rem;
+  --overlay: rgba(0, 0, 0, 0.72);
+  --panel-bg: rgba(0, 0, 0, 0.45);
+  --accent: #eb5e41;
+  --accent-hover: #ef6b4e;
+  --transition: 400ms ease;
+  --carousel-cover-w: 13rem;
+  --carousel-cover-h: 13rem;
+
+  /* User-tunable UI scale (ui.uiScale in config.yaml). 1.0 = default; bumped
+     by the store on launch and clamped to 0.5–2.0. Multiplies the responsive
+     base font-size below, so every rem-based dimension scales with it. */
+  --ui-scale: 1;
+}
+
+/* ─── TV-scale base ─────────────────────────────────────────────────────────── */
+html {
+  /* At 1920px → ~18px; at 3840px (4K) → capped at 20px; floor 12px.
+     The whole expression is multiplied by --ui-scale (default 1). */
+  font-size: calc(clamp(12px, 0.95vw, 20px) * var(--ui-scale));
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+  margin: 0;
+}
+
+body {
+  font-family: system-ui, -apple-system, sans-serif;
+  background: #000;
+  color: #fff;
+  overflow: hidden;
+  user-select: none;
+  -webkit-user-drag: none;
+  /* Hide any cursor the OS still draws over the launcher window - some
+     compositors keep showing one even when the system-wide cursor is
+     hidden. The launcher is controller-driven; no cursor should ever
+     appear on top of it. */
+  cursor: none;
+}
+
+/* Disable all focus outlines - controller nav drives state directly */
+*:focus {
+  outline: none;
+}
+
+/*
+ * Disable all mouse interaction. The launcher is intended to be driven
+ * by a gamepad or keyboard only; the cursor is hidden by the OS but on
+ * some compositors stale hover state still triggers `:hover` rules
+ * (highlighted buttons, tinted carousel covers, etc.) that don't
+ * correspond to any controller input. Setting `pointer-events: none`
+ * on every element short-circuits hover detection entirely AND
+ * suppresses the unused click handlers, which only existed as a mouse
+ * fallback. Controller and keyboard input are dispatched as Tauri
+ * events - they don't go through DOM pointer events, so this is a
+ * no-op for the actual navigation paths.
+ *
+ * Scoped to descendants of #root so dev-only overlays (HMR error
+ * cards, etc.) injected outside the app root keep working.
+ */
+#root,
+#root * {
+  /* biome-ignore lint/complexity/noImportantStyles: needed to override component-level pointer-events and cursor rules during the locked/idle state */
+  pointer-events: none !important;
+  /* biome-ignore lint/complexity/noImportantStyles: needed to override component-level pointer-events and cursor rules during the locked/idle state */
+  cursor: none !important;
+}
+
+/* ─── Root layout ───────────────────────────────────────────────────────────── */
+#root {
+  display: grid;
+  grid-template-rows: 1fr auto var(--bottombar-h);
+  grid-template-columns: 1fr;
+  min-height: 100vh;
+  padding: 0;
+  isolation: isolate;
+  overflow: hidden;
+}
+
+/*
+ * Top-level wrapper for App.tsx's render. `display: contents` removes
+ * the element from the box tree so the #root grid still treats its
+ * grand-children as direct grid items. Exists only because the project
+ * convention forbids JSX fragments at component-return positions.
+ */
+.appRoot {
+  display: contents;
+}
+
+/* ─── Shared keyframes ───────────────────────────────────────────────────────
+ * Defined globally so per-module CSS files can reference them via
+ * `animation: fadeIn …` without each one re-declaring the same keyframe.
+ * CSS-modules' default lookup falls through to global names when a name
+ * isn't defined inside the module. Keep names short and generic.
+ */
+@keyframes fadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes backdropIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes pulse {
+  0%,
+  100% {
+    opacity: 0.85;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+/* ─── Shared modal styles ───────────────────────────────────────────────────
+ * Custom properties for the dark, blurred backdrop used by every modal /
+ * dialog overlay. Components set `background: var(--modal-backdrop-bg)`
+ * and `backdrop-filter: blur(var(--modal-backdrop-blur))` to opt in.
+ */
+:root {
+  --modal-backdrop-bg: rgba(0, 0, 0, 0.7);
+  --modal-backdrop-blur: 4px;
+}

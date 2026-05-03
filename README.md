@@ -1,0 +1,222 @@
+# SideLauncher
+
+A customisable, controller-friendly game launcher for PC + wide screen couch setups. Launches Steam, standalone Linux and Windows (via Proton), PS2 (via PCSX2) and PS1 (via DuckStation) games. 
+
+The project is made for [SideQuest Bar](https://side-quest.bar) in Budapest. We showcase indie games on our game stations (Linux PCs) with this launcher.
+
+Built with [Tauri](https://tauri.app), [SolidJS](https://solidjs.com), and Rust.
+
+![License: GPLv3](https://img.shields.io/badge/License-GPLv3-blue.svg)
+
+---
+
+## Features
+
+- **Game carousel** - browse by category with cover art, screenshots, description, and metadata. It also includes a screenshot viewer.
+- **Multi-source launcher** - Steam, standalone executables, Proton (Windows), PCSX2 (PS2), DuckStation (PS1).
+- **In-game menu** - Pauses the game (if supported) and gives quick access to settings, help or to exit the game.
+- **Idle mode** - When not interacted with for a while, an idle action will trigger a random slideshow of available games or notify the user that the game will auto-close unless interupted.
+- **Easily customisable** - Many options allow to change the UI (scaling, menus, ...), controller deadzone and vibration, idle mode, game attributes and more.
+- **MQTT integration** - You can allow the launcher to publish states and receives commands from an MQTT server, allowing you to monitor and control the launcher and machine. It is also possible to set up auto-discovery for Home Assistant.
+- **Per-game playtime tracking** - Displays total and session playtime for games. 
+- **Lock/Launch/Close actions** - Via MQTT, it's possible to lock the launcher, launch a game or close it.
+- **Single-game (`only_game`) or Single-category (`only-category`) mode** - Ideal for showcases, you can lock the launcher down to display a single game or only one category via an MQTT action.
+- **Auto-updates (opt-in)** - Launcher can self-update from a GitHub release on the configured channel (`stable` or `prerelease`). Off by default; see [docs/configuration.md](docs/configuration.md#auto-updates)
+
+---
+
+## Download
+
+> Pre-release builds are produced for every commit to `master`; tagged releases are produced when a version tag is pushed. Download the latest from the [Releases page](https://github.com/Side-Quest-Bar/launcher/releases).
+
+See [Building from Source](#building-from-source) below.
+
+---
+
+## System Requirements
+
+- **OS**: Linux (x86_64)
+- **Display**: X11 or Wayland
+- **Audio**: PulseAudio or PipeWire (with PulseAudio compatibility layer)
+
+> Linux is the chosen target platform. SideLauncher relies on PulseAudio/PipeWire for volume control, systemd for shutdown/restart, `/proc` for process tracking, and Linux-specific window managers (Hyprland, Sway, KWin, X11) for in-game window focus. Windows support may come later.
+
+### Runtime dependencies
+
+**Arch / CachyOS / Manjaro:**
+```bash
+sudo pacman -S webkit2gtk-4.1 libpulse
+```
+
+**Ubuntu / Debian:**
+```bash
+sudo apt install libwebkit2gtk-4.1-0 libpulse0
+```
+
+**Fedora:**
+```bash
+sudo dnf install webkit2gtk4.1 pulseaudio-libs
+```
+
+### Optional runtime dependencies
+
+| Dependency | Required for |
+|---|---|
+| `steam` | Launching Steam games |
+| `proton` (via Steam) | Windows games via Proton |
+| `pcsx2` / `pcsx2-qt` | PlayStation 2 emulation |
+| `duckstation-qt` | PlayStation 1 emulation |
+| `systemd` | Restart / Shutdown controls |
+| `xpadneo-dkms` | Guide button on Xbox controllers (Bluetooth/USB) |
+| `xdotool` | In-game menu window focus on X11 |
+| `hyprctl` (with `hyprland`) | In-game menu window focus on Hyprland |
+| `swaymsg` (with `sway`) | In-game menu window focus on Sway |
+| `qdbus6` (with `qt6-tools`) | In-game menu window focus on KDE Plasma |
+
+> **KDE Plasma (Wayland):** Set Focus Stealing Prevention to **None** or **Low** in System Settings → Window Management → Window Behavior → Advanced. See [docs/window-management.md](docs/window-management.md).
+
+---
+
+## Building from Source
+
+### Prerequisites
+
+1. **Rust** (stable) - [rustup.rs](https://rustup.rs)
+2. **Bun** - [bun.com](https://bun.com)
+3. **Tauri CLI** - `cargo install tauri-cli`
+4. System libraries with dev headers (see [docs/development.md](docs/development.md))
+
+### Steps
+
+```bash
+git clone https://github.com/Side-Quest-Bar/launcher.git
+cd launcher
+bun install
+bun run tauri dev       # development build (windowed, hot-reload)
+bun run tauri:build     # production build (full-screen, optimised)
+```
+
+The production binary will be at `src-tauri/target/release/sidequest-launcher`.
+
+---
+
+## Configuration
+
+The launcher reads its configuration from `~/.config/sidequest-launcher/config.yaml`.
+
+```bash
+cp config.yaml.example ~/.config/sidequest-launcher/config.yaml
+```
+
+See [docs/configuration.md](docs/configuration.md) for the full reference, including all game launcher types, emulator runner config, categories, labels, and asset paths.
+
+---
+
+## Controls
+
+> Button labels below follow Xbox layout. On PlayStation pads, △ = Y, □ = X, ○ = B, ✕ = A.
+
+| Input | Action |
+|---|---|
+| Left / Right arrow or D-pad | Browse games |
+| Up / Down arrow or D-pad | Scroll the description |
+| LB / RB or Tab | Switch category |
+| A or Enter | Launch selected game |
+| X or Space | Open the screenshot viewer |
+| Y or Escape | Open the help window (shortcut - also available from the menu) |
+| Start | Open the menu (settings, help, about, restart, shutdown) |
+| B | Back / close |
+| Guide / Start | Open the in-game menu while a game is running. Inside the menu: D-pad up/down to highlight an item, A to select, B / Guide to return to the game. The menu offers Settings, Help (per-game if defined, otherwise general), About game, Restart launcher (if enabled), and Exit game. |
+
+---
+
+## MQTT Remote Control
+
+When MQTT is configured, the launcher publishes retained state, advertises availability via Last Will & Testament, and listens for remote commands. Field names use `snake_case`. Topics are namespaced under `<topic_prefix>/<machine_id>/…` (default prefix: `gamestation`).
+
+**Availability:** `gamestation/<machine_id>/availability` - `online` / `offline` (LWT-driven)
+
+**State topic:** `gamestation/<machine_id>/state` (retained JSON)
+
+```json
+{
+  "state": "idle | menu | pre-launching | launching | playing | overlay | exiting",
+  "game": "game-id or null",
+  "last_input": "2026-05-03T14:30:45.123Z",
+  "last_launch": "2026-05-03T14:31:02.000Z",
+  "locked": false,
+  "locked_category": "category-id or null",
+  "only_game": "game-id or null",
+  "slideshow": false,
+  "in_game_idle_prompt_active": false
+}
+```
+
+`slideshow` is true while the idle game slideshow is on screen (implies `state == "idle"`). `in_game_idle_prompt_active` is true while the in-game "Still there?" auto-close prompt is shown over a paused game (implies `state == "overlay"`). Each field is also published individually under `state/<field>` for naive subscribers.
+
+**Commands:**
+
+| Per-command topic (recommended) | Payload | Description |
+|---|---|---|
+| `gamestation/<machine_id>/cmd/lock` | (ignored) | Toggle UI lock (alias: `lock_toggle`) |
+| `gamestation/<machine_id>/locked/set` | `ON` / `OFF` | Set UI lock to a specific state (HA switch) |
+| `gamestation/<machine_id>/cmd/lock_category` | `<category_id>` | Lock the user to a single category |
+| `gamestation/<machine_id>/cmd/unlock_category` | (ignored) | Clear the per-category lock |
+| `gamestation/<machine_id>/cmd/launch_game` | `<game_id>` | Launch a specific game |
+| `gamestation/<machine_id>/cmd/close_game` | (ignored) | Stop the running game |
+| `gamestation/<machine_id>/cmd/only_game` | `<game_id>` or empty | Restrict launcher to one game (toggle) |
+| `gamestation/<machine_id>/cmd/clear_only_game` | (ignored) | Lift an `only_game` restriction |
+| `gamestation/<machine_id>/cmd/slideshow` | `ON` / `OFF` | Force the idle slideshow on or off |
+| `gamestation/<machine_id>/cmd/easter_egg` | (ignored) | Trigger the easter-egg overlay |
+| `gamestation/<machine_id>/cmd/restart` | (ignored) | Restart the launcher process |
+| `gamestation/<machine_id>/cmd/reboot` | (ignored) | Reboot the machine |
+| `gamestation/<machine_id>/cmd/shutdown` | (ignored) | Power off the machine |
+
+The legacy combined-action topic `gamestation/<machine_id>/action` (JSON `{"action":"…","gameId":"…"}`) is also still accepted. Every command produces an acknowledgement on `gamestation/<machine_id>/cmd_result`. Destructive system actions are gated by `mqtt.allow_system_actions` in the config (default: `true`).
+
+**Home Assistant auto-discovery:** set `mqtt.discovery: true` in the config and the launcher will self-register a single device with sensors, binary sensors, a switch, buttons, and a "Launch game" select on connect - no HA YAML required.
+
+See [docs/mqtt.md](docs/mqtt.md) for the full state machine, discovery topics, manual HA configuration example, and reconnect/backoff behaviour.
+
+---
+
+## Documentation
+
+| Document | Contents |
+|---|---|
+| [docs/architecture.md](docs/architecture.md) | System overview, data flows, component roles |
+| [docs/configuration.md](docs/configuration.md) | Full config reference |
+| [docs/game-launchers.md](docs/game-launchers.md) | Launcher type details and process lifecycle |
+| [docs/mqtt.md](docs/mqtt.md) | MQTT topics, state machine, and action reference |
+| [docs/window-management.md](docs/window-management.md) | Multi-compositor focus handling |
+| [docs/development.md](docs/development.md) | Dev setup, code style, common tasks |
+| [docs/releasing.md](docs/releasing.md) | Release process, pre-release vs. stable, auto-update keys |
+
+---
+
+## Contributing
+
+1. Fork the repository and create a branch from `master`.
+2. Install dependencies: `bun install`
+3. Run the dev build to confirm everything works: `bun run tauri dev`
+4. Make your changes following the conventions in [docs/development.md](docs/development.md).
+5. Open a pull request against `master`.
+
+**Commit style:** This project uses [Conventional Commits](https://www.conventionalcommits.org/). Prefix every commit message with a type: `feat:`, `fix:`, `docs:`, `chore:`, `refactor:`, `perf:`, `test:`, or `style:`. Breaking changes must include a `!` after the type (e.g. `feat!:`) or a `BREAKING CHANGE:` footer.
+
+**Bug reports:** Include your distro, compositor (Hyprland / Sway / KDE / X11), the relevant `config.yaml` section, and any output from `~/.local/share/sidequest-launcher/sidequest-launcher.log` around the failure.
+
+---
+
+## License
+
+SideLauncher is licensed under the [GNU General Public License v3.0 or later](LICENSE).
+
+Copyright © 2026 Rafael Keramidas <raf@side-quest.bar>
+
+---
+
+## Development tooling
+
+Portions of this codebase and its documentation were written with the assistance of [Claude Code](https://claude.ai/code).
+

@@ -1,0 +1,103 @@
+/* fadeIn is defined globally in App.css */
+.overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.88);
+  backdrop-filter: blur(6px);
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding-bottom: 3rem;
+  animation: fadeIn 200ms ease both;
+}
+
+/* ── Main display area ── */
+
+.mainArea {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2rem 1rem 1rem;
+  gap: 1rem;
+  min-height: 0;
+}
+
+.navArrow {
+  flex: 0 0 3rem;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: rgba(255, 255, 255, 0.55);
+  transition: color 150ms ease;
+}
+
+.mediaDisplay {
+  flex: 1;
+  max-width: min(calc(70vh * 16 / 9), calc(100vw - 12rem));
+  aspect-ratio: 16 / 9;
+  max-height: 70vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  border-radius: 0.5rem;
+  box-shadow: 0 12px 64px rgba(0, 0, 0, 0.9);
+}
+
+.mediaImage {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+  border-radius: 0.5rem;
+}
+
+/* ── Bottom row: thumbnails + QR ── */
+
+.bottomRow {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0.75rem 4rem 0.5rem;
+}
+
+.thumbnails {
+  display: flex;
+  gap: 0.5rem;
+  overflow-x: auto;
+  scrollbar-width: none;
+  padding-bottom: 0.25rem;
+  max-width: 100%;
+}
+
+.thumbnails::-webkit-scrollbar {
+  display: none;
+}
+
+.thumb {
+  position: relative;
+  flex: 0 0 auto;
+  width: 7rem;
+  aspect-ratio: 16 / 9;
+  border-radius: 0.25rem;
+  overflow: hidden;
+  border: 2px solid transparent;
+  transition:
+    border-color 150ms ease,
+    opacity 150ms ease;
+  opacity: 0.55;
+}
+
+.thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.thumbActive {
+  border-color: rgba(255, 255, 255, 0.9);
+  opacity: 1;
+}

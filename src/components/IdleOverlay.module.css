@@ -1,0 +1,217 @@
+.overlay {
+  position: fixed;
+  inset: 0;
+  background: #000;
+  z-index: 95;
+  display: block;
+  animation: fadeIn 600ms ease forwards;
+  pointer-events: auto;
+  /* Reset native <button> chrome so the overlay fills the screen flush. */
+  border: 0;
+  padding: 0;
+  margin: 0;
+  appearance: none;
+  cursor: default;
+  color: inherit;
+  font: inherit;
+  text-align: inherit;
+  overflow: hidden;
+}
+
+.empty {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: #000;
+}
+
+.emptyText {
+  color: var(--demo-neutral-fg-muted, rgba(255, 255, 255, 0.6));
+  font-size: 1.4rem;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+
+.slide {
+  position: absolute;
+  inset: 0;
+  animation: slideIn 1200ms ease forwards;
+}
+
+.bg,
+.bgFallback {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  background: #000;
+  transform-origin: center;
+  animation: kenBurns 30s ease-in-out forwards;
+}
+
+.bgFallback {
+  background:
+    radial-gradient(circle at 30% 30%, rgba(235, 94, 65, 0.25), transparent 60%),
+    radial-gradient(circle at 80% 70%, rgba(40, 60, 100, 0.4), transparent 65%), #000;
+}
+
+.scrim {
+  position: absolute;
+  inset: 0;
+  background:
+    linear-gradient(
+      180deg,
+      rgba(0, 0, 0, 0.05) 0%,
+      rgba(0, 0, 0, 0.55) 60%,
+      rgba(0, 0, 0, 0.85) 100%
+    ),
+    linear-gradient(90deg, rgba(0, 0, 0, 0.7) 0%, rgba(0, 0, 0, 0.35) 45%, rgba(0, 0, 0, 0) 70%);
+  pointer-events: none;
+}
+
+.content {
+  position: absolute;
+  left: 6vw;
+  right: 6vw;
+  bottom: 12vh;
+  max-width: 60vw;
+  display: flex;
+  flex-direction: column;
+  gap: 1.1rem;
+  color: #fff;
+  text-shadow: 0 2px 12px rgba(0, 0, 0, 0.7);
+  animation: contentRise 1200ms cubic-bezier(0.16, 0.84, 0.34, 1) forwards;
+}
+
+.category {
+  font-size: 0.95rem;
+  letter-spacing: 0.25em;
+  text-transform: uppercase;
+  color: var(--accent, #eb5e41);
+  font-weight: 600;
+}
+
+.title {
+  font-size: 4.5rem;
+  font-weight: 800;
+  line-height: 1.05;
+  margin: 0;
+  letter-spacing: -0.01em;
+}
+
+.logo {
+  max-width: min(40vw, 28rem);
+  max-height: 12rem;
+  object-fit: contain;
+  object-position: left center;
+  filter: drop-shadow(0 6px 16px rgba(0, 0, 0, 0.6));
+}
+
+.credit {
+  font-size: 1.15rem;
+  color: rgba(255, 255, 255, 0.85);
+  font-style: italic;
+}
+
+.metaLine {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1.5rem;
+  align-items: center;
+  font-size: 1.05rem;
+  color: rgba(255, 255, 255, 0.92);
+}
+
+.metaChunk {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.tagList {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.tag {
+  display: inline-block;
+  padding: 0.25rem 0.7rem;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.12);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  font-size: 0.85rem;
+  color: rgba(255, 255, 255, 0.9);
+  backdrop-filter: blur(4px);
+}
+
+.description {
+  font-size: 1.05rem;
+  line-height: 1.5;
+  max-width: 48rem;
+  color: rgba(255, 255, 255, 0.9);
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.bottomLabel {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 1.5rem;
+  text-align: center;
+  font-size: 1.1rem;
+  letter-spacing: 0.15em;
+  text-transform: uppercase;
+  color: rgba(255, 255, 255, 0.85);
+  text-shadow: 0 2px 10px rgba(0, 0, 0, 0.8);
+  animation: pulseSubtle 2.4s ease-in-out infinite;
+  pointer-events: none;
+}
+
+/* fadeIn is defined globally in App.css */
+@keyframes slideIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes contentRise {
+  from {
+    opacity: 0;
+    transform: translateY(2rem);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes kenBurns {
+  from {
+    transform: scale(1.04) translate(0, 0);
+  }
+  to {
+    transform: scale(1.18) translate(-2%, -1.5%);
+  }
+}
+
+/* Subtler than the global `pulse` (0.55 vs 0.85 trough) for the
+   bottom-label fade - global pulse is too vivid here. */
+@keyframes pulseSubtle {
+  0%,
+  100% {
+    opacity: 0.55;
+  }
+  50% {
+    opacity: 1;
+  }
+}

@@ -1,0 +1,13 @@
+/* fadeIn is defined globally in App.css */
+.lockOverlay {
+  position: fixed;
+  inset: 0;
+  /* Fully opaque so the underlying PlayingView / BottomBar can't bleed
+     through. When the lock fires while a game is running, the launcher
+     comes to the foreground and PlayingView is mounted underneath; an
+     8%-translucent overlay used to leave the island and bottom hints
+     ghosting through, which read as a floating bottom bar. */
+  background: #000;
+  z-index: 9999;
+  animation: fadeIn 200ms ease both;
+}
