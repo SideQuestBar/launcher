@@ -1,0 +1,42 @@
+# release-please orchestrates version bumps, changelog, and tagging. It is
+# triggered manually from the GitHub Actions UI (Actions → Release Please →
+# Run workflow), so release PRs only appear when you're ready to cut one.
+#
+# Lifecycle:
+#   1. You click "Run workflow" on master.
+#   2. release-please scans conventional-commit messages since the last release.
+#   3. If any user-visible commits accumulated (feat:, fix:, perf:, …), it opens
+#      or updates a single "chore(main): release X.Y.Z" PR. The PR bumps the
+#      version in package.json, src-tauri/Cargo.toml, and
+#      src-tauri/tauri.conf.json - all three at once - and rewrites the
+#      Unreleased section of CHANGELOG.md.
+#   4. Merging that PR causes release-please to push a `vX.Y.Z` git tag.
+#   5. The tag fires .github/workflows/release.yml, which builds the AppImage,
+#      signs it with the Tauri updater key, and publishes the GitHub Release.
+#
+# In other words: keep merging conventional commits to master, then trigger
+# this workflow whenever you want to open a release PR. No version bumping by
+# hand, no changelog editing, no manual tagging.
+name: Release Please
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: release-please-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release-please:
+    name: Run release-please
+    runs-on: ubuntu-latest
+    steps:
+      - name: Run release-please
+        uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5
+        with:
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json

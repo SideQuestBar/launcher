@@ -1,0 +1,119 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// UNIT-F-01 - classifyMedia. Trivial today (always image), kept so the
+// wrapper has test coverage when future video kinds are added.
+
+import { describe, expect, it } from 'vitest';
+import { DEFAULT_UI_CONFIG, type Game } from '../types';
+import {
+  classifyMedia,
+  resolveAssetUrl,
+  resolveGameAssetUrls,
+  resolveUiConfigAssetUrls,
+} from './media';
+
+describe('classifyMedia', () => {
+  it('returns image kind for any URL', () => {
+    expect(classifyMedia('game-asset://games/x/screenshot1.jpg')).toEqual({
+      kind: 'image',
+      url: 'game-asset://games/x/screenshot1.jpg',
+    });
+  });
+
+  it('preserves the URL byte-for-byte', () => {
+    const url = 'https://example.com/path/with%20spaces?q=1';
+    expect(classifyMedia(url).url).toBe(url);
+  });
+
+  it('classifies the empty string as image (no special-case)', () => {
+    expect(classifyMedia('').kind).toBe('image');
+  });
+});
+
+// Dev builds route asset schemes through the Vite dev server because
+// WebKitGTK 2.54+ blocks custom-scheme images on the http:// dev page.
+describe('resolveAssetUrl', () => {
+  it('leaves every URL untouched in production builds', () => {
+    expect(resolveAssetUrl('game-asset://games/celeste/cover.jpg', false)).toBe(
+      'game-asset://games/celeste/cover.jpg',
+    );
+    expect(resolveAssetUrl('app-asset://logo.png', false)).toBe('app-asset://logo.png');
+  });
+
+  it('maps game-asset:// under games/, dropping the authority placeholder', () => {
+    expect(resolveAssetUrl('game-asset://games/celeste/cover.jpg', true)).toBe(
+      '/__app-data/games/celeste/cover.jpg',
+    );
+    expect(resolveAssetUrl('GAME-ASSET://whatever/celeste/s1.jpg', true)).toBe(
+      '/__app-data/games/celeste/s1.jpg',
+    );
+  });
+
+  it('maps app-asset:// keeping authority and path', () => {
+    expect(resolveAssetUrl('app-asset://logo.png', true)).toBe('/__app-data/logo.png');
+    expect(resolveAssetUrl('app-asset://branding/notch.svg', true)).toBe(
+      '/__app-data/branding/notch.svg',
+    );
+  });
+
+  it('preserves percent-encoding for the dev server to decode', () => {
+    expect(resolveAssetUrl('game-asset://games/my%20game/cover.jpg', true)).toBe(
+      '/__app-data/games/my%20game/cover.jpg',
+    );
+  });
+
+  it('passes other schemes through in dev', () => {
+    expect(resolveAssetUrl('https://example.com/a.png', true)).toBe('https://example.com/a.png');
+    expect(resolveAssetUrl('/local.png', true)).toBe('/local.png');
+  });
+});
+
+describe('resolveGameAssetUrls', () => {
+  const game: Game = {
+    id: 'celeste',
+    title: 'Celeste',
+    developer: 'EXOK',
+    players: '1',
+    country: 'CA',
+    releaseDate: '2018',
+    coverUrl: 'game-asset://games/celeste/cover.jpg',
+    backgroundUrl: 'https://example.com/bg.jpg',
+    screenshotUrls: ['game-asset://games/celeste/s1.jpg', 'game-asset://games/celeste/s2.jpg'],
+    qrUrl: 'https://example.com/store',
+    categoryId: 'indie',
+    launcher: { type: 'steam', appId: 504230 },
+    description: [],
+  };
+
+  it('rewrites every image field in dev and leaves qrUrl (QR payload) alone', () => {
+    const out = resolveGameAssetUrls(game, true);
+    expect(out.coverUrl).toBe('/__app-data/games/celeste/cover.jpg');
+    expect(out.logoUrl).toBeUndefined();
+    expect(out.backgroundUrl).toBe('https://example.com/bg.jpg');
+    expect(out.screenshotUrls).toEqual([
+      '/__app-data/games/celeste/s1.jpg',
+      '/__app-data/games/celeste/s2.jpg',
+    ]);
+    expect(out.qrUrl).toBe('https://example.com/store');
+    expect(game.coverUrl).toBe('game-asset://games/celeste/cover.jpg');
+  });
+
+  it('returns the same object in production builds', () => {
+    expect(resolveGameAssetUrls(game, false)).toBe(game);
+  });
+});
+
+describe('resolveUiConfigAssetUrls', () => {
+  it('rewrites the notch image in dev', () => {
+    const cfg = { ...DEFAULT_UI_CONFIG, notch: { image: 'app-asset://logo.png', text: 'Hi' } };
+    expect(resolveUiConfigAssetUrls(cfg, true).notch).toEqual({
+      image: '/__app-data/logo.png',
+      text: 'Hi',
+    });
+  });
+
+  it('returns the same object without a notch image or in production', () => {
+    const cfg = { ...DEFAULT_UI_CONFIG, notch: { image: 'app-asset://logo.png' } };
+    expect(resolveUiConfigAssetUrls(cfg, false)).toBe(cfg);
+    expect(resolveUiConfigAssetUrls(DEFAULT_UI_CONFIG, true)).toBe(DEFAULT_UI_CONFIG);
+  });
+});

@@ -1,0 +1,149 @@
+# Publishes a full GitHub release with auto-generated notes when a vX.Y.Z tag is pushed.
+#
+# Auto-update signing
+# ───────────────────
+# The Tauri updater verifies every downloaded AppImage with the public key
+# embedded in `tauri.conf.json` (`plugins.updater.pubkey`). The matching
+# private key signs the AppImage at build time and must be provided as a
+# GitHub repo secret:
+#
+#   TAURI_SIGNING_PRIVATE_KEY            base64-encoded private key
+#   TAURI_SIGNING_PRIVATE_KEY_PASSWORD   the password set when generating the key
+#
+# Generate a fresh keypair with `bun tauri signer generate -w ~/.tauri/sidequest.key`
+# (or the equivalent `cargo tauri` invocation). Drop the public key into
+# `src-tauri/tauri.conf.json` under `plugins.updater.pubkey`; copy the private
+# key into the GitHub secrets. The password is whatever you typed when
+# generating - pick something memorable but non-trivial.
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build and publish release
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+        with:
+          fetch-depth: 0
+
+      - name: Set up build environment
+        uses: ./.github/actions/setup-build
+
+      - name: Verify version matches tag
+        run: |
+          tag="${GITHUB_REF_NAME}"
+          expected="${tag#v}"
+          echo "Tag version expected: ${expected}"
+
+          fail=0
+
+          pkg_version=$(jq -r '.version' package.json)
+          echo "package.json version:      ${pkg_version}"
+          if [ "${pkg_version}" != "${expected}" ]; then
+            echo "::error file=package.json::package.json version (${pkg_version}) does not match tag (${expected})"
+            fail=1
+          fi
+
+          cargo_version=$(awk -F'"' '/^version *=/ { print $2; exit }' src-tauri/Cargo.toml)
+          echo "src-tauri/Cargo.toml:      ${cargo_version}"
+          if [ "${cargo_version}" != "${expected}" ]; then
+            echo "::error file=src-tauri/Cargo.toml::src-tauri/Cargo.toml version (${cargo_version}) does not match tag (${expected})"
+            fail=1
+          fi
+
+          tauri_version=$(jq -r '.version' src-tauri/tauri.conf.json)
+          echo "src-tauri/tauri.conf.json: ${tauri_version}"
+          if [ "${tauri_version}" != "${expected}" ]; then
+            echo "::error file=src-tauri/tauri.conf.json::src-tauri/tauri.conf.json version (${tauri_version}) does not match tag (${expected})"
+            fail=1
+          fi
+
+          if [ "${fail}" -ne 0 ]; then
+            exit 1
+          fi
+
+      - name: Build Tauri application
+        env:
+          # The Tauri build script reads these from the environment and signs
+          # the AppImage with the embedded private key. Missing or mismatched
+          # values will cause the build to fail with a clear error.
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: bun run tauri:build
+
+      - name: Verify AppImage was produced
+        run: |
+          shopt -s nullglob
+          appimages=(src-tauri/target/release/bundle/appimage/*.AppImage)
+          if [ ${#appimages[@]} -eq 0 ]; then
+            echo "::error::No AppImage found in src-tauri/target/release/bundle/appimage/"
+            ls -la src-tauri/target/release/bundle/appimage/ || true
+            exit 1
+          fi
+          echo "Built AppImages:"
+          printf '  %s\n' "${appimages[@]}"
+
+      - name: Generate latest.json updater manifest
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          bundle_dir=src-tauri/target/release/bundle/appimage
+          appimage=$(ls "${bundle_dir}"/*.AppImage | head -n1)
+          sig_file="${appimage}.sig"
+          if [ ! -f "${sig_file}" ]; then
+            echo "::error::Signature file ${sig_file} not found. Did the build receive TAURI_SIGNING_PRIVATE_KEY?"
+            exit 1
+          fi
+          signature=$(cat "${sig_file}")
+          appimage_name=$(basename "${appimage}")
+          download_url="https://github.com/${GITHUB_REPOSITORY}/releases/download/${GITHUB_REF_NAME}/${appimage_name}"
+          pub_date=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+
+          # Tauri expects a manifest with `version`, `notes`, `pub_date`, and
+          # a `platforms` map keyed by `<target>-<arch>` (e.g. `linux-x86_64`).
+          # Each entry has a `signature` (the .sig file's contents) and a
+          # `url` pointing at the AppImage on this release.
+          cat > latest.json <<EOF
+          {
+            "version": "${version}",
+            "notes": "See https://github.com/${GITHUB_REPOSITORY}/releases/tag/${GITHUB_REF_NAME} for release notes.",
+            "pub_date": "${pub_date}",
+            "platforms": {
+              "linux-x86_64": {
+                "signature": "${signature}",
+                "url": "${download_url}"
+              }
+            }
+          }
+          EOF
+          echo "Generated latest.json:"
+          cat latest.json
+
+      - name: Publish release
+        uses: softprops/action-gh-release@b4309332981a82ec1c5618f44dd2e27cc8bfbfda # v3
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: ${{ github.ref_name }}
+          prerelease: false
+          make_latest: "true"
+          generate_release_notes: true
+          # latest.json is what the updater plugin GETs from
+          # github.com/<owner>/<repo>/releases/latest/download/latest.json
+          # - the "latest" alias resolves to this release automatically.
+          files: |
+            src-tauri/target/release/bundle/appimage/*.AppImage
+            src-tauri/target/release/bundle/appimage/*.AppImage.sig
+            latest.json

@@ -1,0 +1,139 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+import { QrCode } from '@ark-ui/solid/qr-code';
+import { CalendarCheck, Clock, Earth, UsersRound } from 'lucide-solid';
+import { createMemo, For, onCleanup, onMount, Show } from 'solid-js';
+import { t } from '../i18n';
+import { resolveCountry } from '../lib/country';
+import { subscribe } from '../lib/eventBus';
+import { useLauncherStore } from '../store';
+import s from './CenterPanel.module.css';
+
+function formatPlaytime(seconds: number): string | null {
+  if (seconds <= 0) return null;
+  if (seconds < 60) return t('game.playtimeMinutesShort');
+  if (seconds < 3600) {
+    const minutes = Math.floor(seconds / 60);
+    return t('game.playtimeMinutes', { minutes: String(minutes) });
+  }
+  const hours = Math.floor(seconds / 3600);
+  const minutes = Math.floor((seconds % 3600) / 60);
+  return t('game.playtimeHoursMinutes', {
+    hours: String(hours),
+    minutes: String(minutes),
+  });
+}
+
+// Pixels scrolled per up/down nav tick. Kept small so a single press
+// nudges the description by a line or two - the previous 160px jumped
+// roughly half the visible area at typical font sizes, which felt
+// like a page-down on every tap.
+const SCROLL_STEP = 64;
+
+export default function CenterPanel() {
+  const [state, actions] = useLauncherStore();
+  const currentGame = actions.currentGame;
+  let scrollRef: HTMLDivElement | undefined;
+
+  onMount(() => {
+    const unsubscribe = subscribe('panel_input', (action) => {
+      if (!scrollRef) return;
+      if (action === 'scroll_up') scrollRef.scrollBy({ top: -SCROLL_STEP, behavior: 'smooth' });
+      else if (action === 'scroll_down')
+        scrollRef.scrollBy({ top: SCROLL_STEP, behavior: 'smooth' });
+    });
+    onCleanup(unsubscribe);
+  });
+
+  const playtimeLabel = createMemo(() => {
+    if (!state.uiConfig.enablePlaytimeTracking) return null;
+    const game = currentGame();
+    if (!game) return null;
+    const secs = state.playtimes[game.id] ?? 0;
+    return formatPlaytime(secs);
+  });
+
+  return (
+    <main class={s.centerPanel}>
+      <Show when={currentGame()}>
+        {(game) => (
+          <div class={s.panelRow}>
+            <div class={s.panelLeft}>
+              <div class={s.panelBg} />
+
+              <Show when={game().logoUrl} fallback={<div class={s.gameTitle}>{game().title}</div>}>
+                <div class={s.logoWrap}>
+                  <img class={s.logo} src={game().logoUrl} alt={game().title} />
+                </div>
+              </Show>
+
+              <div class={s.metaLine}>
+                <span class={s.metaChunk}>
+                  <CalendarCheck size={14} />
+                  {game().releaseDate}
+                </span>
+                <span class={s.metaChunk}>
+                  <Earth size={14} />
+                  {(() => {
+                    const c = resolveCountry(game().country);
+                    return c.flag ? `${c.name} ${c.flag}` : c.name;
+                  })()}
+                </span>
+                <span class={s.metaChunk}>
+                  <UsersRound size={14} />
+                  {game().players}
+                </span>
+                <Show when={playtimeLabel()}>
+                  {(label) => (
+                    <span class={s.metaChunk}>
+                      <Clock size={14} />
+                      {label()}
+                    </span>
+                  )}
+                </Show>
+              </div>
+
+              <Show when={(game().tags?.length ?? 0) > 0}>
+                <div class={s.tagList}>
+                  <For each={game().tags}>{(tag) => <span class={s.tag}>{tag}</span>}</For>
+                </div>
+              </Show>
+
+              <Show when={game().description.length > 0}>
+                <div ref={scrollRef} class={s.scrollContent}>
+                  <For each={game().description}>{(para) => <p>{para}</p>}</For>
+                </div>
+              </Show>
+
+              <div class={s.devCredit}>
+                {(() => {
+                  const publisher = game().publisher;
+                  return publisher
+                    ? t('game.developedByPublished', {
+                        developer: game().developer,
+                        publisher,
+                      })
+                    : t('game.developedBy', { developer: game().developer });
+                })()}
+              </div>
+            </div>
+
+            <Show when={game().qrUrl}>
+              {(qrUrl) => (
+                <div class={s.qrSection}>
+                  <QrCode.Root value={qrUrl()} class={s.qrCode}>
+                    <QrCode.Frame>
+                      <QrCode.Pattern />
+                    </QrCode.Frame>
+                  </QrCode.Root>
+                  <Show when={game().qrLabel}>
+                    {(label) => <span class={s.qrLabel}>{label()}</span>}
+                  </Show>
+                </div>
+              )}
+            </Show>
+          </div>
+        )}
+      </Show>
+    </main>
+  );
+}

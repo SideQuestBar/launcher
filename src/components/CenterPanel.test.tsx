@@ -1,0 +1,117 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// UNIT-F-27 - CenterPanel. The info panel for the currently-selected game:
+// title/logo, release/country/players meta, optional playtime + tags, the
+// scrollable description (driven by the panel_input event channel), and the
+// developer credit.
+
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { t } from '../i18n';
+import { dispatchPanelInput } from '../panelEvents';
+import { renderWithStore } from '../test-utils';
+import { type Category, DEFAULT_UI_CONFIG, type Game } from '../types';
+import CenterPanel from './CenterPanel';
+
+const game = (over: Partial<Game> = {}): Game => ({
+  id: 'celeste',
+  title: 'Celeste',
+  developer: 'Maddy Makes Games',
+  players: '1',
+  country: 'CA',
+  releaseDate: '2018',
+  categoryId: 'arcade',
+  screenshotUrls: [],
+  launcher: { type: 'steam', appId: 504230 },
+  description: ['A mountain to climb.'],
+  ...over,
+});
+
+const cats: Category[] = [{ id: 'arcade', label: 'Arcade', sortOrder: 0 }];
+
+afterEach(() => vi.restoreAllMocks());
+
+describe('CenterPanel', () => {
+  it('renders nothing when no game is selected', () => {
+    const { container } = renderWithStore(() => <CenterPanel />);
+    expect(container.querySelector('main')?.children).toHaveLength(0);
+  });
+
+  it('renders the selected game title, meta and developer credit', () => {
+    const { getByText } = renderWithStore(
+      () => <CenterPanel />,
+      (a) => a.setData([game()], cats),
+    );
+    expect(getByText('Celeste')).toBeInTheDocument();
+    expect(getByText('2018')).toBeInTheDocument();
+    expect(getByText('1')).toBeInTheDocument();
+    expect(
+      getByText(t('game.developedBy', { developer: 'Maddy Makes Games' })),
+    ).toBeInTheDocument();
+    expect(getByText('A mountain to climb.')).toBeInTheDocument();
+  });
+
+  it('prefers the logo image over the title text when a logo is set', () => {
+    const { container, queryByText } = renderWithStore(
+      () => <CenterPanel />,
+      (a) => a.setData([game({ logoUrl: 'game-asset://celeste/logo.png' })], cats),
+    );
+    const logo = container.querySelector('img[alt="Celeste"]');
+    expect(logo).toHaveAttribute('src', 'game-asset://celeste/logo.png');
+    // The plain title text node is not rendered when a logo exists.
+    expect(queryByText('Celeste')).toBeNull();
+  });
+
+  it('shows the publisher credit when a publisher is set', () => {
+    const { getByText } = renderWithStore(
+      () => <CenterPanel />,
+      (a) => a.setData([game({ publisher: 'Maddy Publishing' })], cats),
+    );
+    expect(
+      getByText(
+        t('game.developedByPublished', {
+          developer: 'Maddy Makes Games',
+          publisher: 'Maddy Publishing',
+        }),
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it('renders tags when present', () => {
+    const { getByText } = renderWithStore(
+      () => <CenterPanel />,
+      (a) => a.setData([game({ tags: ['Platformer', 'Hard'] })], cats),
+    );
+    expect(getByText('Platformer')).toBeInTheDocument();
+    expect(getByText('Hard')).toBeInTheDocument();
+  });
+
+  it('shows the playtime label only when tracking is enabled', () => {
+    const { getByText, queryByText, actions } = renderWithStore(
+      () => <CenterPanel />,
+      (a) => {
+        a.setData([game()], cats);
+        a.setPlaytimes({ celeste: 600 }); // 10 minutes
+      },
+    );
+    // Tracking off by default → no playtime chunk.
+    expect(queryByText(t('game.playtimeMinutes', { minutes: '10' }))).toBeNull();
+
+    actions.setUiConfig({ ...DEFAULT_UI_CONFIG, enablePlaytimeTracking: true });
+    expect(getByText(t('game.playtimeMinutes', { minutes: '10' }))).toBeInTheDocument();
+  });
+
+  it('scrolls the description in response to panel_input events', () => {
+    const scrollBy = vi
+      .spyOn(HTMLElement.prototype, 'scrollBy')
+      .mockImplementation(() => undefined);
+    renderWithStore(
+      () => <CenterPanel />,
+      (a) => a.setData([game({ description: ['Para one', 'Para two'] })], cats),
+    );
+
+    dispatchPanelInput('scroll_down');
+    expect(scrollBy).toHaveBeenCalledWith({ top: 64, behavior: 'smooth' });
+
+    dispatchPanelInput('scroll_up');
+    expect(scrollBy).toHaveBeenCalledWith({ top: -64, behavior: 'smooth' });
+  });
+});

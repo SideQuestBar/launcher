@@ -1,0 +1,66 @@
+[package]
+name = "sidequest-launcher"
+version = "1.0.0"
+description = "Controller-friendly game launcher for arcade cabinets and kiosk setups"
+authors = ["Rafael Keramidas <raf@side-quest.bar>"]
+edition = "2021"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/Side-Quest-Bar/launcher"
+homepage = "https://github.com/Side-Quest-Bar/launcher"
+keywords = ["launcher", "games", "tauri", "kiosk", "arcade"]
+categories = ["games"]
+readme = "../README.md"
+
+[lib]
+# The `_lib` suffix may seem redundant but it is necessary
+# to make the lib name unique and wouldn't conflict with the bin name.
+# This seems to be only an issue on Windows, see https://github.com/rust-lang/cargo/issues/8519
+name = "sidequest_launcher_lib"
+# Desktop-only: the bin and the test harness link the rlib. (`staticlib` /
+# `cdylib` are only needed for Tauri mobile targets.)
+crate-type = ["rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-log = "2"
+tauri-plugin-single-instance = "2"
+tauri-plugin-autostart = "2"
+tauri-plugin-updater = "2"
+url = "2"
+# tokio for the auto-update background task: tauri-plugin-updater pulls
+# tokio in transitively (the Tauri async runtime is tokio under the hood),
+# but we still need an explicit dep to reach `tokio::time::sleep`.
+tokio = { version = "1", features = ["time"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+gilrs = "0.11"
+log = "0.4"
+# serde_norway is a maintained fork of dtolnay's archived `serde_yaml`.
+# Same API surface; swap is a search-and-replace.
+serde_norway = "0.9"
+rumqttc = { version = "0.25", features = ["use-rustls"] }
+chrono = { version = "0.4", features = ["serde"] }
+gethostname = "1"
+# Direct kill(2) for game-process signalling - avoids a fork+exec of
+# /usr/bin/kill per signal and surfaces real errno values.
+libc = "0.2"
+
+[dev-dependencies]
+# Tempfiles for `config::load_config` round-trip tests, etc.
+tempfile = "3"
+# Serialise tests that mutate process-global state (`HOME`, `RUST_LOG`).
+serial_test = "3"
+# Set mtimes on fixture files for `logging::prune_old_logs` tests - the
+# stdlib has no portable way to fake an old mtime.
+filetime = "0.2"
+
+[profile.release]
+# Smaller, faster shipped AppImage. `strip` removes debug symbols the
+# bundler would otherwise carry along; thin LTO is the sweet spot between
+# compile time and binary size for a crate graph this large.
+strip = true
+lto = "thin"
+

@@ -1,0 +1,686 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+use crate::config::UiConfig;
+use crate::types::{Category, Game, LauncherError, LauncherStatus};
+use crate::AppState;
+use std::collections::HashMap;
+use std::sync::atomic::Ordering;
+use tauri::State;
+
+const DEFAULT_HELP_MD: &str = include_str!("../help.md");
+const LICENSES_JSON: &str = include_str!("../licenses.json");
+
+/// Validates an i18n locale code against the launcher's supported set so a
+/// caller can't ask `get_help_content` to read `help-../etc/passwd.md`.
+/// Returns the canonicalised locale (lower-case, ASCII), or `None` for
+/// anything that isn't a two-letter alphabetic identifier we recognise.
+fn normalise_locale(locale: &str) -> Option<String> {
+    let lower = locale.trim().to_ascii_lowercase();
+    // The launcher ships en / de / fr today; accept any two-letter ASCII
+    // code so future locales work without a backend change, but reject
+    // anything that could be a path or contain separators.
+    if lower.len() == 2 && lower.chars().all(|c| c.is_ascii_lowercase()) {
+        Some(lower)
+    } else {
+        None
+    }
+}
+
+/// Runs `f` on a blocking worker thread instead of an async runtime worker.
+/// Used by the commands that do real filesystem work or wait on a
+/// subprocess - the async pool is small, and a hung `pactl` or a stalled
+/// read would otherwise take a worker out of circulation for every other
+/// command.
+async fn blocking<T, F>(f: F) -> Result<T, LauncherError>
+where
+    F: FnOnce() -> Result<T, LauncherError> + Send + 'static,
+    T: Send + 'static,
+{
+    tauri::async_runtime::spawn_blocking(f)
+        .await
+        .map_err(|e| LauncherError::Other(format!("background task failed: {e}")))?
+}
+
+#[tauri::command]
+pub async fn get_games(state: State<'_, AppState>) -> Result<Vec<Game>, LauncherError> {
+    Ok(state.games.clone())
+}
+
+#[tauri::command]
+pub async fn get_categories(state: State<'_, AppState>) -> Result<Vec<Category>, LauncherError> {
+    Ok(state.categories.clone())
+}
+
+#[tauri::command]
+pub async fn get_controller_count(state: State<'_, AppState>) -> Result<usize, LauncherError> {
+    Ok(state.controller_count.load(Ordering::Relaxed))
+}
+
+/// Status to publish after a failed `Launching` / `Exiting` transition.
+///
+/// The transitional status is set optimistically *before* the operation, so
+/// an error - a bad executable path, an `AlreadyRunning` rejection, a kill
+/// that fails - would otherwise leave MQTT subscribers looking at
+/// `launching` / `exiting` forever. A live process means the launcher is
+/// still in the session it was already in; otherwise it is back on the menu.
+fn status_after_failed_transition(game_running: bool, game_paused: bool) -> LauncherStatus {
+    match (game_running, game_paused) {
+        (false, _) => LauncherStatus::Menu,
+        (true, false) => LauncherStatus::Playing,
+        (true, true) => LauncherStatus::Overlay,
+    }
+}
+
+fn roll_back_status(state: &AppState) {
+    let status = status_after_failed_transition(
+        state.game_process.is_running(),
+        state.game_process.is_paused(),
+    );
+    match status {
+        LauncherStatus::Menu => state.shared.set_status(status),
+        // A game survived the failed transition - re-point the published
+        // game id at the process that is actually running, not at whatever
+        // the frontend had selected when it asked for the launch.
+        _ => state
+            .shared
+            .set_status_and_game(status, state.game_process.current_game_id_snapshot()),
+    }
+}
+
+#[tauri::command]
+pub async fn launch_game(
+    id: String,
+    app_handle: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<(), LauncherError> {
+    let game = state
+        .games
+        .iter()
+        .find(|g| g.id == id)
+        .ok_or_else(|| LauncherError::GameNotFound(id.clone()))?;
+
+    state.shared.set_status(LauncherStatus::Launching);
+
+    state
+        .game_process
+        .launch(
+            &game.launcher,
+            &id,
+            app_handle,
+            state.shared.clone(),
+            &state.runners,
+        )
+        .inspect_err(|e| {
+            log::warn!("launch_game '{id}' failed: {e}");
+            roll_back_status(&state);
+        })
+}
+
+/// Stops the running game, if there is one. See
+/// [`crate::mqtt::close_game_with_status`] for why the `Exiting` transition
+/// is conditional.
+fn stop_running_game(state: &AppState, caller: &str) -> Result<(), LauncherError> {
+    crate::mqtt::close_game_with_status(&state.shared, state.game_process.is_running(), || {
+        state.game_process.stop()
+    })
+    .map(|_| ())
+    .inspect_err(|e| log::warn!("{caller}: stopping the game failed: {e}"))
+}
+
+#[tauri::command]
+pub async fn stop_game(state: State<'_, AppState>) -> Result<(), LauncherError> {
+    stop_running_game(&state, "stop_game")
+}
+
+/// Called reactively from the frontend whenever the selected game changes.
+/// Updates shared MQTT state and triggers a publish; the Idle→Menu
+/// promotion happens inside [`SharedLauncherState::select_game`] under a
+/// single status-lock acquisition.
+#[tauri::command]
+pub async fn notify_selected_game(
+    game_id: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<(), LauncherError> {
+    state.shared.select_game(game_id);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn get_ui_config(state: State<'_, AppState>) -> Result<UiConfig, LauncherError> {
+    Ok(state.ui_config.clone())
+}
+
+/// Returns the help markdown for the requested locale.
+///
+/// Lookup order:
+/// 1. `<appDataDir>/help-<locale>.md` if `locale` is a known two-letter
+///    code (e.g. `de` → `help-de.md`, `fr` → `help-fr.md`).
+/// 2. `<appDataDir>/help.md` - the default. Created from the bundled
+///    template on first run.
+///
+/// `locale = None` or `locale = Some("en")` go straight to the default
+/// file. Unknown / malformed locales also fall through to the default
+/// rather than erroring so a frontend bug doesn't make help disappear.
+///
+/// The filesystem work runs on a blocking worker: this is an `async`
+/// command, and a stalled read (network home directory, spun-down disk)
+/// would otherwise park one of the async runtime's few worker threads.
+#[tauri::command]
+pub async fn get_help_content(
+    locale: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<String, LauncherError> {
+    let app_data_dir = state.app_data_dir.clone();
+    let locale = locale.as_deref().and_then(normalise_locale);
+    blocking(move || read_help_content(&app_data_dir, locale.as_deref())).await
+}
+
+fn read_help_content(
+    app_data_dir: &std::path::Path,
+    locale: Option<&str>,
+) -> Result<String, LauncherError> {
+    let default_path = app_data_dir.join("help.md");
+    if !default_path.exists() {
+        std::fs::write(&default_path, DEFAULT_HELP_MD)?;
+    }
+
+    if let Some(loc) = locale {
+        if loc != "en" {
+            let localised = app_data_dir.join(format!("help-{loc}.md"));
+            if localised.exists() {
+                return std::fs::read_to_string(&localised).map_err(LauncherError::from);
+            }
+        }
+    }
+
+    std::fs::read_to_string(&default_path).map_err(LauncherError::from)
+}
+
+/// Returns the bundled third-party licenses payload as a JSON string.
+/// The frontend parses this into a typed `LicensesData` and renders the
+/// tables itself so the table headers can be localised through the i18n
+/// dictionary rather than baked into a markdown file.
+#[tauri::command]
+pub async fn get_licenses_content() -> Result<String, LauncherError> {
+    Ok(LICENSES_JSON.to_string())
+}
+
+/// Returns the current default-sink volume as a percentage (0-100).
+/// Depends on `pactl` (PulseAudio / PipeWire); see [`crate::audio`].
+#[tauri::command]
+pub async fn get_volume() -> Result<u32, LauncherError> {
+    blocking(crate::audio::get_sink_volume).await
+}
+
+/// Sets the default-sink volume to the given percentage (clamped 0-100).
+#[tauri::command]
+pub async fn set_volume(level: u32) -> Result<(), LauncherError> {
+    blocking(move || crate::audio::set_sink_volume(level)).await
+}
+
+/// Pauses the running game (SIGSTOP) and raises the launcher window.
+/// The in-game menu overlay is shown on the frontend side after this returns.
+#[tauri::command]
+pub async fn open_ingame_menu(
+    app_handle: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<(), LauncherError> {
+    state.game_process.pause()?;
+    state.shared.set_status(LauncherStatus::Overlay);
+    crate::window_utils::focus_launcher(&app_handle);
+    Ok(())
+}
+
+/// Called when the in-game menu is dismissed.
+/// If `leave_game` is true the game is killed; otherwise it is resumed (SIGCONT)
+/// and the game window is raised back to the foreground.
+///
+/// In both cases we also clear the `inGameIdlePromptActive` MQTT flag -
+/// closing the menu always supersedes any in-flight idle prompt, and we
+/// don't want stale `true` values lingering on the state topic after the
+/// session has effectively moved on.
+#[tauri::command]
+pub async fn close_ingame_menu(
+    leave_game: bool,
+    state: State<'_, AppState>,
+) -> Result<(), LauncherError> {
+    state.shared.set_in_game_idle_prompt_active(false);
+    if leave_game {
+        stop_running_game(&state, "close_ingame_menu")
+    } else {
+        resume_game(&state, "close_ingame_menu")
+    }
+}
+
+fn resume_game(state: &AppState, caller: &str) -> Result<(), LauncherError> {
+    state.shared.set_status(LauncherStatus::Playing);
+    state.game_process.resume().inspect_err(|e| {
+        log::warn!("{caller}: resuming the game failed: {e}");
+        roll_back_status(state);
+    })
+}
+
+/// Called from the frontend when the launch countdown begins for a game.
+#[tauri::command]
+pub async fn notify_pre_launching(
+    game_id: String,
+    state: State<'_, AppState>,
+) -> Result<(), LauncherError> {
+    state
+        .shared
+        .set_status_and_game(LauncherStatus::PreLaunching, Some(game_id));
+    Ok(())
+}
+
+/// Called from the frontend when the launch countdown is cancelled.
+#[tauri::command]
+pub async fn cancel_pre_launching(state: State<'_, AppState>) -> Result<(), LauncherError> {
+    state.shared.set_status(LauncherStatus::Menu);
+    Ok(())
+}
+
+/// Called from the frontend whenever the idle slideshow is shown or dismissed.
+/// The flag is exposed on the MQTT state topic so external dashboards can
+/// distinguish "launcher is idle on the menu" from "screensaver is playing".
+#[tauri::command]
+pub async fn notify_slideshow_active(
+    active: bool,
+    state: State<'_, AppState>,
+) -> Result<(), LauncherError> {
+    state.shared.set_slideshow_active(active);
+    Ok(())
+}
+
+/// Called from the frontend when the in-game idle timer expires while a game
+/// is running. Pauses the game, raises the launcher window, and flips the
+/// MQTT-visible `inGameIdlePromptActive` flag. The frontend then renders the
+/// auto-close countdown overlay.
+#[tauri::command]
+pub async fn trigger_ingame_idle_prompt(
+    app_handle: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<(), LauncherError> {
+    state.game_process.pause()?;
+    state.shared.set_status(LauncherStatus::Overlay);
+    state.shared.set_in_game_idle_prompt_active(true);
+    crate::window_utils::focus_launcher(&app_handle);
+    Ok(())
+}
+
+/// Called from the frontend when the in-game idle prompt is resolved.
+///
+/// * `close_game = true` → kill the running game (auto-close countdown
+///    fired, or user picked "Close Game").
+/// * `close_game = false`, `resume = true` → SIGCONT the game and raise its
+///    window. This is the standard "Return to Game" path.
+/// * `close_game = false`, `resume = false` → game stays paused. Used when
+///    the idle prompt fired with the in-game menu already up: resuming
+///    would throw the user into the game when they really wanted to land
+///    back on the (still paused) menu.
+///
+/// In every case the MQTT `inGameIdlePromptActive` flag is cleared.
+#[tauri::command]
+pub async fn resolve_ingame_idle_prompt(
+    close_game: bool,
+    resume: bool,
+    state: State<'_, AppState>,
+) -> Result<(), LauncherError> {
+    state.shared.set_in_game_idle_prompt_active(false);
+    if close_game {
+        stop_running_game(&state, "resolve_ingame_idle_prompt")
+    } else if resume {
+        resume_game(&state, "resolve_ingame_idle_prompt")
+    } else {
+        // Stay paused - the in-game menu owns the pause. Just clear the
+        // overlay-vs-menu distinction by leaving the status at `Overlay`
+        // so MQTT subscribers know the launcher is still in front.
+        state.shared.set_status(LauncherStatus::Overlay);
+        Ok(())
+    }
+}
+
+/// Returns the persisted per-game playtime totals (in seconds) keyed by game id.
+#[tauri::command]
+pub async fn get_playtimes(
+    state: State<'_, AppState>,
+) -> Result<HashMap<String, u64>, LauncherError> {
+    Ok(state.playtime.all())
+}
+
+/// Returns the current runtime value of the vibration-enabled flag.
+///
+/// The flag is initialised from `controller.vibration` in `config.yaml`
+/// at startup; the frontend overrides on mount with the user's
+/// localStorage-persisted choice via `set_vibration_enabled`.
+#[tauri::command]
+pub async fn get_vibration_enabled(state: State<'_, AppState>) -> Result<bool, LauncherError> {
+    Ok(state.vibration_enabled.load(Ordering::Relaxed))
+}
+
+/// Toggle the controller-vibration flag at runtime. Read by the
+/// controller thread on every nav event before issuing a rumble.
+#[tauri::command]
+pub async fn set_vibration_enabled(
+    enabled: bool,
+    state: State<'_, AppState>,
+) -> Result<(), LauncherError> {
+    state.vibration_enabled.store(enabled, Ordering::Relaxed);
+    log::info!("Vibration {}", if enabled { "enabled" } else { "disabled" });
+    Ok(())
+}
+
+/// Temporarily suppress controller rumble for views that handle their own
+/// input (the easter-egg overlay). Orthogonal to `vibration_enabled` -
+/// suppression takes precedence while set, but the user's persisted
+/// preference is preserved across the toggle.
+#[tauri::command]
+pub async fn set_vibration_suppressed(
+    suppressed: bool,
+    state: State<'_, AppState>,
+) -> Result<(), LauncherError> {
+    state
+        .vibration_suppressed
+        .store(suppressed, Ordering::Relaxed);
+    log::debug!(
+        "Vibration suppression {}",
+        if suppressed { "on" } else { "off" }
+    );
+    Ok(())
+}
+
+/// What [`apply_lock`] has to do to the game process.
+#[derive(Debug, PartialEq)]
+enum LockEffect {
+    Nothing,
+    Pause,
+    Resume,
+}
+
+/// Decides the lock's effect on the game. The lock only undoes a pause it
+/// caused itself: if the in-game menu or idle prompt had already frozen the
+/// game when the lock fired, unlocking leaves it frozen so the user lands
+/// back on that (still paused) menu instead of in a running game the
+/// frontend believes is paused.
+fn lock_effect(locked: bool, game_paused: bool, paused_by_lock: bool) -> LockEffect {
+    match (locked, game_paused) {
+        (true, false) => LockEffect::Pause,
+        (false, true) if paused_by_lock => LockEffect::Resume,
+        _ => LockEffect::Nothing,
+    }
+}
+
+/// Apply lock-state side effects on the backend.
+///
+/// On `locked = true`: if a game is running, send SIGSTOP to freeze it,
+/// raise the launcher window above whatever is on screen, and flip the
+/// launcher status to `Overlay` so the MQTT state reflects "launcher is
+/// in front of a paused game". On `locked = false`: SIGCONT the game and
+/// hand focus back to its window, unless something other than the lock had
+/// paused it (see [`lock_effect`]).
+///
+/// Idempotent - calling with the same value the launcher already has
+/// returns `Ok(())` without doing extra work. The frontend mirrors the
+/// flag into the store via `setLocked` either way; this command is only
+/// concerned with the OS-level side effects.
+#[tauri::command]
+pub async fn apply_lock(
+    locked: bool,
+    app_handle: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<(), LauncherError> {
+    if !state.game_process.is_running() {
+        // No game to pause. The frontend's LockOverlay still covers the
+        // screen; nothing else to do.
+        state.paused_by_lock.store(false, Ordering::Relaxed);
+        return Ok(());
+    }
+
+    let paused_by_lock = state.paused_by_lock.load(Ordering::Relaxed);
+    match lock_effect(locked, state.game_process.is_paused(), paused_by_lock) {
+        LockEffect::Pause => {
+            state.game_process.pause()?;
+            state
+                .paused_by_lock
+                .store(state.game_process.is_paused(), Ordering::Relaxed);
+        }
+        LockEffect::Resume => {
+            state.paused_by_lock.store(false, Ordering::Relaxed);
+            resume_game(&state, "apply_lock")?;
+        }
+        LockEffect::Nothing => {
+            if !locked {
+                state.paused_by_lock.store(false, Ordering::Relaxed);
+            }
+        }
+    }
+    if locked {
+        state.shared.set_status(LauncherStatus::Overlay);
+        crate::window_utils::focus_launcher(&app_handle);
+    }
+    Ok(())
+}
+
+/// Power off the machine. Routed through [`crate::effects::ActionEffects`]
+/// so the Settings menu and the MQTT `shutdown` action share one
+/// implementation (including the "don't `wait()` on systemctl" subtlety -
+/// the binary doesn't return until the host actually powers off).
+#[tauri::command]
+pub async fn system_shutdown(state: State<'_, AppState>) -> Result<(), LauncherError> {
+    state.effects.shutdown_system();
+    Ok(())
+}
+
+/// Reboot the machine. See [`system_shutdown`] for the effects routing.
+#[tauri::command]
+pub async fn system_restart(state: State<'_, AppState>) -> Result<(), LauncherError> {
+    state.effects.reboot_system();
+    Ok(())
+}
+
+/// Restart the launcher process itself (in-process Tauri restart). This is
+/// distinct from `system_restart`, which reboots the whole machine.
+#[tauri::command]
+#[allow(unreachable_code)]
+pub async fn restart_launcher(app_handle: tauri::AppHandle) -> Result<(), LauncherError> {
+    log::info!("restart_launcher requested");
+    // `AppHandle::restart()` returns `!` in Tauri 2; the trailing `Ok(())`
+    // keeps the function signature legitimate even though it's never reached.
+    app_handle.restart();
+    Ok(())
+}
+
+// ─── Debug-only test hooks ──────────────────────────────────────────────────
+//
+// Compiled in ONLY for debug builds (`cargo build`, `tauri dev`) and used for
+// manual state inspection from devtools without scraping the DOM. Stripped
+// from release artefacts via `#[cfg(debug_assertions)]`, so a shipping
+// AppImage exposes nothing.
+
+/// Snapshot of every cross-thread mutable bit of Rust-side state, readable
+/// from devtools with a plain `invoke('_test_inspect_state')`.
+#[cfg(debug_assertions)]
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DebugStateSnapshot {
+    pub launcher_status: LauncherStatus,
+    pub current_game_id: Option<String>,
+    pub locked: bool,
+    pub only_game_id: Option<String>,
+    pub locked_category_id: Option<String>,
+    pub slideshow_active: bool,
+    pub in_game_idle_prompt_active: bool,
+    pub controller_count: usize,
+    pub vibration_enabled: bool,
+    pub vibration_suppressed: bool,
+    pub game_running: bool,
+    pub game_paused: bool,
+    pub current_running_game_id: Option<String>,
+    pub playtime_totals: HashMap<String, u64>,
+}
+
+/// Debug-only: returns a coherent snapshot of the cross-thread Rust state.
+/// Stripped from release builds.
+#[cfg(debug_assertions)]
+#[tauri::command]
+pub async fn _test_inspect_state(
+    state: State<'_, AppState>,
+) -> Result<DebugStateSnapshot, LauncherError> {
+    let launcher_status = state
+        .shared
+        .launcher_status
+        .lock()
+        .map_err(|_| LauncherError::LockPoisoned)?
+        .clone();
+    let current_game_id = state
+        .shared
+        .current_game_id
+        .lock()
+        .map_err(|_| LauncherError::LockPoisoned)?
+        .clone();
+    let locked = *state
+        .shared
+        .locked
+        .lock()
+        .map_err(|_| LauncherError::LockPoisoned)?;
+    let only_game_id = state
+        .shared
+        .only_game_id
+        .lock()
+        .map_err(|_| LauncherError::LockPoisoned)?
+        .clone();
+    let locked_category_id = state
+        .shared
+        .locked_category_id
+        .lock()
+        .map_err(|_| LauncherError::LockPoisoned)?
+        .clone();
+    let slideshow_active = *state
+        .shared
+        .slideshow_active
+        .lock()
+        .map_err(|_| LauncherError::LockPoisoned)?;
+    let in_game_idle_prompt_active = *state
+        .shared
+        .in_game_idle_prompt_active
+        .lock()
+        .map_err(|_| LauncherError::LockPoisoned)?;
+    let controller_count = state.controller_count.load(Ordering::Relaxed);
+    let vibration_enabled = state.vibration_enabled.load(Ordering::Relaxed);
+    let vibration_suppressed = state.vibration_suppressed.load(Ordering::Relaxed);
+    let game_running = state.game_process.is_running();
+    let game_paused = state.game_process.is_paused();
+    let current_running_game_id = state.game_process.current_game_id_snapshot();
+    let playtime_totals = state.playtime.all();
+
+    Ok(DebugStateSnapshot {
+        launcher_status,
+        current_game_id,
+        locked,
+        only_game_id,
+        locked_category_id,
+        slideshow_active,
+        in_game_idle_prompt_active,
+        controller_count,
+        vibration_enabled,
+        vibration_suppressed,
+        game_running,
+        game_paused,
+        current_running_game_id,
+        playtime_totals,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // A failed launch / stop must never leave the published status pinned on
+    // the transitional value - MQTT subscribers would see `launching` or
+    // `exiting` forever.
+    #[test]
+    fn status_after_failed_transition_falls_back_to_menu_with_no_game() {
+        assert_eq!(
+            status_after_failed_transition(false, false),
+            LauncherStatus::Menu
+        );
+        assert_eq!(
+            status_after_failed_transition(false, true),
+            LauncherStatus::Menu
+        );
+    }
+
+    #[test]
+    fn status_after_failed_transition_keeps_the_surviving_session() {
+        // e.g. `AlreadyRunning` from launch_game, or a kill that failed.
+        assert_eq!(
+            status_after_failed_transition(true, false),
+            LauncherStatus::Playing
+        );
+        // Paused means the launcher is in front of the game (in-game menu,
+        // idle prompt, lock overlay).
+        assert_eq!(
+            status_after_failed_transition(true, true),
+            LauncherStatus::Overlay
+        );
+    }
+
+    // The lock must only undo a pause it caused: resuming a game the in-game
+    // menu had paused leaves the frontend showing a menu over a running game.
+    #[test]
+    fn lock_pauses_a_running_game_and_leaves_a_paused_one_alone() {
+        assert_eq!(lock_effect(true, false, false), LockEffect::Pause);
+        assert_eq!(lock_effect(true, true, false), LockEffect::Nothing);
+        // A repeated lock must not re-pause or disown the pause it owns.
+        assert_eq!(lock_effect(true, true, true), LockEffect::Nothing);
+    }
+
+    #[test]
+    fn unlock_resumes_only_a_pause_the_lock_caused() {
+        assert_eq!(lock_effect(false, true, true), LockEffect::Resume);
+        assert_eq!(lock_effect(false, true, false), LockEffect::Nothing);
+        assert_eq!(lock_effect(false, false, true), LockEffect::Nothing);
+        assert_eq!(lock_effect(false, false, false), LockEffect::Nothing);
+    }
+
+    // UNIT-R-14b: normalise_locale must reject anything that could be a path.
+    #[test]
+    fn normalise_locale_accepts_two_letter_lowercase() {
+        assert_eq!(normalise_locale("en"), Some("en".into()));
+        assert_eq!(normalise_locale("de"), Some("de".into()));
+        assert_eq!(normalise_locale("fr"), Some("fr".into()));
+    }
+
+    #[test]
+    fn normalise_locale_canonicalises_casing_and_whitespace() {
+        assert_eq!(normalise_locale("EN"), Some("en".into()));
+        assert_eq!(normalise_locale("De"), Some("de".into()));
+        assert_eq!(normalise_locale("  fr  "), Some("fr".into()));
+    }
+
+    #[test]
+    fn normalise_locale_rejects_path_traversal_attempts() {
+        // SEC-13: anything that could form a `help-<...>.md` path
+        // outside the appdata sandbox must be refused.
+        assert_eq!(normalise_locale(".."), None);
+        assert_eq!(normalise_locale("../etc"), None);
+        assert_eq!(normalise_locale("/etc/passwd"), None);
+        assert_eq!(normalise_locale("e/n"), None);
+        assert_eq!(normalise_locale("e.n"), None);
+        assert_eq!(normalise_locale("e\\n"), None);
+        assert_eq!(normalise_locale("e\0n"), None);
+    }
+
+    #[test]
+    fn normalise_locale_rejects_wrong_length() {
+        assert_eq!(normalise_locale(""), None);
+        assert_eq!(normalise_locale("e"), None);
+        assert_eq!(normalise_locale("eng"), None);
+        assert_eq!(normalise_locale("english"), None);
+    }
+
+    #[test]
+    fn normalise_locale_rejects_non_alphabetic() {
+        assert_eq!(normalise_locale("e1"), None);
+        assert_eq!(normalise_locale("e!"), None);
+        assert_eq!(normalise_locale("e "), None); // trimmed to "e", which fails the length check
+    }
+}
