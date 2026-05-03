@@ -1,0 +1,306 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// UNIT-F-36 - App boot + top-level input routing. The orchestrator wires the
+// Tauri data fetch, the global keydown handler and every hook together. Here
+// the Tauri layer is stubbed so the boot path (loading → main) and the
+// keyboard → dispatchAction routing can be asserted in-process. State is read
+// back through the DEV-only `window.__APP_STATE__` handle the store exposes.
+//
+// This file also owns INPUT-70 (idle-slideshow dismissal + the post-dismiss
+// input cooldown): both gates live in App.tsx's keyboard and controller
+// handlers, which resolve them and return before `dispatchAction` is ever
+// called, so this is the only layer where the live implementation runs.
+
+import { render, waitFor } from '@solidjs/testing-library';
+import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import App, { preloadImages } from './App';
+import { logError } from './lib/log';
+import type { LauncherActions, LauncherState } from './store';
+import { type Category, type ControllerInputPayload, DEFAULT_UI_CONFIG, type Game } from './types';
+
+vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
+vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn() }));
+vi.mock('./lib/log', () => ({
+  log: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
+  logError: vi.fn(),
+}));
+
+// Two arcade games (only one with media) plus one in a second category, so
+// the idle slideshow has something to show in each category and the
+// category-lock scoping is observable. `Image` is stubbed below so the boot
+// preload resolves without real network/decode events under happy-dom.
+const games: Game[] = [
+  {
+    id: 'celeste',
+    title: 'Celeste',
+    developer: 'Maddy',
+    players: '1',
+    country: 'CA',
+    releaseDate: '2018',
+    categoryId: 'arcade',
+    screenshotUrls: ['game-asset://games/celeste/s1.jpg'],
+    launcher: { type: 'steam', appId: 504230 },
+    description: ['x'],
+  },
+  {
+    id: 'pico',
+    title: 'Pico Park',
+    developer: 'Teco',
+    players: '2',
+    country: 'JP',
+    releaseDate: '2021',
+    categoryId: 'arcade',
+    screenshotUrls: [],
+    launcher: { type: 'steam', appId: 1 },
+    description: ['x'],
+  },
+  {
+    id: 'hk',
+    title: 'Hollow Knight',
+    developer: 'Team Cherry',
+    players: '1',
+    country: 'AU',
+    releaseDate: '2017',
+    categoryId: 'rpg',
+    screenshotUrls: ['game-asset://games/hk/s1.jpg'],
+    launcher: { type: 'steam', appId: 367520 },
+    description: ['x'],
+  },
+];
+
+const categories: Category[] = [
+  { id: 'arcade', label: 'Arcade', sortOrder: 0 },
+  { id: 'rpg', label: 'RPG', sortOrder: 1 },
+];
+
+const appState = () =>
+  (window as unknown as { __APP_STATE__?: LauncherState }).__APP_STATE__ as LauncherState;
+const appActions = () =>
+  (window as unknown as { __APP_ACTIONS__?: LauncherActions }).__APP_ACTIONS__ as LauncherActions;
+
+/** Image that reports success on the next microtask - keeps boot fast. */
+class InstantImage {
+  onload: (() => void) | null = null;
+  onerror: (() => void) | null = null;
+  set src(_url: string) {
+    queueMicrotask(() => this.onload?.());
+  }
+}
+
+/** Tauri event handlers registered by App and its hooks, by event name. */
+let handlers: Map<string, (e: { payload: unknown }) => void>;
+
+/** Fire a controller event through the real `controller_input` listener. */
+const pad = (action: ControllerInputPayload['action']) =>
+  handlers.get('controller_input')?.({ payload: { action } });
+
+beforeEach(() => {
+  vi.stubGlobal('Image', InstantImage);
+  handlers = new Map();
+  vi.mocked(listen).mockReset();
+  vi.mocked(listen).mockImplementation((name, handler) => {
+    handlers.set(name as string, handler as unknown as (e: { payload: unknown }) => void);
+    return Promise.resolve(vi.fn());
+  });
+  vi.mocked(invoke).mockReset();
+  vi.mocked(invoke).mockImplementation(async (cmd: string) => {
+    switch (cmd) {
+      case 'get_games':
+        return games;
+      case 'get_categories':
+        return categories;
+      case 'get_ui_config':
+        return DEFAULT_UI_CONFIG;
+      case 'get_playtimes':
+        return {};
+      case 'get_controller_count':
+        return 1;
+      case 'get_help_content':
+        return '';
+      default:
+        return undefined;
+    }
+  });
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+  vi.clearAllMocks();
+});
+
+/** Render and wait until the boot sequence has reached the carousel. */
+async function boot() {
+  const utils = render(() => <App />);
+  await waitFor(() => expect(appState().view).toBe('main'));
+  // The controller listener is registered after the data load resolves.
+  await waitFor(() => expect(handlers.has('controller_input')).toBe(true));
+  return utils;
+}
+
+describe('App boot', () => {
+  it('shows the loading screen before data resolves', () => {
+    const { container } = render(() => <App />);
+    // The very first paint is the loading view.
+    expect(appState().view).toBe('loading');
+    expect(container.textContent).toContain('SideQuest');
+  });
+
+  it('boots into the main view with the carousel populated', async () => {
+    await boot();
+    expect(appState().games).toHaveLength(3);
+    expect(appState().categories).toHaveLength(2);
+    expect(appState().selectedCategoryId).toBe('arcade');
+  });
+
+  // BOOT-01: one rejected `listen()` used to abort the whole init IIFE -
+  // every later registration (including the idle timer) silently never
+  // happened and nothing was logged, leaving a launcher that renders but
+  // ignores the controller.
+  it('logs a failed listener registration and still registers the rest', async () => {
+    vi.mocked(listen).mockImplementation((name, handler) => {
+      if (name === 'controller_input') return Promise.reject(new Error('ipc down'));
+      handlers.set(name as string, handler as unknown as (e: { payload: unknown }) => void);
+      return Promise.resolve(vi.fn());
+    });
+
+    render(() => <App />);
+
+    await waitFor(() =>
+      expect(logError).toHaveBeenCalledWith(
+        'Failed to register controller input listener',
+        expect.any(Error),
+      ),
+    );
+    // Registrations that come after the failing one still happen.
+    await waitFor(() => expect(handlers.has('lock_changed')).toBe(true));
+    expect(handlers.has('controller_connected')).toBe(true);
+    expect(handlers.has('game_started')).toBe(true);
+    // …and the keyboard, registered before it, still routes.
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+    expect(appState().view).toBe('settings');
+  });
+
+  // BOOT-02: a media host that accepts the connection and then never
+  // answers fires neither `onload` nor `onerror`; without a bound the
+  // loading screen outlives the unattended boot.
+  it('preloadImages resolves via its timeout when an image never settles', async () => {
+    class StalledImage {
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      set src(_url: string) {
+        /* never settles */
+      }
+    }
+    vi.stubGlobal('Image', StalledImage);
+    vi.useFakeTimers();
+
+    let settled = false;
+    void preloadImages(games, 5_000).then(() => {
+      settled = true;
+    });
+
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(settled).toBe(true);
+
+    vi.useRealTimers();
+  });
+
+  it('preloadImages resolves as soon as every image settles', async () => {
+    await expect(preloadImages(games, 60_000)).resolves.toBeDefined();
+  });
+});
+
+describe('App keyboard routing', () => {
+  it('ArrowRight navigates the carousel to the next game', async () => {
+    await boot();
+    expect(appState().selectedGameIndex).toBe(0);
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight' }));
+    expect(appState().selectedGameIndex).toBe(1);
+  });
+
+  it('Escape opens the settings menu', async () => {
+    await boot();
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+    expect(appState().view).toBe('settings');
+  });
+});
+
+// ── INPUT-70 idle gate (keyboard + controller, on the live path) ────────────
+
+describe('idle slideshow dismissal (INPUT-70)', () => {
+  beforeEach(() => {
+    // Deterministic shuffle inside IdleOverlay: with Math.random pinned to
+    // 0 the eligible list is reversed, so the first slide is the LAST
+    // eligible game.
+    vi.spyOn(Math, 'random').mockReturnValue(0);
+  });
+
+  it('any key dismisses the slideshow and selects the game on screen', async () => {
+    await boot();
+    appActions().setIdleActive(true);
+    await waitFor(() => expect(appState().idleActive).toBe(true));
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight' }));
+
+    expect(appState().idleActive).toBe(false);
+    // First slide is 'hk' (rpg) - dismissing hands the user that game.
+    expect(appState().selectedCategoryId).toBe('rpg');
+  });
+
+  it('any controller input dismisses the slideshow', async () => {
+    await boot();
+    appActions().setIdleActive(true);
+    await waitFor(() => expect(appState().idleActive).toBe(true));
+
+    pad('a');
+
+    expect(appState().idleActive).toBe(false);
+    expect(appState().selectedCategoryId).toBe('rpg');
+  });
+
+  it('input inside the post-dismiss cooldown is swallowed, and works after it', async () => {
+    await boot();
+    appActions().setIdleActive(true);
+    await waitFor(() => expect(appState().idleActive).toBe(true));
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight' }));
+    expect(appState().view).toBe('main');
+
+    // Immediately after the wake press: swallowed, on both input sources.
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+    pad('home');
+    expect(appState().view).toBe('main');
+
+    // Step the monotonic clock past the 500 ms cooldown. `performance.now()`
+    // and not `Date.now()`: a wall-clock step backwards here used to make
+    // the elapsed calculation negative and swallow input for its duration.
+    vi.spyOn(performance, 'now').mockReturnValue(performance.now() + 5_000);
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+    expect(appState().view).toBe('settings');
+  });
+
+  // Regression: the slideshow used to be handed `state.games` unscoped, so
+  // an operator-locked cabinet leaked every category into the screensaver -
+  // and dismissing such a slide selected the out-of-category game.
+  it('is scoped to the locked category', async () => {
+    const { queryByRole } = await boot();
+    appActions().setLockedCategoryId('arcade');
+    appActions().setIdleActive(true);
+    await waitFor(() => expect(appState().idleActive).toBe(true));
+
+    // Only the arcade game with screenshots is eligible.
+    expect(queryByRole('heading', { name: 'Celeste' })).toBeInTheDocument();
+    expect(queryByRole('heading', { name: 'Hollow Knight' })).toBeNull();
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight' }));
+
+    expect(appState().selectedCategoryId).toBe('arcade');
+  });
+});

@@ -1,0 +1,51 @@
+name: Bug report
+description: Something doesn't work the way it should
+labels: ["bug"]
+body:
+  - type: input
+    id: version
+    attributes:
+      label: Launcher version
+      description: Settings → About, or the AppImage filename
+      placeholder: "1.0.0"
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: Distro and compositor/desktop (e.g. Arch + KDE Plasma 6 Wayland)
+      placeholder: "Arch Linux, Hyprland"
+    validations:
+      required: true
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: What did you do, what did you expect, what happened instead?
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. ...
+        2. ...
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant log output
+      description: >-
+        Logs live in ~/.local/share/bar.side-quest.launcher/
+        (sidequest-launcher-<timestamp>.log). Run with --log-level=debug for
+        more detail. Remove any MQTT credentials before pasting.
+      render: text
+  - type: textarea
+    id: config
+    attributes:
+      label: Relevant config.yaml snippet (optional)
+      description: Remove any MQTT credentials before pasting.
+      render: yaml

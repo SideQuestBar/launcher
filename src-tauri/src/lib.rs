@@ -1,0 +1,738 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SideLauncher targets Linux exclusively at the moment. Several modules
+// depend on `/proc` (game_process, window_utils, proc), `pactl`
+// (commands::get_volume / set_volume), `systemctl` (effects), and the
+// compositor-specific tools `xdotool` / `hyprctl` / `swaymsg` / `qdbus6`
+// (window_utils). Failing fast at compile-time on other targets is much
+// kinder than producing a binary that crashes the moment a user tries to
+// adjust volume or launch a game.
+//
+// Lifting this restriction is intentionally out of scope for now.
+#[cfg(not(target_os = "linux"))]
+compile_error!(
+    "SideLauncher currently only supports Linux. \
+     See docs/development.md for the platform support matrix."
+);
+
+mod audio;
+mod autostart;
+mod commands;
+// `config`, `playtime`, `proc`, and `steam` are exposed so integration tests
+// in `tests/` can drive them with real OS resources (spawned binaries,
+// /proc inspection, on-disk config files). They were `mod` originally; the
+// public surface still mostly flows through `lib::run()`, but exposing the
+// pure-logic modules makes the test plan's §11.3 cases tractable.
+pub mod config;
+mod controller;
+mod effects;
+pub mod game_process;
+mod logging;
+mod mqtt;
+mod mqtt_state;
+pub mod playtime;
+pub mod proc;
+pub mod steam;
+mod types;
+mod updater;
+mod util;
+mod window_utils;
+
+// Re-export the few types integration tests need at crate root.
+pub use types::{Category, Game, Launcher, LauncherError, LauncherStatus};
+
+use game_process::GameProcessManager;
+use playtime::PlaytimeStore;
+use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
+use tauri::Manager;
+
+/// Shared body of the `game-asset://` and `app-asset://` URI scheme
+/// handlers. Resolves the request path under `<appDataDir>/[<subdir>/]`,
+/// reads the file, and returns a Tauri HTTP response with the right
+/// content-type. `subdir = Some("games")` mirrors the legacy
+/// `game-asset://` layout; `None` serves files straight from the appdata
+/// root, which is what the notch logo / launcher-wide branding wants.
+///
+/// `<scheme>://foo.png` parses with `foo.png` in the authority and an
+/// empty path, while `<scheme>://dir/foo.png` puts `dir` in the authority
+/// and `/foo.png` in the path. For the subdir-less case we therefore
+/// combine authority and path so a bare `app-asset://logo.png` resolves;
+/// for `game-asset://` we keep using the path only - the existing convention
+/// is `game-asset://games/<id>/<file>` where `games` is a discardable
+/// host placeholder that the `subdir` param re-adds.
+///
+/// Security: the file is opened first and the *open handle* is then checked
+/// to live inside the (canonicalised) base directory, so no symlink swap can
+/// slip between the check and the read. A request containing `..` segments -
+/// or any other path that escapes the sandbox - yields 403.
+fn serve_app_data_file(
+    app: &tauri::AppHandle,
+    request: tauri::http::Request<Vec<u8>>,
+    subdir: Option<&str>,
+) -> tauri::http::Response<Vec<u8>> {
+    fn empty(status: u16) -> tauri::http::Response<Vec<u8>> {
+        tauri::http::Response::builder()
+            .status(status)
+            .body(vec![])
+            .unwrap_or_else(|_| tauri::http::Response::new(vec![]))
+    }
+
+    let uri = request.uri();
+    let raw_relative = match subdir {
+        Some(_) => uri.path().trim_start_matches('/').to_string(),
+        None => {
+            let authority = uri.authority().map(|a| a.as_str()).unwrap_or("");
+            let path = uri.path();
+            format!("{}{}", authority, path)
+                .trim_start_matches('/')
+                .trim_end_matches('/')
+                .to_string()
+        }
+    };
+
+    let relative = match percent_decode(&raw_relative) {
+        Some(s) => s,
+        None => {
+            log::warn!("asset scheme: invalid percent-encoding in URI {}", uri);
+            return empty(400);
+        }
+    };
+
+    // Reject NUL bytes, absolute paths and any `..` component up front so
+    // we never even build a path that points outside the sandbox.
+    if relative.contains('\0') {
+        log::warn!("asset scheme: NUL byte in URI {}", uri);
+        return empty(400);
+    }
+    let candidate = std::path::Path::new(&relative);
+    if candidate.is_absolute()
+        || candidate
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        log::warn!("asset scheme: traversal attempt in URI {}", uri);
+        return empty(403);
+    }
+
+    let base = match app.path().app_data_dir() {
+        Ok(dir) => match subdir {
+            Some(sub) => dir.join(sub),
+            None => dir,
+        },
+        Err(e) => {
+            log::warn!("asset scheme: could not resolve app data dir: {}", e);
+            return empty(500);
+        }
+    };
+    let file_path = base.join(&relative);
+
+    // Canonicalise and require the result to live under `base`. The base
+    // itself is canonicalised first so symlinked appdata dirs don't
+    // produce spurious mismatches.
+    let canon_base = match std::fs::canonicalize(&base) {
+        Ok(p) => p,
+        Err(e) => {
+            log::warn!(
+                "asset scheme: could not canonicalise base {:?}: {}",
+                base,
+                e
+            );
+            return empty(500);
+        }
+    };
+    // Open first, then authorise what we opened. Canonicalising a path and
+    // reading it in a second syscall leaves a window in which another local
+    // process can swap the path for a symlink pointing outside the sandbox;
+    // `/proc/self/fd/<n>` names the inode this handle already holds, so the
+    // path we check is by construction the one we serve.
+    let mut file = match std::fs::File::open(&file_path) {
+        Ok(f) => f,
+        Err(e) => {
+            log::warn!("asset scheme: failed to open {:?}: {}", file_path, e);
+            return empty(404);
+        }
+    };
+    let canon_path = match resolved_open_path(&file) {
+        Ok(p) => p,
+        Err(e) => {
+            log::warn!(
+                "asset scheme: could not resolve open handle for {:?}: {}",
+                file_path,
+                e
+            );
+            return empty(500);
+        }
+    };
+    if !canon_path.starts_with(&canon_base) {
+        log::warn!(
+            "asset scheme: refusing path outside base ({:?} not under {:?})",
+            canon_path,
+            canon_base
+        );
+        return empty(403);
+    }
+
+    match file.metadata() {
+        Ok(m) if m.is_dir() => {
+            log::warn!(
+                "asset scheme: refusing to serve directory {:?} (request URI: {})",
+                canon_path,
+                request.uri()
+            );
+            return empty(404);
+        }
+        Ok(_) => {}
+        Err(e) => {
+            log::warn!("asset scheme: failed to stat {:?}: {}", canon_path, e);
+            return empty(500);
+        }
+    }
+
+    // Media-extension allowlist doubling as the mime map. Defence in depth:
+    // the appdata root also holds config.yaml (potentially with MQTT
+    // credentials), playtime.json, and the log files - none of which an
+    // `app-asset://` URI has any business serving, even though the CSP
+    // already confines these schemes to img-src/media-src.
+    let mime_type = match asset_mime_type(&canon_path) {
+        Some(m) => m,
+        None => {
+            log::warn!(
+                "asset scheme: refusing non-media file {:?} (request URI: {})",
+                canon_path,
+                request.uri()
+            );
+            return empty(403);
+        }
+    };
+
+    let mut content = Vec::new();
+    if let Err(e) = std::io::Read::read_to_end(&mut file, &mut content) {
+        log::warn!("asset scheme: failed to read {:?}: {}", canon_path, e);
+        return empty(404);
+    }
+    tauri::http::Response::builder()
+        .header("Content-Type", mime_type)
+        // SVG is in the allowlist, and an SVG can carry <script>. It can't
+        // run today: the CSP grants these schemes in img-src/media-src only,
+        // and scripts never execute in an <img>. These two headers keep that
+        // true if the document ever navigates to, embeds, or <object>s an
+        // asset URL - the sandbox denies scripting on the response itself,
+        // and nosniff stops a mislabelled body being re-typed as HTML.
+        .header("X-Content-Type-Options", "nosniff")
+        .header("Content-Security-Policy", "default-src 'none'; sandbox")
+        .body(content)
+        .unwrap_or_else(|_| tauri::http::Response::new(vec![]))
+}
+
+/// Absolute path of an already-open file, read back from
+/// `/proc/self/fd/<n>`. Linux-only, which the crate already is.
+fn resolved_open_path(file: &std::fs::File) -> std::io::Result<PathBuf> {
+    use std::os::fd::AsRawFd;
+    std::fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd()))
+}
+
+/// Maps a media file extension to its mime type; `None` for anything the
+/// asset schemes refuse to serve.
+fn asset_mime_type(path: &std::path::Path) -> Option<&'static str> {
+    match path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("png") => Some("image/png"),
+        Some("jpg") | Some("jpeg") => Some("image/jpeg"),
+        Some("gif") => Some("image/gif"),
+        Some("webp") => Some("image/webp"),
+        Some("avif") => Some("image/avif"),
+        Some("bmp") => Some("image/bmp"),
+        Some("svg") => Some("image/svg+xml"),
+        _ => None,
+    }
+}
+
+/// Minimal percent-decoder for asset URIs. Returns `None` on malformed
+/// `%xx` sequences. Kept local so we don't pull a URL crate just for
+/// this; the input is ASCII paths under our control.
+fn percent_decode(input: &str) -> Option<String> {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            if i + 2 >= bytes.len() {
+                return None;
+            }
+            let hi = (bytes[i + 1] as char).to_digit(16)?;
+            let lo = (bytes[i + 2] as char).to_digit(16)?;
+            out.push(((hi << 4) | lo) as u8);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+pub struct AppState {
+    pub controller_count: std::sync::atomic::AtomicUsize,
+    pub game_process: Arc<GameProcessManager>,
+    pub games: Vec<Game>,
+    pub categories: Vec<Category>,
+    pub shared: Arc<mqtt_state::SharedLauncherState>,
+    pub runners: config::RunnersConfig,
+    pub app_data_dir: PathBuf,
+    pub ui_config: config::UiConfig,
+    pub playtime: Arc<PlaytimeStore>,
+    /// Runtime flag toggled by the Settings menu (`set_vibration_enabled`
+    /// command) and read by the controller thread on every nav event.
+    /// Initialised from `controller.vibration` in the config; the frontend
+    /// overrides on startup with the localStorage-persisted user choice.
+    pub vibration_enabled: Arc<AtomicBool>,
+    /// Temporary suppression flag (`set_vibration_suppressed` command) used
+    /// by views that handle their own input - currently the easter-egg
+    /// overlay, which reads sticks directly via the browser Gamepad API
+    /// and doesn't want the rumble pulses from gilrs's nav events.
+    /// Orthogonal to `vibration_enabled` so the user's persisted choice is
+    /// preserved across the toggle.
+    pub vibration_suppressed: Arc<AtomicBool>,
+    /// Flipped to `true` by the Tauri `RunEvent::ExitRequested` hook to
+    /// tell long-running threads (controller, foreground enforcer) to
+    /// drop their handles and return cleanly. Best-effort - process exit
+    /// will reap any thread that doesn't notice in time.
+    pub shutdown: Arc<AtomicBool>,
+    /// Destructive system actions (launcher restart, reboot, poweroff)
+    /// behind the [`effects::ActionEffects`] trait - the single
+    /// implementation shared by the MQTT dispatcher and the Settings-menu
+    /// commands, so the "don't wait() on systemctl" subtleties live in one
+    /// place.
+    pub effects: Arc<dyn effects::ActionEffects>,
+}
+
+pub fn run() {
+    #[cfg(target_os = "linux")]
+    unsafe {
+        std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
+    }
+
+    // CLI args are parsed up-front so `--log-level` is honoured even if
+    // anything that follows panics. The full logger plugin is wired into the
+    // Tauri builder a few lines below; we peek the level/file from config
+    // here so it can be registered with the right values from the very first
+    // log line. If the peek fails (missing file, malformed YAML) we fall back
+    // to defaults - the real `load_config` call inside `setup()` will surface
+    // the parse error properly once logging is up.
+    let cli_opts = logging::parse_cli();
+
+    let early_app_data_dir = config::early_app_data_dir()
+        .unwrap_or_else(|| std::env::temp_dir().join("sidequest-launcher"));
+    let _ = std::fs::create_dir_all(&early_app_data_dir);
+    // Same resolution order as `ensure_config` (dev builds prefer
+    // ./config.yaml) so the early-boot settings come from the file the rest
+    // of the launcher will actually load.
+    let early_config_path = config::resolve_config_path(&early_app_data_dir);
+
+    let peek = config::read_early_peek(&early_config_path);
+    let pre_log_level = peek.log_level.unwrap_or_else(|| "info".to_string());
+    let pre_log_file = peek.log_file;
+    let pre_log_retention = peek.log_retention_days;
+    let autostart_args = peek.autostart_args;
+    // `tauri_plugin_autostart::init` takes `Option<Vec<&'static str>>` because
+    // it stores the args inside the plugin state for the whole process. We
+    // leak each String into a `'static` slice - fine because there's a fixed
+    // number of them (typically zero or one) and they live exactly as long
+    // as the process anyway.
+    let autostart_args_static: Vec<&'static str> = autostart_args
+        .into_iter()
+        .map(|s| -> &'static str { Box::leak(s.into_boxed_str()) })
+        .collect();
+
+    tauri::Builder::default()
+        // Single-instance MUST be the first plugin registered - its
+        // initialisation hijacks the launch when a second process is
+        // detected and shuts that process down before any other plugin
+        // gets to spend cycles on it.
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            log::info!(
+                "single-instance: second launch detected, focusing existing launcher window"
+            );
+            // Make sure the running launcher comes to the foreground so the
+            // user notices their click did something. Best-effort - if the
+            // compositor refuses the activation, the user just sees nothing.
+            window_utils::focus_launcher(app);
+            if let Some(win) = app.get_webview_window("main") {
+                let _ = win.show();
+                let _ = win.unminimize();
+                let _ = win.set_focus();
+            }
+        }))
+        // Unified logging plugin: receives both backend `log::*!` calls and
+        // frontend `log.info()` calls and writes them to stderr + the
+        // configured log file. Level/file values come from the early peek
+        // above; the real config load happens inside `setup()`.
+        .plugin(
+            logging::build_plugin(
+                &cli_opts,
+                &pre_log_level,
+                pre_log_file.as_deref(),
+                pre_log_retention,
+                &early_app_data_dir,
+            )
+            .build(),
+        )
+        .register_uri_scheme_protocol("game-asset", |ctx, request| {
+            // Resolves under <appDataDir>/games/<path>. Used for per-game
+            // assets (covers, logos, screenshots, …).
+            serve_app_data_file(ctx.app_handle(), request, Some("games"))
+        })
+        .register_uri_scheme_protocol("app-asset", |ctx, request| {
+            // Resolves under <appDataDir>/<path>. Used for launcher-wide
+            // assets (notch logo, branding, …) that don't belong under
+            // any specific game's directory.
+            serve_app_data_file(ctx.app_handle(), request, None)
+        })
+        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_autostart::init(
+            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+            if autostart_args_static.is_empty() {
+                None
+            } else {
+                Some(autostart_args_static)
+            },
+        ))
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .invoke_handler(tauri::generate_handler![
+            commands::get_games,
+            commands::get_categories,
+            commands::get_controller_count,
+            commands::launch_game,
+            commands::stop_game,
+            commands::notify_selected_game,
+            commands::get_ui_config,
+            commands::get_help_content,
+            commands::get_licenses_content,
+            commands::get_volume,
+            commands::set_volume,
+            commands::system_shutdown,
+            commands::system_restart,
+            commands::restart_launcher,
+            commands::open_ingame_menu,
+            commands::close_ingame_menu,
+            commands::notify_pre_launching,
+            commands::cancel_pre_launching,
+            commands::notify_slideshow_active,
+            commands::trigger_ingame_idle_prompt,
+            commands::resolve_ingame_idle_prompt,
+            commands::get_playtimes,
+            commands::apply_lock,
+            commands::get_vibration_enabled,
+            commands::set_vibration_enabled,
+            commands::set_vibration_suppressed,
+            // ── Debug-only inspection hook (stripped from release builds) ──
+            #[cfg(debug_assertions)]
+            commands::_test_inspect_state,
+        ])
+        .setup(move |app| {
+            // Tauri's resolved appdata path will usually match
+            // `early_app_data_dir` (both follow XDG conventions), but if they
+            // diverge we honour Tauri's path here for the actual data files.
+            // The log plugin has already been configured with the early path -
+            // a one-off log line warning about the divergence is plenty.
+            let app_data_dir = app.path().app_data_dir()?;
+            std::fs::create_dir_all(&app_data_dir)?;
+            std::fs::create_dir_all(app_data_dir.join("games"))?;
+            if app_data_dir != early_app_data_dir {
+                log::warn!(
+                    "app data dir from Tauri ({}) differs from early peek ({}). Logs will be written to the early-peek path.",
+                    app_data_dir.display(),
+                    early_app_data_dir.display()
+                );
+            }
+
+            let config_path = config::ensure_config(&app_data_dir);
+
+            log::info!("App data directory: {}", app_data_dir.display());
+            log::info!("Loading config from {}", config_path.display());
+
+            let launcher_config = config::load_config(&config_path).unwrap_or_else(|e| {
+                log::error!("{}", e);
+                // Write a human-readable sidecar so operators on a headless
+                // arcade cabinet (no terminal, no log viewer) can SSH in
+                // and discover why the screen stayed black.
+                let sidecar = app_data_dir.join("config.error.txt");
+                let _ = std::fs::write(
+                    &sidecar,
+                    format!(
+                        "SideLauncher failed to start because config.yaml could not be loaded.\n\
+                         \n\
+                         Config path: {}\n\
+                         Error:       {}\n\
+                         \n\
+                         Fix the YAML and restart the launcher. This file is overwritten on\n\
+                         every failed start and can be safely deleted.\n",
+                        config_path.display(),
+                        e
+                    ),
+                );
+                std::process::exit(1);
+            });
+
+            let (publish_tx, publish_rx) = std::sync::mpsc::channel::<()>();
+            let shared = mqtt_state::SharedLauncherState::new(publish_tx);
+            let mqtt_config = launcher_config.mqtt.clone();
+            let games_for_mqtt = launcher_config.games.clone();
+            let categories_for_mqtt = launcher_config.categories.clone();
+            let runners_for_mqtt = Arc::new(launcher_config.runners.clone());
+            let controller_deadzone = launcher_config.controller.deadzone;
+            let vibration_enabled = Arc::new(AtomicBool::new(launcher_config.controller.vibration));
+            let vibration_suppressed = Arc::new(AtomicBool::new(false));
+            let shutdown = Arc::new(AtomicBool::new(false));
+            // Clone the sections we still need after `launcher_config` moves
+            // into `AppState` - the updater and autostart helpers run last
+            // because they need an `AppHandle`.
+            let updater_for_setup = launcher_config.updater.clone();
+            let autostart_for_setup = launcher_config.autostart.clone();
+
+            let playtime = Arc::new(PlaytimeStore::load(app_data_dir.join("playtime.json")));
+            let effects: Arc<dyn effects::ActionEffects> =
+                Arc::new(effects::RealActionEffects::new(app.handle().clone()));
+
+            let state = AppState {
+                controller_count: std::sync::atomic::AtomicUsize::new(0),
+                game_process: Arc::new(GameProcessManager::new(Arc::clone(&playtime))),
+                games: launcher_config.games,
+                categories: launcher_config.categories,
+                shared: Arc::clone(&shared),
+                runners: launcher_config.runners,
+                app_data_dir: app_data_dir.clone(),
+                ui_config: launcher_config.ui,
+                playtime,
+                vibration_enabled: Arc::clone(&vibration_enabled),
+                vibration_suppressed: Arc::clone(&vibration_suppressed),
+                shutdown: Arc::clone(&shutdown),
+                effects: Arc::clone(&effects),
+            };
+
+            app.manage(state);
+
+            let app_handle = app.handle().clone();
+            let app_state = app.state::<AppState>();
+
+            let _controller_handle = controller::spawn_controller_thread(
+                app_handle.clone(),
+                Arc::clone(&app_state.shared),
+                controller_deadzone,
+                Arc::clone(&vibration_enabled),
+                Arc::clone(&vibration_suppressed),
+                Arc::clone(&shutdown),
+            );
+
+            if let Some(mqtt_cfg) = mqtt_config {
+                mqtt::spawn_mqtt_thread(
+                    mqtt_cfg,
+                    Arc::clone(&app_state.shared),
+                    app_handle,
+                    games_for_mqtt,
+                    categories_for_mqtt,
+                    Arc::clone(&app_state.game_process),
+                    publish_rx,
+                    runners_for_mqtt,
+                    effects,
+                );
+            }
+
+            // Best-effort: a misbehaving compositor (Hyprland mid-resize, a
+            // stuck X11 WM, polkit refusing the cursor change) should not
+            // bring down the launcher. Log and continue - the user sees a
+            // window rather than a dead process, and can still navigate.
+            #[cfg(not(debug_assertions))]
+            {
+                if let Some(window) = app.get_webview_window("main") {
+                    if let Err(e) = window.set_fullscreen(true) {
+                        log::error!("failed to set fullscreen, continuing windowed: {}", e);
+                    }
+                    if let Err(e) = window.set_cursor_visible(false) {
+                        log::error!("failed to hide cursor: {}", e);
+                    }
+                } else {
+                    log::error!("main window not found at startup; window controls skipped");
+                }
+            }
+
+            // Foreground enforcement loop. The launcher is meant to be the
+            // only thing on screen for an arcade cabinet - if a notification
+            // daemon, screen-locker, or another app steals focus while no
+            // game is running, we want the launcher to grab focus back.
+            // While a game *is* running, the game owns the foreground; we
+            // intentionally skip the refocus call. Only enabled in release
+            // builds because the dev window is usually not full-screen and
+            // re-focus during `tauri dev` would fight with the editor.
+            #[cfg(not(debug_assertions))]
+            {
+                let fg_handle = app.handle().clone();
+                let fg_shutdown = Arc::clone(&shutdown);
+                std::thread::spawn(move || {
+                    // Initial delay so the first focus call lands after the
+                    // window has actually finished mapping on the compositor.
+                    std::thread::sleep(std::time::Duration::from_secs(2));
+                    loop {
+                        if fg_shutdown.load(std::sync::atomic::Ordering::Relaxed) {
+                            return;
+                        }
+                        std::thread::sleep(std::time::Duration::from_secs(5));
+                        let game_active = fg_handle
+                            .try_state::<AppState>()
+                            .map(|s| s.game_process.is_running())
+                            .unwrap_or(false);
+                        if !game_active {
+                            crate::window_utils::focus_launcher(&fg_handle);
+                        }
+                    }
+                });
+            }
+
+            // Reconcile the XDG autostart entry with the configured value.
+            // Cheap on the happy path (already-in-sync → no-op), and means
+            // toggling `autostart.enabled` in config.yaml + restarting the
+            // launcher is enough to add/remove the autostart entry.
+            autostart::reconcile(app.handle(), &autostart_for_setup);
+
+            // Kick off the auto-update check on a background task. Honours
+            // `updater.enabled` (no-op if disabled). The check waits
+            // `updater.check_delay_secs` before hitting the network so the
+            // first paint isn't competing for bandwidth.
+            updater::spawn_auto_check(app.handle().clone(), updater_for_setup);
+
+            Ok(())
+        })
+        .build(tauri::generate_context!())
+        .unwrap_or_else(|e| {
+            // Build failure means Tauri couldn't initialise - there is no
+            // window to surface this on, so log loudly to the file/stderr
+            // pipeline and abort with a non-zero exit code. We deliberately
+            // do not panic: panicking inside `build()` produces a backtrace
+            // that's noisier than the underlying error and isn't useful to
+            // cabinet operators reading the log.
+            log::error!("Tauri build failed: {}. The launcher cannot start.", e);
+            std::process::exit(2);
+        })
+        .run(|app_handle, event| {
+            if let tauri::RunEvent::ExitRequested { .. } = event {
+                // Flip the shutdown flag and give the long-running threads
+                // (controller, foreground enforcer) a brief window to exit
+                // cleanly. We don't `join` - the Tauri runtime is about to
+                // tear down the process anyway - but giving the controller
+                // thread a beat to observe the flag and close its gilrs
+                // handles tidily is worth the ~50 ms.
+                if let Some(state) = app_handle.try_state::<AppState>() {
+                    state
+                        .shutdown
+                        .store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+        });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // UNIT-R-04a: percent_decode round-trips and rejects malformed input.
+
+    #[test]
+    fn percent_decode_round_trips_space_slash_percent() {
+        assert_eq!(percent_decode("hello%20world"), Some("hello world".into()));
+        assert_eq!(percent_decode("a%2Fb"), Some("a/b".into()));
+        assert_eq!(percent_decode("100%25"), Some("100%".into()));
+    }
+
+    #[test]
+    fn percent_decode_passes_unencoded_chars_through() {
+        assert_eq!(
+            percent_decode("plain/path.png"),
+            Some("plain/path.png".into())
+        );
+        assert_eq!(percent_decode(""), Some("".into()));
+    }
+
+    #[test]
+    fn percent_decode_rejects_truncated_sequences() {
+        assert_eq!(percent_decode("a%"), None);
+        assert_eq!(percent_decode("a%2"), None);
+    }
+
+    #[test]
+    fn percent_decode_rejects_invalid_hex() {
+        assert_eq!(percent_decode("a%ZZ"), None);
+        assert_eq!(percent_decode("a%Gx"), None);
+    }
+
+    #[test]
+    fn percent_decode_handles_consecutive_encoded_bytes() {
+        // UTF-8 emoji "🎮" = F0 9F 8E AE
+        assert_eq!(percent_decode("%F0%9F%8E%AE"), Some("🎮".to_string()));
+    }
+
+    // SEC-14: the asset schemes only serve media extensions - config.yaml,
+    // playtime.json, and log files under the appdata root must never be
+    // reachable through `app-asset://`.
+
+    #[test]
+    fn asset_mime_type_allows_media_extensions_case_insensitively() {
+        use std::path::Path;
+        assert_eq!(asset_mime_type(Path::new("a/cover.png")), Some("image/png"));
+        assert_eq!(
+            asset_mime_type(Path::new("a/shot.JPEG")),
+            Some("image/jpeg")
+        );
+        assert_eq!(
+            asset_mime_type(Path::new("logo.SVG")),
+            Some("image/svg+xml")
+        );
+        assert_eq!(asset_mime_type(Path::new("cover.avif")), Some("image/avif"));
+    }
+
+    // SEC-14b: the asset schemes authorise the open file description, not a
+    // path that could be swapped for a symlink before the read.
+
+    #[test]
+    fn resolved_open_path_names_the_inode_actually_opened() {
+        let base = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let secret = outside.path().join("secret.png");
+        std::fs::write(&secret, b"nope").unwrap();
+        let link = base.path().join("cover.png");
+        std::os::unix::fs::symlink(&secret, &link).unwrap();
+
+        let file = std::fs::File::open(&link).unwrap();
+        let resolved = resolved_open_path(&file).unwrap();
+
+        let canon_base = std::fs::canonicalize(base.path()).unwrap();
+        assert_eq!(resolved, std::fs::canonicalize(&secret).unwrap());
+        assert!(
+            !resolved.starts_with(&canon_base),
+            "a symlinked-out asset must fail the base check"
+        );
+    }
+
+    #[test]
+    fn resolved_open_path_round_trips_a_regular_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let f = dir.path().join("logo.png");
+        std::fs::write(&f, b"x").unwrap();
+        let resolved = resolved_open_path(&std::fs::File::open(&f).unwrap()).unwrap();
+        assert_eq!(resolved, std::fs::canonicalize(&f).unwrap());
+    }
+
+    #[test]
+    fn asset_mime_type_refuses_non_media_files() {
+        use std::path::Path;
+        assert_eq!(asset_mime_type(Path::new("config.yaml")), None);
+        assert_eq!(asset_mime_type(Path::new("playtime.json")), None);
+        assert_eq!(asset_mime_type(Path::new("logs/launcher.log")), None);
+        assert_eq!(asset_mime_type(Path::new("no_extension")), None);
+    }
+}

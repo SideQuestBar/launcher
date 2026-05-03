@@ -1,0 +1,24 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "type": "lldb",
+      "request": "launch",
+      "name": "Tauri Dev (debug Rust)",
+      "cargo": {
+        "args": ["build", "--manifest-path=./src-tauri/Cargo.toml", "--no-default-features"],
+        "filter": {
+          "name": "sidequest-launcher",
+          "kind": "bin"
+        }
+      },
+      "args": [],
+      "cwd": "${workspaceFolder}",
+      "env": {
+        "WEBKIT_DISABLE_DMABUF_RENDERER": "1",
+        "RUST_LOG": "info"
+      },
+      "preLaunchTask": "ui-dev-server"
+    }
+  ]
+}
