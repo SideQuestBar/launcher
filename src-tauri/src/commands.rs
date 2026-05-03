@@ -1,0 +1,209 @@
+use crate::config::UiConfig;
+use crate::types::{Category, Game, LauncherError, LauncherStatus};
+use crate::AppState;
+use std::collections::HashMap;
+use tauri::State;
+
+const DEFAULT_HELP_MD: &str = include_str!("../help.md");
+const LICENSES_MD: &str = include_str!("../licenses.md");
+
+#[tauri::command]
+pub async fn get_games(state: State<'_, AppState>) -> Result<Vec<Game>, LauncherError> {
+    Ok(state.games.clone())
+}
+
+#[tauri::command]
+pub async fn get_categories(state: State<'_, AppState>) -> Result<Vec<Category>, LauncherError> {
+    Ok(state.categories.clone())
+}
+
+#[tauri::command]
+pub async fn get_controller_count(state: State<'_, AppState>) -> Result<usize, LauncherError> {
+    let count = state
+        .controller_count
+        .lock()
+        .map_err(|_| LauncherError::LockPoisoned)?;
+    Ok(*count)
+}
+
+#[tauri::command]
+pub async fn launch_game(
+    id: String,
+    app_handle: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<(), LauncherError> {
+    let game = state
+        .games
+        .iter()
+        .find(|g| g.id == id)
+        .ok_or_else(|| LauncherError::GameNotFound(id.clone()))?;
+
+    state.shared.set_status(LauncherStatus::Launching);
+
+    state.game_process.launch(
+        &game.launcher,
+        &id,
+        app_handle,
+        state.shared.clone(),
+        &state.runners,
+    )
+}
+
+#[tauri::command]
+pub async fn stop_game(state: State<'_, AppState>) -> Result<(), LauncherError> {
+    state.shared.set_status(LauncherStatus::Exiting);
+    state.game_process.stop()
+}
+
+/// Called reactively from the frontend whenever the selected game changes.
+/// Updates shared MQTT state and triggers a publish. Also handles the Idle→Menu transition.
+#[tauri::command]
+pub async fn notify_selected_game(
+    game_id: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<(), LauncherError> {
+    let promote_to_menu = {
+        let status = state
+            .shared
+            .launcher_status
+            .lock()
+            .map_err(|_| LauncherError::LockPoisoned)?;
+        *status == LauncherStatus::Idle && game_id.is_some()
+    };
+
+    if promote_to_menu {
+        state
+            .shared
+            .set_status_and_game(LauncherStatus::Menu, game_id);
+    } else {
+        state.shared.set_current_game(game_id);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn get_ui_config(state: State<'_, AppState>) -> Result<UiConfig, LauncherError> {
+    Ok(state.ui_config.clone())
+}
+
+/// Returns the help markdown. Creates a default help.md in app data dir if absent.
+#[tauri::command]
+pub async fn get_help_content(state: State<'_, AppState>) -> Result<String, LauncherError> {
+    let help_path = state.app_data_dir.join("help.md");
+    if !help_path.exists() {
+        std::fs::write(&help_path, DEFAULT_HELP_MD)?;
+    }
+    std::fs::read_to_string(&help_path).map_err(LauncherError::from)
+}
+
+/// Returns the bundled third-party licenses markdown.
+#[tauri::command]
+pub async fn get_licenses_content() -> Result<String, LauncherError> {
+    Ok(LICENSES_MD.to_string())
+}
+
+/// Returns the current default-sink volume as a percentage (0–100).
+#[tauri::command]
+pub async fn get_volume() -> Result<u32, LauncherError> {
+    let output = std::process::Command::new("pactl")
+        .args(["get-sink-volume", "@DEFAULT_SINK@"])
+        .output()?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    // Output: "Volume: front-left: 65536 /  100% / 0.00 dB, ..."
+    stdout
+        .split_whitespace()
+        .find(|s| s.ends_with('%'))
+        .and_then(|s| s.trim_end_matches('%').parse::<u32>().ok())
+        .ok_or_else(|| {
+            LauncherError::Other(format!(
+                "Failed to parse volume from pactl output: {}",
+                stdout
+            ))
+        })
+}
+
+/// Sets the default-sink volume to the given percentage (clamped 0–100).
+#[tauri::command]
+pub async fn set_volume(level: u32) -> Result<(), LauncherError> {
+    let level = level.min(100);
+    std::process::Command::new("pactl")
+        .args(["set-sink-volume", "@DEFAULT_SINK@", &format!("{}%", level)])
+        .status()
+        .map(|_| ())
+        .map_err(LauncherError::from)
+}
+
+/// Pauses the running game (SIGSTOP) and raises the launcher window.
+/// The in-game menu overlay is shown on the frontend side after this returns.
+#[tauri::command]
+pub async fn open_ingame_menu(
+    app_handle: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<(), LauncherError> {
+    state.game_process.pause()?;
+    state.shared.set_status(LauncherStatus::Overlay);
+    crate::window_utils::focus_launcher(&app_handle);
+    Ok(())
+}
+
+/// Called when the in-game menu is dismissed.
+/// If `leave_game` is true the game is killed; otherwise it is resumed (SIGCONT)
+/// and the game window is raised back to the foreground.
+#[tauri::command]
+pub async fn close_ingame_menu(
+    leave_game: bool,
+    state: State<'_, AppState>,
+) -> Result<(), LauncherError> {
+    if leave_game {
+        state.shared.set_status(LauncherStatus::Exiting);
+        state.game_process.stop()
+    } else {
+        state.shared.set_status(LauncherStatus::Playing);
+        state.game_process.resume()
+    }
+}
+
+/// Called from the frontend when the launch countdown begins for a game.
+#[tauri::command]
+pub async fn notify_pre_launching(
+    game_id: String,
+    state: State<'_, AppState>,
+) -> Result<(), LauncherError> {
+    state
+        .shared
+        .set_status_and_game(LauncherStatus::PreLaunching, Some(game_id));
+    Ok(())
+}
+
+/// Called from the frontend when the launch countdown is cancelled.
+#[tauri::command]
+pub async fn cancel_pre_launching(state: State<'_, AppState>) -> Result<(), LauncherError> {
+    state.shared.set_status(LauncherStatus::Menu);
+    Ok(())
+}
+
+/// Returns the persisted per-game playtime totals (in seconds) keyed by game id.
+#[tauri::command]
+pub async fn get_playtimes(
+    state: State<'_, AppState>,
+) -> Result<HashMap<String, u64>, LauncherError> {
+    Ok(state.playtime.all())
+}
+
+#[tauri::command]
+pub async fn system_shutdown() -> Result<(), LauncherError> {
+    std::process::Command::new("systemctl")
+        .arg("poweroff")
+        .spawn()
+        .map(|_| ())
+        .map_err(LauncherError::from)
+}
+
+#[tauri::command]
+pub async fn system_restart() -> Result<(), LauncherError> {
+    std::process::Command::new("systemctl")
+        .arg("reboot")
+        .spawn()
+        .map(|_| ())
+        .map_err(LauncherError::from)
+}

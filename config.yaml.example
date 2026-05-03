@@ -1,0 +1,356 @@
+# MQTT configuration (optional — remove this section to disable MQTT)
+mqtt:
+  host: "127.0.0.1"
+  port: 1883            # optional, default 1883
+#   username: "user"    # optional
+#   password: "pass"    # optional
+#   machine_id: "cab-01" # optional, falls back to hostname
+
+# ---------------------------------------------------------------------------
+# Runners — global emulator / compatibility layer configuration
+# All values shown are the built-in defaults; only set what you need to change.
+# ---------------------------------------------------------------------------
+runners:
+  # Proton — run Windows games on Linux via Steam's Proton
+  proton:
+    steamRoot: ~/.steam/root           # Steam installation directory
+    version: "Proton - Experimental"  # directory name under steamapps/common/
+    prefixRoot: ~/.proton              # parent dir for per-game Wine prefixes
+
+  # PCSX2 — PlayStation 2 emulator
+  pcsx2:
+    appImage: ~/.local/bin/PCSX2.AppImage  # path to binary or AppImage
+    defaultArgs:                           # applied unless the game overrides extraArgs
+      - "-bigpicture"
+      - "-fullscreen"
+
+  # DuckStation — PlayStation 1 emulator
+  duckstation:
+    appImage: ~/.local/bin/DuckStation.AppImage  # path to binary or AppImage
+    defaultArgs:                                 # applied unless the game overrides extraArgs
+      - "-fullscreen"
+
+# ---------------------------------------------------------------------------
+# UI feature flags (optional — all default to the values shown)
+# ---------------------------------------------------------------------------
+# ui:
+#   languages: [en, de, fr]       # restrict available languages (default: all)
+#   allowVolumeControl: true       # show volume slider in Settings
+#   allowRestart: true             # show Restart option in menu
+#   allowShutdown: true            # show Shutdown option in menu
+#   enableProfiles: false          # show avatar + sign-in/profile/log-out options
+#   showClock: false               # show a clock in the bottom-right corner
+#   launchDelaySecs: 5             # countdown before launch in seconds (0 to disable)
+#   enablePlaytimeTracking: false  # show per-game total playtime in the info panel
+#   notch:                         # optional branding pill anchored to the top of the screen
+#     image: game-asset://logo.png # image/logo shown in the notch (supports game-asset://)
+#     text: "My Arcade"            # short text label shown in the notch
+#   idleMode:                      # screensaver-style idle video playlist
+#     enabled: false               # fade in a video after `timeoutSecs` of inactivity; any input dismisses it
+#     timeoutSecs: 120             # idle threshold in seconds
+#     playlist:                    # plain URLs — YouTube auto-detected, others played via Video.JS
+#       - https://www.youtube.com/watch?v=dQw4w9WgXcQ   # YouTube link (also accepts youtu.be/ID and shorts/ID)
+#       - https://example.com/clip.mp4                  # any HTTP(S) video file
+#       - game-asset://idle/clip.mp4                    # local file under <app-data>/games/idle/clip.mp4
+
+categories:
+  - id: platformer
+    label: Platformer
+    sortOrder: 0
+  - id: rpg
+    label: RPG
+    sortOrder: 1
+  - id: multiplayer
+    label: Multiplayer
+    sortOrder: 2
+  - id: ps2
+    label: PlayStation 2
+    sortOrder: 3
+  - id: ps1
+    label: PlayStation 1
+    sortOrder: 4
+  - id: windows
+    label: Windows
+    sortOrder: 5
+
+games:
+  - id: celeste
+    title: Celeste
+    categoryId: platformer
+    developer: "Maddy Thorson & Noel Berry"
+    publisher: "Maddy Makes Games"  # optional
+    players: "1"
+    country: CA
+    releaseDate: "2018"
+    tags: [Precision Platformer, Indie, Story Rich, Controller]
+    coverUrl: "https://picsum.photos/seed/celeste/400/400"
+    logoUrl: "https://picsum.photos/seed/celestelogo/600/200"
+    backgroundUrl: "https://picsum.photos/seed/celestebg/1920/1080"
+    screenshotUrls:
+      - "https://picsum.photos/seed/celeste-ss1/1920/1080"
+      - "https://picsum.photos/seed/celeste-ss2/1920/1080"
+      - "https://picsum.photos/seed/celeste-ss3/1920/1080"
+    trailerYoutubeId: "70d9irlxiB4"
+    qrUrl: "https://store.steampowered.com/app/504230/Celeste/"
+    qrLabel: "Play on Steam"  # optional — text displayed above the QR code
+    launcher:
+      type: steam
+      appId: 504230
+    description:
+      - "Celeste is a precision platformer about climbing a mountain. Help Madeline
+        survive her inner demons on her journey to the top of Celeste Mountain."
+      - "Created by the team behind TowerFall, this is a game about overcoming
+        self-doubt. Features hundreds of hand-crafted challenges and a deeply
+        personal story about mental health."
+
+  - id: hollow-knight
+    title: Hollow Knight
+    categoryId: platformer
+    developer: Team Cherry
+    publisher: Team Cherry  # optional
+    players: "1"
+    country: AU
+    releaseDate: "2017"
+    tags: [Metroidvania, Indie, Challenging, Atmospheric]
+    coverUrl: "https://picsum.photos/seed/hollowknight/400/400"
+    logoUrl: "https://picsum.photos/seed/hollowknightlogo/600/200"
+    backgroundUrl: "https://picsum.photos/seed/hollowknightbg/1920/1080"
+    screenshotUrls:
+      - "https://picsum.photos/seed/hk-ss1/1920/1080"
+      - "https://picsum.photos/seed/hk-ss2/1920/1080"
+      - "https://picsum.photos/seed/hk-ss3/1920/1080"
+    trailerYoutubeId: "UAO2urG23S4"
+    qrUrl: "https://store.steampowered.com/app/367520/Hollow_Knight/"
+    launcher:
+      type: executable
+      path: /usr/bin/echo
+      args:
+        - "hollow knight launched"
+    description:
+      - "Forge your own path in Hollow Knight, a challenging 2D action-adventure
+        through a vast ruined kingdom of insects and heroes."
+      - "Explore twisting caverns, battle tainted creatures, and befriend bizarre
+        bugs, all in a classic, hand-drawn art style."
+
+  - id: spelunky2
+    title: Spelunky 2
+    categoryId: platformer
+    developer: Mossmouth
+    publisher: Mossmouth  # optional
+    players: "1-4"
+    country: US
+    releaseDate: "2020"
+    tags: [Roguelike, Platformer, Co-op, Challenging]
+    coverUrl: "https://picsum.photos/seed/spelunky2/400/400"
+    logoUrl: "https://picsum.photos/seed/spelunky2logo/600/200"
+    backgroundUrl: "https://picsum.photos/seed/spelunky2bg/1920/1080"
+    screenshotUrls:
+      - "https://picsum.photos/seed/sp2-ss1/1920/1080"
+      - "https://picsum.photos/seed/sp2-ss2/1920/1080"
+      - "https://picsum.photos/seed/sp2-ss3/1920/1080"
+    trailerYoutubeId: "3PbGFEAQJgE"
+    qrUrl: "https://store.steampowered.com/app/418530/Spelunky_2/"
+    launcher:
+      type: steam
+      appId: 418530
+    description:
+      - "Spelunky 2 builds upon the unique, randomized challenges that made the
+        original a roguelike classic, continuing the story of the Spelunky Guy's
+        daughter Ana as she ventures to the moon in search of her parents."
+      - "Meet many colleagues, rivals, and enemies as you try to survive the
+        treacherous caves and reach the end."
+
+  - id: hades
+    title: Hades
+    categoryId: rpg
+    developer: Supergiant Games
+    publisher: Supergiant Games  # optional
+    players: "1"
+    country: US
+    releaseDate: "2020"
+    tags: [Roguelike, Action, Story Rich, Greek Mythology]
+    coverUrl: "https://picsum.photos/seed/hades/400/400"
+    logoUrl: "https://picsum.photos/seed/hadeslogo/600/200"
+    backgroundUrl: "https://picsum.photos/seed/hadesbg/1920/1080"
+    screenshotUrls:
+      - "https://picsum.photos/seed/hades-ss1/1920/1080"
+      - "https://picsum.photos/seed/hades-ss2/1920/1080"
+      - "https://picsum.photos/seed/hades-ss3/1920/1080"
+    trailerYoutubeId: "Q9TemGxBcSA"
+    qrUrl: "https://store.steampowered.com/app/1145360/Hades/"
+    launcher:
+      type: steam
+      appId: 1145360
+    description:
+      - "Defy the god of the dead as you hack and slash your way out of the Underworld
+        in this rogue-like dungeon crawler from the creators of Bastion, Transistor,
+        and Pyre."
+      - "Each time you play, you'll make some progress toward escaping no matter what.
+        Use the powerful Infernal Arms, equip boons from Olympian gods, and unlock
+        the true story."
+
+  - id: stardew
+    title: Stardew Valley
+    categoryId: rpg
+    developer: ConcernedApe
+    publisher: ConcernedApe  # optional
+    players: "1-4"
+    country: US
+    releaseDate: "2016"
+    tags: [Farming, Relaxing, Co-op, Open World]
+    coverUrl: "https://picsum.photos/seed/stardew/400/400"
+    logoUrl: "https://picsum.photos/seed/stardewlogo/600/200"
+    backgroundUrl: "https://picsum.photos/seed/stardewbg/1920/1080"
+    screenshotUrls:
+      - "https://picsum.photos/seed/sdv-ss1/1920/1080"
+      - "https://picsum.photos/seed/sdv-ss2/1920/1080"
+      - "https://picsum.photos/seed/sdv-ss3/1920/1080"
+    trailerYoutubeId: "8A7A6bZCsFA"
+    qrUrl: "https://store.steampowered.com/app/413150/Stardew_Valley/"
+    launcher:
+      type: pcsx2
+      isoPath: /media/games/stardew.iso
+      extraArgs:
+        - "--fullscreen"
+        - "--no-gui"
+    description:
+      - "You've inherited your grandfather's old farm plot in Stardew Valley. Armed
+        with hand-me-down tools and a few coins, you set out to begin your new life."
+      - "Can you learn to live off the land and turn these overgrown fields into a
+        thriving home? Play alone or together with up to 3 other players."
+
+  - id: overcooked2
+    title: "Overcooked! 2"
+    categoryId: multiplayer
+    developer: Ghost Town Games
+    publisher: Team17  # optional
+    players: "1-4"
+    country: GB
+    releaseDate: "2018"
+    tags: [Co-op, Party, Local Multiplayer, Cooking]
+    coverUrl: "https://picsum.photos/seed/overcooked2/400/400"
+    logoUrl: "https://picsum.photos/seed/overcooked2logo/600/200"
+    backgroundUrl: "https://picsum.photos/seed/overcooked2bg/1920/1080"
+    screenshotUrls:
+      - "https://picsum.photos/seed/oc2-ss1/1920/1080"
+      - "https://picsum.photos/seed/oc2-ss2/1920/1080"
+      - "https://picsum.photos/seed/oc2-ss3/1920/1080"
+    trailerYoutubeId: "qRuqKJLnFoY"
+    qrUrl: "https://store.steampowered.com/app/728880/Overcooked_2/"
+    launcher:
+      type: steam
+      appId: 728880
+    description:
+      - "Assemble your team of chefs and cook delicious recipes across a variety of
+        crazy kitchens. Journey back to the Onion Kingdom to save the world from the
+        Never-Ending Hunger."
+      - "Throw ingredients to friends, leap over obstacles, and chop furiously to
+        beat the clock in this chaotic cooperative cooking game."
+
+  - id: thps4
+    title: "Tony Hawk's Pro Skater 4"
+    categoryId: ps2
+    developer: Neversoft Entertainment
+    publisher: Activision  # optional
+    players: "1-2"
+    country: US
+    releaseDate: "2002"
+    tags: [Sports, Skateboarding, Classic, PS2]
+    coverUrl: "game-asset://games/thps4/cover.jpg"
+    logoUrl: "game-asset://games/thps4/logo.png"
+    backgroundUrl: "game-asset://games/thps4/screenshot1.jpg"
+    screenshotUrls:
+      - "game-asset://games/thps4/screenshot1.jpg"
+      - "game-asset://games/thps4/screenshot2.jpg"
+      - "game-asset://games/thps4/screenshot3.jpg"
+    trailerYoutubeId: "3TA9Vq3kHKs"
+    qrUrl: "https://en.wikipedia.org/wiki/Tony_Hawk%27s_Pro_Skater_4"
+    launcher:
+      type: pcsx2
+      isoPath: /media/games/thps4.iso
+      # extraArgs omitted → inherits runners.pcsx2.defaultArgs
+      # extraArgs:        # uncomment to override for this game only
+      #   - "-bigpicture"
+      #   - "-fullscreen"
+    description:
+      - "Tony Hawk's Pro Skater 4 is the fourth installment in the legendary
+        skateboarding franchise. Skate iconic real-world locations including
+        Alcatraz, Kona Skate Park, London, Chicago, and San Francisco."
+      - "For the first time in the series there is no time limit — freely explore
+        each level, earn the respect of locals, and complete over 190 goals at
+        your own pace. Features 13 pro skaters, Create-A-Skater, and an expanded
+        Create-A-Park mode."
+
+  - id: crash-bandicoot
+    title: Crash Bandicoot
+    categoryId: ps1
+    developer: Naughty Dog
+    publisher: Sony Computer Entertainment  # optional
+    players: "1"
+    country: US
+    releaseDate: "1996"
+    tags: [Platformer, Classic, PS1]
+    coverUrl: "game-asset://games/crash-bandicoot/cover.jpg"
+    logoUrl: "game-asset://games/crash-bandicoot/logo.png"
+    backgroundUrl: "game-asset://games/crash-bandicoot/bg.jpg"
+    screenshotUrls:
+      - "game-asset://games/crash-bandicoot/screenshot1.jpg"
+    trailerYoutubeId: "jBPYycOWBCY"
+    qrUrl: "https://en.wikipedia.org/wiki/Crash_Bandicoot"
+    launcher:
+      type: duckstation
+      isoPath: /media/games/crash-bandicoot.bin
+      # extraArgs omitted → inherits runners.duckstation.defaultArgs
+    description:
+      - "Crash Bandicoot is a platform game developed by Naughty Dog. Players guide
+        Crash through jungle, temple, and fortress levels to defeat the evil Dr. Neo Cortex."
+
+  - id: my-windows-game
+    title: My Windows Game
+    categoryId: windows
+    developer: Some Studio
+    publisher: Some Publisher  # optional
+    players: "1-2"
+    country: US
+    releaseDate: "2023"
+    coverUrl: "game-asset://games/my-windows-game/cover.jpg"
+    backgroundUrl: "game-asset://games/my-windows-game/bg.jpg"
+    launcher:
+      type: proton
+      exe: /media/games/MyWindowsGame/MyGame.exe
+      # prefix: /custom/prefix/path    # optional: per-game Proton prefix (default: ~/.proton/<exe-name>)
+      # extraEnv:                       # optional: extra environment variables
+      #   DXVK_HUD: "fps"
+      #   MANGOHUD: "1"
+      # extraArgs: []                   # optional: args passed after the exe
+    description:
+      - "A Windows game running through Proton. The Proton prefix is created automatically
+        at ~/.proton/MyGame.exe on first launch."
+
+  - id: towerfall
+    title: TowerFall Ascension
+    categoryId: multiplayer
+    developer: Matt Thorson
+    publisher: Matt Thorson  # optional
+    players: "1-4"
+    country: CA
+    releaseDate: "2014"
+    tags: [Local Multiplayer, Party, Versus, Indie]
+    coverUrl: "https://picsum.photos/seed/towerfall/400/400"
+    logoUrl: "https://picsum.photos/seed/towerfalllogo/600/200"
+    backgroundUrl: "https://picsum.photos/seed/towerfallbg/1920/1080"
+    screenshotUrls:
+      - "https://picsum.photos/seed/tf-ss1/1920/1080"
+      - "https://picsum.photos/seed/tf-ss2/1920/1080"
+      - "https://picsum.photos/seed/tf-ss3/1920/1080"
+    trailerYoutubeId: "BprBZbzEX5c"
+    qrUrl: "https://store.steampowered.com/app/251470/TowerFall_Ascension/"
+    launcher:
+      type: executable
+      path: /usr/bin/TowerFall
+    description:
+      - "TowerFall Ascension is the definitive version of the hit archery combat game.
+        Inspired by classics from the golden age of couch multiplayer, it's a game
+        about friendship and betrayal."
+      - "Shoot arrows, stomp heads, and dodge for your life as you battle through
+        dungeon-themed arenas with up to 4 players."

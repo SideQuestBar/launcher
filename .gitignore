@@ -1,0 +1,10 @@
+node_modules
+dist
+src-tauri/licenses.md
+## Panda
+styled-system
+styled-system-studio
+
+# Game Data
+config.yaml
+games

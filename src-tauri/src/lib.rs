@@ -1,0 +1,165 @@
+mod commands;
+mod config;
+mod controller;
+mod game_process;
+mod mqtt;
+mod mqtt_state;
+mod playtime;
+mod types;
+mod window_utils;
+
+use game_process::GameProcessManager;
+use playtime::PlaytimeStore;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use tauri::Manager;
+use types::{Category, Game};
+
+pub struct AppState {
+    pub controller_count: Arc<Mutex<usize>>,
+    pub game_process: Arc<GameProcessManager>,
+    pub games: Vec<Game>,
+    pub categories: Vec<Category>,
+    pub shared: Arc<mqtt_state::SharedLauncherState>,
+    pub runners: config::RunnersConfig,
+    pub app_data_dir: PathBuf,
+    pub ui_config: config::UiConfig,
+    pub playtime: Arc<PlaytimeStore>,
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    #[cfg(target_os = "linux")]
+    unsafe {
+        std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
+    }
+
+    env_logger::init();
+
+    tauri::Builder::default()
+        .register_uri_scheme_protocol("game-asset", |app, request| {
+            let path = request.uri().path().to_string();
+            let file_path = match app.app_handle().path().app_data_dir() {
+                Ok(dir) => dir.join("games").join(path.trim_start_matches('/')),
+                Err(e) => {
+                    log::warn!("game-asset: could not resolve app data dir: {}", e);
+                    return tauri::http::Response::builder()
+                        .status(500)
+                        .body(vec![])
+                        .unwrap();
+                }
+            };
+            let mime_type = match file_path.extension().and_then(|e| e.to_str()) {
+                Some("png") => "image/png",
+                Some("jpg") | Some("jpeg") => "image/jpeg",
+                Some("gif") => "image/gif",
+                Some("webp") => "image/webp",
+                _ => "application/octet-stream",
+            };
+            match std::fs::read(&file_path) {
+                Ok(content) => tauri::http::Response::builder()
+                    .header("Content-Type", mime_type)
+                    .body(content)
+                    .unwrap(),
+                Err(e) => {
+                    log::warn!("game-asset: failed to read {:?}: {}", file_path, e);
+                    tauri::http::Response::builder()
+                        .status(404)
+                        .body(vec![])
+                        .unwrap()
+                }
+            }
+        })
+        .plugin(tauri_plugin_opener::init())
+        .invoke_handler(tauri::generate_handler![
+            commands::get_games,
+            commands::get_categories,
+            commands::get_controller_count,
+            commands::launch_game,
+            commands::stop_game,
+            commands::notify_selected_game,
+            commands::get_ui_config,
+            commands::get_help_content,
+            commands::get_licenses_content,
+            commands::get_volume,
+            commands::set_volume,
+            commands::system_shutdown,
+            commands::system_restart,
+            commands::open_ingame_menu,
+            commands::close_ingame_menu,
+            commands::notify_pre_launching,
+            commands::cancel_pre_launching,
+            commands::get_playtimes,
+        ])
+        .setup(|app| {
+            let app_data_dir = app.path().app_data_dir()?;
+            std::fs::create_dir_all(&app_data_dir)?;
+            std::fs::create_dir_all(app_data_dir.join("games"))?;
+
+            log::info!("App data directory: {}", app_data_dir.display());
+
+            let config_path = config::ensure_config(&app_data_dir);
+            log::info!("Loading config from {}", config_path.display());
+
+            let launcher_config = config::load_config(&config_path).unwrap_or_else(|e| {
+                log::error!("{}", e);
+                std::process::exit(1);
+            });
+
+            let (publish_tx, publish_rx) = std::sync::mpsc::channel::<()>();
+            let shared = mqtt_state::SharedLauncherState::new(publish_tx);
+            let mqtt_config = launcher_config.mqtt.clone();
+            let games_for_mqtt = launcher_config.games.clone();
+            let runners_for_mqtt = Arc::new(launcher_config.runners.clone());
+
+            let playtime = Arc::new(PlaytimeStore::load(app_data_dir.join("playtime.json")));
+
+            let state = AppState {
+                controller_count: Arc::new(Mutex::new(0)),
+                game_process: Arc::new(GameProcessManager::new(Arc::clone(&playtime))),
+                games: launcher_config.games,
+                categories: launcher_config.categories,
+                shared: Arc::clone(&shared),
+                runners: launcher_config.runners,
+                app_data_dir: app_data_dir.clone(),
+                ui_config: launcher_config.ui,
+                playtime,
+            };
+
+            app.manage(state);
+
+            let app_handle = app.handle().clone();
+            let app_state = app.state::<AppState>();
+
+            controller::spawn_controller_thread(app_handle.clone(), Arc::clone(&app_state.shared));
+
+            if let Some(mqtt_cfg) = mqtt_config {
+                mqtt::spawn_mqtt_thread(
+                    mqtt_cfg,
+                    Arc::clone(&app_state.shared),
+                    app_handle,
+                    games_for_mqtt,
+                    Arc::clone(&app_state.game_process),
+                    publish_rx,
+                    runners_for_mqtt,
+                );
+            }
+
+            #[cfg(not(debug_assertions))]
+            {
+                let window = app
+                    .get_webview_window("main")
+                    .expect("main window not found");
+                window
+                    .set_fullscreen(true)
+                    .expect("failed to set fullscreen");
+                window
+                    .set_cursor_visible(false)
+                    .expect("failed to hide cursor");
+            }
+
+            Ok(())
+        })
+        .run(tauri::generate_context!())
+        .expect("error while running tauri application");
+}

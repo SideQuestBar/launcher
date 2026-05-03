@@ -1,0 +1,40 @@
+{
+  "name": "side-launcher",
+  "version": "0.1.0",
+  "description": "Controller-friendly game launcher for arcade cabinets and kiosk setups",
+  "type": "module",
+  "scripts": {
+    "prepare": "panda codegen",
+    "start": "vite",
+    "dev": "vite",
+    "build": "vite build",
+    "serve": "vite preview",
+    "lint": "biome check ./src",
+    "lint:fix": "biome check --write ./src",
+    "tauri": "WEBKIT_DISABLE_DMABUF_RENDERER=1 tauri",
+    "tauri:build": "bun run licenses && NO_STRIP=true WEBKIT_DISABLE_DMABUF_RENDERER=1 tauri build",
+    "licenses": "bun run scripts/generate-licenses.ts"
+  },
+  "license": "GPL-3.0-or-later",
+  "dependencies": {
+    "@ark-ui/solid": "^5.36.2",
+    "@solid-primitives/i18n": "^2.2.1",
+    "@tauri-apps/api": "^2.11.0",
+    "@tauri-apps/plugin-opener": "^2.5.4",
+    "clsx": "^2.1.1",
+    "lucide-solid": "^1.14.0",
+    "marked": "^18.0.3",
+    "solid-js": "^1.9.12",
+    "@videojs/html": "^10.0.0-beta.23"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.4.14",
+    "@pandacss/dev": "^1.11.0",
+    "@tauri-apps/cli": "^2.11.0",
+    "@types/bun": "^1.3.13",
+    "typescript": "~6.0.3",
+    "vite": "^8.0.10",
+    "vite-plugin-solid": "^2.11.12",
+    "vite-plugin-solid-svg": "^0.8.1"
+  }
+}

@@ -1,0 +1,182 @@
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+
+/// Typed error returned by `#[tauri::command]` handlers so the frontend can
+/// distinguish error kinds. Serialized as `{ kind: "...", message: "..." }`
+/// (the message field is omitted for variants without payloads).
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "kind", content = "message", rename_all = "camelCase")]
+pub enum LauncherError {
+    GameNotFound(String),
+    AlreadyRunning,
+    ProcessSpawnFailed(String),
+    LockPoisoned,
+    Io(String),
+    Other(String),
+}
+
+impl std::fmt::Display for LauncherError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            LauncherError::GameNotFound(id) => write!(f, "Game '{}' not found", id),
+            LauncherError::AlreadyRunning => write!(f, "A game is already running"),
+            LauncherError::ProcessSpawnFailed(msg) => write!(f, "Failed to spawn process: {}", msg),
+            LauncherError::LockPoisoned => write!(f, "Internal mutex was poisoned"),
+            LauncherError::Io(msg) => write!(f, "I/O error: {}", msg),
+            LauncherError::Other(msg) => write!(f, "{}", msg),
+        }
+    }
+}
+
+impl std::error::Error for LauncherError {}
+
+impl From<std::io::Error> for LauncherError {
+    fn from(e: std::io::Error) -> Self {
+        LauncherError::Io(e.to_string())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LauncherStatus {
+    Idle,
+    Menu,
+    PreLaunching,
+    Launching,
+    Playing,
+    Overlay,
+    Exiting,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LockChangedPayload {
+    pub locked: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OnlyGameChangedPayload {
+    pub only_game_id: Option<String>,
+}
+
+/// How to launch a game. `type` field in YAML selects the variant.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum Launcher {
+    /// Spawn an arbitrary executable directly.
+    Executable {
+        path: String,
+        #[serde(default)]
+        args: Vec<String>,
+    },
+    /// Open a Steam game via xdg-open. Fire-and-forget (no process monitoring).
+    #[serde(rename_all = "camelCase")]
+    Steam { app_id: u64 },
+    /// Launch PCSX2 with a disc image. `extraArgs` override `runners.pcsx2.defaultArgs`.
+    #[serde(rename_all = "camelCase")]
+    Pcsx2 {
+        iso_path: String,
+        /// If absent, inherits `runners.pcsx2.defaultArgs` from global config.
+        #[serde(default)]
+        extra_args: Option<Vec<String>>,
+    },
+    /// Launch DuckStation with a disc image. `extraArgs` override `runners.duckstation.defaultArgs`.
+    #[serde(rename = "duckstation", rename_all = "camelCase")]
+    DuckStation {
+        iso_path: String,
+        /// If absent, inherits `runners.duckstation.defaultArgs` from global config.
+        #[serde(default)]
+        extra_args: Option<Vec<String>>,
+    },
+    /// Launch a Windows executable through Proton.
+    #[serde(rename_all = "camelCase")]
+    Proton {
+        /// Path to the Windows .exe to run.
+        exe: String,
+        /// Custom Proton prefix directory. Defaults to `runners.proton.prefixRoot/<exe-name>`.
+        #[serde(default)]
+        prefix: Option<String>,
+        /// Extra environment variables set for this game only.
+        #[serde(default)]
+        extra_env: HashMap<String, String>,
+        /// Extra arguments passed after the exe. Applied on top of the Proton invocation.
+        #[serde(default)]
+        extra_args: Option<Vec<String>>,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Game {
+    pub id: String,
+    pub title: String,
+    pub developer: String,
+    #[serde(default)]
+    pub publisher: Option<String>,
+    pub players: String,
+    pub country: String,
+    pub release_date: String,
+    #[serde(default)]
+    pub cover_url: Option<String>,
+    #[serde(default)]
+    pub logo_url: Option<String>,
+    #[serde(default)]
+    pub background_url: Option<String>,
+    #[serde(default)]
+    pub screenshot_urls: Vec<String>,
+    pub trailer_youtube_id: String,
+    #[serde(default)]
+    pub qr_url: Option<String>,
+    #[serde(default)]
+    pub qr_label: Option<String>,
+    pub category_id: String,
+    pub launcher: Launcher,
+    /// Each string is one paragraph of the game's description.
+    pub description: Vec<String>,
+    #[serde(default)]
+    pub tags: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Category {
+    pub id: String,
+    pub label: String,
+    pub sort_order: u32,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ControllerInputPayload {
+    pub action: String,
+    pub gamepad_id: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ControllerConnectionPayload {
+    pub gamepad_id: usize,
+    pub name: String,
+    pub connected: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GameStartedPayload {
+    pub game_id: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GameStoppedPayload {
+    pub game_id: String,
+    pub exit_code: Option<i32>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GameLogPayload {
+    pub stream: String,
+    pub line: String,
+}
