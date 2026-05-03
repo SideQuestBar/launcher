@@ -1,0 +1,105 @@
+/* backdropIn, pulse and dialogIn are defined globally in App.css */
+.overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(var(--bg-rgb), 0.92);
+  backdrop-filter: blur(var(--modal-backdrop-blur));
+  z-index: var(--z-exit-dialog);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  animation: backdropIn 180ms ease both;
+}
+
+.dialog {
+  width: 36rem;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.9rem;
+  padding: 2.5rem 2.5rem 1.4rem;
+  background: var(--surface);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-xl);
+  box-shadow: var(--shadow-pop);
+  text-align: center;
+  animation: dialogIn 260ms var(--ease-out) both;
+}
+
+.gameTitle {
+  font-size: 0.78rem;
+  font-weight: 700;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--text-3);
+}
+
+.heading {
+  font-size: 2.1rem;
+  font-weight: 800;
+  letter-spacing: -0.03em;
+  line-height: 1.1;
+  color: var(--text);
+}
+
+.warning {
+  font-size: 1rem;
+  font-weight: 500;
+  color: var(--text-2);
+}
+
+.countdown {
+  font-size: 1.05rem;
+  font-weight: 600;
+  color: var(--warning);
+  font-variant-numeric: tabular-nums;
+  animation: pulse 1.6s ease-in-out infinite;
+}
+
+.options {
+  display: flex;
+  gap: 0.75rem;
+  width: 100%;
+  margin-top: 0.9rem;
+}
+
+.option {
+  flex: 1 1 0;
+  padding: 0.95rem 1.5rem;
+  border: none;
+  border-radius: var(--radius-md);
+  background: var(--surface-inset);
+  color: var(--text-2);
+  font-family: inherit;
+  font-size: 1rem;
+  font-weight: 600;
+  transition:
+    background 140ms ease,
+    color 140ms ease,
+    transform 200ms var(--ease-out);
+}
+
+.optionFocused {
+  background: var(--focus-bg);
+  color: var(--focus-fg);
+  transform: scale(1.03);
+}
+
+/* Close Game turns red when focused to signal danger */
+.options .option:first-child.optionFocused {
+  background: var(--danger);
+  color: #fff;
+}
+
+.hints {
+  display: flex;
+  gap: 1.4rem;
+  justify-content: center;
+  width: 100%;
+  margin-top: 0.6rem;
+  padding-top: 1rem;
+  border-top: 1px solid var(--hairline);
+  color: var(--text-3);
+  font-size: 0.76rem;
+  font-weight: 500;
+}

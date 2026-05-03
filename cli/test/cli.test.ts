@@ -1,0 +1,183 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// The commands end to end, run as a subprocess (stdin piped for the
+// interactive ones). Neither store is called: `steam` and `itch` only get
+// their argument-parsing paths exercised here.
+
+import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
+import fs from 'node:fs';
+import path from 'node:path';
+import { MINIMAL, makePackage, runCli, tempDir, touch } from './helpers';
+
+let root: string;
+
+beforeEach(() => {
+  root = tempDir();
+});
+
+afterEach(() => {
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+describe('side-launcher-cli', () => {
+  it('prints usage without a command and for unknown ones', async () => {
+    expect((await runCli([])).code).toBe(2);
+    const unknown = await runCli(['frobnicate']);
+    expect(unknown.code).toBe(2);
+    expect(unknown.stderr).toContain("unknown command 'frobnicate'");
+    expect((await runCli(['--help'])).code).toBe(0);
+    expect((await runCli(['--version'])).stdout.trim()).toMatch(/^\d+\.\d+\.\d+/);
+  });
+
+  it('check: reports OK / INVALID per package and exits 1 on errors', async () => {
+    const good = makePackage(root, 'celeste', MINIMAL);
+    touch(good, 'cover.jpg');
+    const { title: _, ...broken } = MINIMAL;
+    makePackage(root, 'broken', broken);
+    const res = await runCli(['check', root]);
+    expect(res.code).toBe(1);
+    expect(res.stdout).toContain('INVALID  broken');
+    expect(res.stdout).toContain("error:   missing required field 'title'");
+    expect(res.stdout).toContain('OK  celeste');
+    expect((await runCli(['check', good])).code).toBe(0);
+  });
+
+  it('check: handles a missing input and a folder without a manifest', async () => {
+    const res = await runCli(['check', path.join(root, 'nope')]);
+    expect(res.code).toBe(1);
+    expect(res.stderr).toContain('does not exist');
+    fs.mkdirSync(path.join(root, 'empty'));
+    expect((await runCli(['check', path.join(root, 'empty')])).stderr).toContain(
+      'no manifest.yaml',
+    );
+  });
+
+  it('pack then install: round-trips a package through a zip', async () => {
+    const pkgDir = makePackage(root, 'celeste', MINIMAL);
+    touch(pkgDir, 'cover.jpg');
+    touch(pkgDir, '.DS_Store');
+    const zip = path.join(root, 'celeste.zip');
+    const packed = await runCli(['pack', pkgDir, '--out', zip]);
+    expect(packed.code).toBe(0);
+    expect(packed.stdout).toContain('Packed');
+    expect(fs.existsSync(zip)).toBe(true);
+
+    const gamesDir = path.join(root, 'games');
+    const installed = await runCli(['install', zip, '--games-dir', gamesDir]);
+    expect(installed.code).toBe(0);
+    expect(installed.stdout).toContain(`Installed to ${path.join(gamesDir, 'celeste')}`);
+    expect(fs.existsSync(path.join(gamesDir, 'celeste', 'cover.jpg'))).toBe(true);
+    expect(fs.existsSync(path.join(gamesDir, 'celeste', '.DS_Store'))).toBe(false);
+
+    const again = await runCli(['install', zip, '--games-dir', gamesDir]);
+    expect(again.code).toBe(1);
+    expect(again.stderr).toContain('--force');
+    expect(fs.existsSync(path.join(gamesDir, 'celeste', 'cover.jpg'))).toBe(true);
+
+    touch(gamesDir, 'celeste/stale.txt');
+    const forced = await runCli(['install', zip, '--games-dir', gamesDir, '--force']);
+    expect(forced.code).toBe(0);
+    expect(forced.stderr).toContain('warning: replacing the existing package');
+    expect(fs.existsSync(path.join(gamesDir, 'celeste', 'stale.txt'))).toBe(false);
+    expect(fs.existsSync(path.join(gamesDir, 'celeste', 'cover.jpg'))).toBe(true);
+  });
+
+  it('install: refuses an invalid package and can file a game under a category', async () => {
+    const { developer: _, ...broken } = MINIMAL;
+    const bad = makePackage(root, 'bad', broken);
+    const gamesDir = path.join(root, 'games');
+    const res = await runCli(['install', bad, '--games-dir', gamesDir]);
+    expect(res.code).toBe(1);
+    expect(fs.existsSync(path.join(gamesDir, 'bad'))).toBe(false);
+
+    const good = makePackage(root, 'celeste', MINIMAL);
+    const config = touch(
+      root,
+      'config.yaml',
+      'categories:\n  - label: Indie\n    games: [hollow-knight]\n',
+    );
+    const ok = await runCli(['install', good, '--games-dir', gamesDir, '--category', 'Indie']);
+    expect(ok.code).toBe(0);
+    expect(fs.readFileSync(config, 'utf8')).toContain('games: [hollow-knight, celeste]');
+  });
+
+  it('pack: refuses to write inside the package or over an existing zip', async () => {
+    const pkgDir = makePackage(root, 'celeste', MINIMAL);
+    const inside = await runCli(['pack', pkgDir, '--out', path.join(pkgDir, 'x.zip')]);
+    expect(inside.code).toBe(1);
+    expect(inside.stderr).toContain('outside the package');
+    const zip = touch(root, 'celeste.zip', 'old');
+    const clash = await runCli(['pack', pkgDir, '--out', zip]);
+    expect(clash.code).toBe(1);
+    expect(clash.stderr).toContain('--force');
+  });
+
+  it('new: writes a manifest from piped answers', async () => {
+    const answers = [
+      'Neon Derby', // title
+      '', // id (default: neon-derby)
+      'Side Quest Bar', // developer
+      '', // publisher
+      '2-4', // players
+      'HU, gb', // country
+      '2025', // releaseDate
+      'Racing, Party', // tags
+      'executable', // launcher type
+      'bin/NeonDerby.x86_64', // path
+      'Race your mates.', // description
+      '', // qrUrl
+    ].join('\n');
+    const res = await runCli(['new', '--out', root], { stdin: `${answers}\n` });
+    expect(res.code).toBe(0);
+    const manifest = Bun.YAML.parse(
+      fs.readFileSync(path.join(root, 'neon-derby', 'manifest.yaml'), 'utf8'),
+    ) as Record<string, unknown>;
+    expect(manifest).toMatchObject({
+      title: 'Neon Derby',
+      developer: 'Side Quest Bar',
+      players: '2-4',
+      country: ['HU', 'GB'],
+      releaseDate: '2025',
+      tags: ['Racing', 'Party'],
+      description: 'Race your mates.\n',
+      launchers: [{ label: 'Play', type: 'executable', path: 'bin/NeonDerby.x86_64' }],
+    });
+    expect(fs.existsSync(path.join(root, 'neon-derby', 'screenshots'))).toBe(true);
+    expect(res.stdout).toContain('OK  neon-derby');
+    expect(res.stdout).toContain("path 'bin/NeonDerby.x86_64' not found");
+  });
+
+  it('new: fails cleanly when stdin closes early', async () => {
+    const res = await runCli(['new', '--out', root], { stdin: 'Only a title\n' });
+    expect(res.code).toBe(1);
+    expect(res.stderr).toContain('input closed');
+  });
+
+  it('steam: rejects an unparsable app id without touching the network', async () => {
+    const res = await runCli(['steam', 'not-an-id', '--out', root]);
+    expect(res.code).toBe(1);
+    expect(res.stderr).toContain('numeric Steam app id');
+  });
+
+  it('itch: rejects a non-game URL without touching the network', async () => {
+    const res = await runCli(['itch', 'https://itch.io/games/platformer', '--out', root]);
+    expect(res.code).toBe(1);
+    expect(res.stderr).toContain('not an itch.io game page');
+    expect(fs.readdirSync(root)).toEqual([]);
+  });
+
+  it('lists itch in the top-level usage', async () => {
+    const res = await runCli(['help']);
+    expect(res.stdout).toContain('itch      scaffold a package from an itch.io game page');
+    const help = await runCli(['itch', '--help']);
+    expect(help.code).toBe(0);
+    expect(help.stdout).toContain('Usage: side-launcher-cli itch');
+  });
+
+  it('scaffolds never offer to edit config.yaml', async () => {
+    for (const cmd of ['new', 'steam', 'itch']) {
+      const help = await runCli([cmd, '--help']);
+      expect(help.stdout).not.toContain('--config');
+      expect(help.stdout).not.toContain('category');
+    }
+  });
+});

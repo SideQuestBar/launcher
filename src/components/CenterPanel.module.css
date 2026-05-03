@@ -1,0 +1,199 @@
+.centerPanel {
+  position: relative;
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* ── Row anchored to the bottom of the CenterPanel grid area ── */
+
+.panelRow {
+  position: absolute;
+  /* The top inset keeps a verbose description from pushing the title up
+     under the notch and the player badge. Combined with the `min-height: 0`
+     on `.panelLeft`, this lets the inner `.scrollContent` soak up the
+     leftover space and scroll instead of overflowing. */
+  top: 5rem;
+  left: 0;
+  right: 0;
+  bottom: 1.25rem;
+  display: flex;
+  align-items: flex-end;
+  gap: 3rem;
+  padding: 0 var(--page-x);
+}
+
+/* ── Hero text: sits straight on the background scrim, no card ── */
+
+.panelLeft {
+  width: clamp(24rem, 36vw, 40rem);
+  /* Allow the column to take its natural height up to the row's full
+     height, but never exceed it - the inner scrollContent absorbs the
+     overflow. */
+  max-height: 100%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.9rem;
+  text-shadow: 0 1px 1.25rem rgba(var(--bg-rgb), 0.6);
+}
+
+/* ── Logo ── */
+
+.logoWrap {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: flex-start;
+  margin-bottom: 0.25rem;
+}
+
+.logo {
+  max-height: 13vh;
+  max-width: 85%;
+  object-fit: contain;
+  object-position: left bottom;
+  filter: drop-shadow(0 0.25rem 1.25rem rgba(var(--bg-rgb), 0.7));
+}
+
+/* ── Title (shown when no logo) ── */
+
+.gameTitle {
+  flex: 0 0 auto;
+  font-size: 3.1rem;
+  font-weight: 800;
+  letter-spacing: -0.035em;
+  line-height: 1.04;
+  text-wrap: balance;
+}
+
+/* ── Developer / publisher credit ── */
+
+.devCredit {
+  flex: 0 0 auto;
+  margin-top: -0.4rem;
+  font-size: 0.95rem;
+  font-weight: 500;
+  color: var(--text-2);
+}
+
+/* ── Compact metadata strip ── */
+
+.metaLine {
+  flex: 0 0 auto;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem 1.2rem;
+  font-size: 0.9rem;
+  font-weight: 500;
+  color: rgba(255, 255, 255, 0.86);
+}
+
+.metaChunk {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  white-space: nowrap;
+}
+
+/* lucide sizes its icons in px; tie them to the text so they follow uiScale. */
+.metaChunk svg {
+  width: 1.1em;
+  height: 1.1em;
+  opacity: 0.6;
+}
+
+.favorite {
+  color: var(--gold);
+}
+
+.favorite svg {
+  opacity: 1;
+}
+
+/* ── Tag chips ── */
+
+.tagList {
+  flex: 0 0 auto;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+
+.tag {
+  padding: 0.22rem 0.7rem;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.12);
+  color: rgba(255, 255, 255, 0.86);
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  text-shadow: none;
+}
+
+/* ── Scrollable description ── */
+
+.scrollContent {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-width: none;
+  /* Cap at 19vh so a long description doesn't dominate the screen, but
+     stay `flex: 0 1 auto` so the content's natural height drives the
+     column size. The earlier `flex: 1 1 0` collapsed this to 0 because
+     panelLeft has no explicit height for the flex child to grow into. */
+  max-height: 19vh;
+  min-height: 0;
+  flex: 0 1 auto;
+  /* Text fades out at the bottom edge when there is more to scroll to; the
+     padding lets the last line clear the fade once scrolled to the end. */
+  padding-bottom: 1.25rem;
+  -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 1.75rem), transparent);
+  mask-image: linear-gradient(to bottom, #000 calc(100% - 1.75rem), transparent);
+}
+
+.scrollContent::-webkit-scrollbar {
+  display: none;
+}
+
+.scrollContent p {
+  font-size: 0.92rem;
+  line-height: 1.6;
+  color: rgba(255, 255, 255, 0.76);
+}
+
+/* ── QR code ── */
+
+.qrSection {
+  margin-left: auto;
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.55rem;
+  padding: 0.7rem 0.7rem 0.6rem;
+  border-radius: var(--radius-lg);
+  background: var(--glass-bg);
+  backdrop-filter: var(--glass-blur);
+  border: 1px solid var(--hairline);
+}
+
+.qrCode svg {
+  display: block;
+  width: 9rem;
+  height: 9rem;
+  border-radius: var(--radius-sm);
+  background: #fff;
+  padding: 0.5rem;
+}
+
+.qrLabel {
+  max-width: 9rem;
+  font-size: 0.74rem;
+  font-weight: 600;
+  line-height: 1.3;
+  text-align: center;
+  color: var(--text-2);
+}

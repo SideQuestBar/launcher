@@ -1,0 +1,31 @@
+.notch {
+  position: fixed;
+  top: 1rem;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  height: 2.5rem;
+  padding: 0 1.1rem 0 0.9rem;
+  border-radius: 999px;
+  background: var(--glass-bg);
+  backdrop-filter: var(--glass-blur);
+  border: 1px solid var(--hairline);
+  z-index: var(--z-top-notch);
+}
+
+.image {
+  height: 1.6rem;
+  width: auto;
+  max-width: 8rem;
+  object-fit: contain;
+}
+
+.text {
+  font-size: 0.85rem;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  color: var(--text);
+  white-space: nowrap;
+}

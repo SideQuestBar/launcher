@@ -1,0 +1,184 @@
+{
+  "menu": {
+    "title": "Menu",
+    "help": "Help",
+    "about": "About",
+    "settings": "Settings",
+    "restart": "Restart",
+    "restartLauncher": "Restart launcher",
+    "shutdown": "Shutdown"
+  },
+  "playing": {
+    "playingTitle": "Playing {{ title }}",
+    "resumeGame": "Resume game",
+    "returnToMenu": "Return to menu",
+    "aboutGame": "About game",
+    "exitTitle": "Exit game?",
+    "releasedIn": "Released in {{ year }}",
+    "players": "Players: {{ players }}",
+    "totalPlaytime": "Total: {{ duration }}",
+    "thisSessionPlaytime": "This session: {{ duration }}",
+    "durationLessThanMin": "<1m",
+    "durationMinutes": "{{ minutes }}m",
+    "durationHours": "{{ hours }}h",
+    "durationHoursMinutes": "{{ hours }}h {{ minutes }}m"
+  },
+  "about": {
+    "title": "About",
+    "heading": "SideLauncher",
+    "version": "Version {{ version }}",
+    "description": "A customisable, controller-friendly game launcher for arcade cabinets, kiosk environments, and living room setups.",
+    "credit": "Made by Rafael Keramidas for SideQuest Bar, Budapest.",
+    "licenseText": "Distributed under the GNU General Public License v3.0 (GPL-3.0) on GitHub:",
+    "licenses": "Licenses"
+  },
+  "licenses": {
+    "sectionAssets": "Assets",
+    "sectionJs": "JavaScript / TypeScript",
+    "sectionRust": "Rust / Cargo",
+    "headerAsset": "Asset",
+    "headerPackage": "Package",
+    "headerCrate": "Crate",
+    "headerAuthor": "Author",
+    "headerVersion": "Version",
+    "headerLicense": "License",
+    "emptySection": "None bundled.",
+    "loadFailed": "Failed to load license data."
+  },
+  "help": {
+    "title": "Help",
+    "controls": "Controls"
+  },
+  "settings": {
+    "title": "Settings",
+    "volume": "Volume",
+    "volumeValue": "{{ value }}%",
+    "vibration": "Vibration",
+    "on": "On",
+    "off": "Off"
+  },
+  "confirm": {
+    "shutdownTitle": "Confirm Shutdown",
+    "restartTitle": "Confirm Restart",
+    "restartLauncherTitle": "Confirm Launcher Restart",
+    "shutdownQuestion": "Are you sure you want to shut down the machine?",
+    "restartQuestion": "Are you sure you want to restart the machine?",
+    "restartLauncherQuestion": "Are you sure you want to restart the launcher?",
+    "yes": "Yes",
+    "no": "No"
+  },
+  "hints": {
+    "navigate": "Navigate",
+    "select": "Select",
+    "close": "Close",
+    "back": "Back",
+    "scroll": "Scroll",
+    "adjust": "Adjust",
+    "confirm": "Confirm",
+    "cancel": "Cancel",
+    "licenses": "Licenses",
+    "launch": "Launch",
+    "launchOptions": "Launch options",
+    "videoScreenshots": "Screenshots",
+    "help": "Help",
+    "returnToGame": "Return to game",
+    "spin": "Spin",
+    "tilt": "Tilt",
+    "favorite": "Favourite",
+    "unfavorite": "Remove favourite",
+    "signIn": "Sign in",
+    "account": "Account"
+  },
+  "game": {
+    "currentlyPlaying": "Currently playing",
+    "pressGuideToOpenMenu": "Press the Guide button to open this menu",
+    "pressGuideToExit": "Press the Guide button at any time to exit the game",
+    "launching": "Launching {{ title }}…",
+    "closing": "Closing {{ title }}…",
+    "unsavedWarning": "Any unsaved progress will be lost.",
+    "closeGameButton": "Close Game",
+    "fallbackTitle": "Game",
+    "developedBy": "Developed by {{ developer }}",
+    "developedByPublished": "Developed by {{ developer }}, published by {{ publisher }}",
+    "playtimeMinutesShort": "<1m played",
+    "playtimeMinutes": "{{ minutes }}m played",
+    "playtimeHoursMinutes": "{{ hours }}h {{ minutes }}m played"
+  },
+  "loading": {
+    "title": "SideQuest"
+  },
+  "controls": {
+    "guideAlt": "Guide button",
+    "dpadH": "D-pad left/right",
+    "dpadV": "D-pad up/down",
+    "lsH": "Left stick left/right",
+    "lsV": "Left stick up/down",
+    "rsH": "Right stick left/right",
+    "rsV": "Right stick up/down",
+    "guide": "Guide",
+    "start": "Start",
+    "view": "View"
+  },
+  "categories": {
+    "all": "All games",
+    "favorites": "Favourites"
+  },
+  "launchOptions": {
+    "title": "Choose how to play",
+    "optionFallback": "Option {{ n }}",
+    "personalSlot": "My save {{ n }}",
+    "personalSaves": "My saves",
+    "emptySlot": "Empty",
+    "savedSlot": "Saved",
+    "savedOn": "Saved {{ date }}",
+    "signInForSaves": "Sign in to play on your own memory cards. Press A to sign in."
+  },
+  "controllerLayout": {
+    "leftStick": "Left stick",
+    "rightStick": "Right stick",
+    "leftStickPress": "Left stick (press)",
+    "rightStickPress": "Right stick (press)",
+    "dpad": "D-pad",
+    "dpadUp": "D-pad up",
+    "dpadDown": "D-pad down",
+    "dpadLeft": "D-pad left",
+    "dpadRight": "D-pad right",
+    "view": "View",
+    "menu": "Menu",
+    "controllerAlt": "Controller"
+  },
+  "gamepad": {
+    "alt": "Gamepad {{ n }}"
+  },
+  "idle": {
+    "dismissAria": "Dismiss idle slideshow",
+    "noGames": "No games configured",
+    "stillThere": "Still there?",
+    "autoClosingIn": "Auto closing in {{ secs }}…",
+    "returnToGame": "Return to Game"
+  },
+  "player": {
+    "favorite": "Favourite",
+    "favoriteFailed": "Couldn't update your favourites - try again.",
+    "savesUnavailable": "The memory card couldn't be loaded, so the game wasn't started. Check the connection and try again, or choose another way to play.",
+    "signOut": "Sign out",
+    "login": {
+      "title": "Sign in with your SideQuest account",
+      "scan": "Scan the code with your phone to sign in.",
+      "manual": "Or open {{ page }} and enter",
+      "declined": "The sign-in didn't go through - you may still be signed in on another station. Scan the new code to try again.",
+      "unreachable": "Can't reach SideQuest right now - retrying…"
+    },
+    "signedIn": {
+      "explain": "Your playtime, screenshots and memory cards are saved to your profile while you are signed in. Press Share to take a screenshot during a game."
+    },
+    "signedOut": {
+      "user": "You are signed out.",
+      "idle": "Signed out after inactivity.",
+      "replaced": "Signed out: you signed in again.",
+      "web": "Signed out from the website.",
+      "expired": "Your session expired - sign in again.",
+      "other": "You were signed out."
+    }
+  }
+}

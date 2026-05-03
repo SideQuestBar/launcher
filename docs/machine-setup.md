@@ -1,0 +1,84 @@
+# Machine Setup
+
+`scripts/setup-machine.sh` turns a Linux install into a SideLauncher cabinet: it checks the hardware and distro, installs the launcher and everything it depends on, offers Steam, PCSX2 and DuckStation, locks KDE Plasma down for kiosk use, turns on autologin and writes `config.yaml`. This is the recommended way to set up a cabinet; [getting-started.md](getting-started.md) describes the same things by hand.
+
+## The reference machine
+
+| | Recommended | Why |
+|---|---|---|
+| Desktop | **KDE Plasma 6, Wayland session** | The launcher's focus code is built for KWin (see [window-management.md](window-management.md)). X11 window managers also work; other Wayland compositors don't. |
+| Distro | **CachyOS** or Arch; Debian 13, Ubuntu 24.04+, Fedora, openSUSE Tumbleweed also work | The script knows these package managers. Immutable images (Fedora Atomic, Bazzite, SteamOS, openSUSE Aeon/Kalpa) can run every step except package installs. |
+| GPU | AMD or Intel (Mesa), or NVIDIA with the proprietary driver | GTX 900/10-series (Maxwell, Pascal) need the **closed** 580xx legacy driver - the open kernel modules only support Turing (GTX 16 / RTX 20) and newer. The system check verifies this. |
+| Controllers | Xbox Wireless (Bluetooth, with xpadneo), DualSense, any XInput pad | |
+
+## Running it
+
+Run it from a checkout (or download the script on its own), as root, naming the account the cabinet logs in with:
+
+```bash
+sudo ./scripts/setup-machine.sh arcade
+```
+
+The account must exist and should not be an administrator (create it with `useradd -m arcade` and a password). Without a name, the user who invoked `sudo` is set up.
+
+| Option | |
+|---|---|
+| `--dry-run` | Run the checks and print every command instead of running it. Start with this on a new machine. |
+| `--yes` | Take the default answer to every question - unattended installs. DuckStation defaults to *no* (see its licence below), and "Continue anyway?" after a failed check defaults to *no*. |
+| `--keep-shell` | Keep the Plasma panel, desktop and notifications. |
+| `--appimage <file>` | Install this SideLauncher AppImage instead of downloading the latest release. |
+
+Every step is explained and asked for before it runs (Enter takes the default, `q` stops). The script is safe to re-run: installed packages, AppImages and existing settings are detected and kept, so re-running is also how you resume after fixing a failed step.
+
+## The steps
+
+1. **System check.** Reports distro and package manager, architecture, systemd, the Plasma version, the login manager, each GPU and its driver (flags a Maxwell/Pascal card on the open kernel module, or `nvidia_drm modeset` off), the audio server, SSE4.1 (PCSX2), Secure Boot (DKMS modules must be signed) and network access. Ends with "Everything looks fine" or a count of problems and warnings; with problems it asks before continuing.
+2. **Required packages.** Installs whatever is missing of: WebKitGTK 4.1, `pactl` plus a PipeWire/PulseAudio server (volume control), libfuse2 (AppImages), `xdg-utils` (Steam links), the window-focus helpers `qdbus6`, `kwriteconfig6`, `xdotool` and `wmctrl`, and `curl`. Installs KDE Plasma (with SDDM) if it is missing.
+3. **Optional packages**, each asked separately:
+   - **xpadneo** - makes the Xbox button work on Xbox Wireless controllers over Bluetooth. From the distro repository when it has it (CachyOS), otherwise built with upstream's DKMS installer.
+   - **side-launcher-cli** - the game package CLI ([cli/README.md](../cli/README.md)), to `~/.local/bin/side-launcher-cli`.
+4. **SideLauncher.** The latest release AppImage to `~/.local/bin/sidequest-launcher.AppImage`, or the file given with `--appimage`.
+5. **Steam, PCSX2, DuckStation**, each asked separately:
+   - **Steam** from the distro: enables `[multilib]` on Arch (which needs a full `pacman -Syu`) and pre-selects the 32-bit Vulkan driver for your GPU, adds the `i386` architecture on Debian/Ubuntu, enables RPM Fusion on Fedora.
+   - **PCSX2** (PlayStation 2, GPL-3.0) - the official AppImage to `~/.local/bin/PCSX2.AppImage`. Needs a CPU with SSE4.1.
+   - **DuckStation** (PlayStation 1) - the official AppImage to `~/.local/bin/DuckStation.AppImage` (the SSE2 build on CPUs without SSE4.1). **DuckStation is licensed CC BY-NC-ND 4.0, which excludes commercial use** - check that before running it in a paying venue. The question defaults to *no* for that reason.
+6. **Screenshot buttons.** xpadneo reports the Share button of Xbox controllers as the **F12** key, on a separate "*&lt;controller&gt;* Keyboard" input device - and F12 is Steam's screenshot key (and many games'), so every press saved a screenshot. A udev rule (`/etc/udev/rules.d/70-sidelauncher-controller-share.rules`) tells libinput to ignore that device (the gamepad itself is a different device and keeps working) and tags it `uaccess`, so the logged-in user - SideLauncher - can read it and use Share as its own screenshot button. On KDE Plasma 6 the **Print Screen** key is rebound from Spectacle to `sidequest-launcher.AppImage --screenshot` (`~/.local/share/applications/sidelauncher-screenshot.desktop`, registered in `kglobalshortcutsrc`), which hands the request to the running launcher. Screenshots are only taken while a player is signed in on a station connected to the SideQuest platform; otherwise both buttons do nothing. Reconnect already-paired controllers afterwards; the Print Screen binding applies from the next login.
+7. **KDE Plasma kiosk settings**, written for the cabinet user with `kwriteconfig6` (existing files are merged, and backed up to `~/.config/sidelauncher-kiosk-backup-<timestamp>.tar` first):
+
+   | Setting | File | Why |
+   |---|---|---|
+   | Focus stealing prevention → None | `kwinrc` | Otherwise KWin drops the launcher's focus requests and the in-game menu never appears over the game |
+   | Overview hot corner off | `kwinrc` | A mouse or touchscreen brushing the top-left corner would open the Overview |
+   | Screen locker off (idle, resume, start), lock / switch-user actions blocked | `kscreenlockerrc`, `kdeglobals` | Nobody can type a password on a cabinet |
+   | No dimming, no screen-off, no auto-suspend; power button → shut down | `powerdevilrc` | The idle slideshow needs the screen lit; the case button powers off cleanly |
+   | `sleep`/`suspend`/`hibernate` targets masked | systemd | Nothing can put the machine to sleep |
+   | Start with an empty session | `ksmserverrc` | A restored session would reopen whatever ran at shutdown (Steam, a game) |
+   | KWallet and Baloo file indexing off | `kwalletrc`, `baloofilerc` | No wallet prompts, no background indexing |
+   | Discover / arch-update / limine notifiers, KDE Connect, print applet hidden | `~/.config/autostart/*.desktop` (`Hidden=true`) | No tray popups; KDE Connect would expose the machine on the network |
+   | Plasma shell and splash screen off (unless `--keep-shell`) | `~/.config/systemd/user/plasma-plasmashell.service` → `/dev/null`, `ksplashrc` | No panel or desktop; behind the launcher there is only a black screen |
+
+8. **Autologin.** Logs the cabinet user into the Plasma (Wayland) session at boot, and again if the session ends. Plasma Login Manager (`/etc/plasmalogin.conf`, backed up first) and SDDM (`/etc/sddm.conf.d/50-sidelauncher-autologin.conf`) are supported; with another login manager the script offers to switch to SDDM.
+9. **Launcher `config.yaml`.** Creates `~/.local/share/bar.side-quest.launcher/config.yaml` with the emulator paths from step 5 and `autostart.enabled: true`, plus the `~/.config/autostart/SideLauncher.desktop` entry - the launcher maintains that entry itself, but only once it has run, so without it the first boot would not start it. An existing `config.yaml` is backed up and only sections it lacks are added; for sections it already has, the script prints what to merge by hand.
+
+## After the script
+
+- **Reboot.** Plasma settings and autologin apply from the next login.
+- **Steam:** sign in once by hand and apply the settings in [getting-started.md §5](getting-started.md#5-setting-up-steam-so-it-doesnt-interfere).
+- **PCSX2 / DuckStation:** run each once as the cabinet user to go through its setup wizard and add a BIOS dump ([§6](getting-started.md#6-configuring-pcsx2-playstation-2), [§7](getting-started.md#7-configuring-duckstation-playstation-1)).
+- **Games:** `side-launcher-cli install <game>.zip` as the cabinet user ([§4](getting-started.md#4-adding-games)).
+
+## Undoing it
+
+The summary at the end of a run prints the undo commands for that run. In short: restore the backup tar into `~/.config`, delete `~/.config/systemd/user/plasma-plasmashell.service` and the `Hidden=true` entries in `~/.config/autostart/`, `systemctl unmask` the sleep targets, remove the udev rule and restore `/etc/plasmalogin.conf.sidelauncher.bak` (or delete the SDDM drop-in).
+
+## Testing changes to the script
+
+`--dry-run` needs no root and changes nothing, so it runs anywhere - including in throwaway containers, which is the quickest way to check every package manager:
+
+```bash
+podman run --rm -v "$PWD/scripts:/mnt:ro,Z" docker.io/library/fedora:latest \
+  bash -c 'dnf -yq install util-linux; mkdir -p /run/systemd/system; useradd -m kiosk;
+           bash /mnt/setup-machine.sh --dry-run --yes kiosk'
+```
+
+(`/run/systemd/system` fakes a booted systemd, which containers lack.) Lint with `shellcheck -x scripts/setup-machine.sh`. Real runs belong on a VM or a spare machine - never on a development machine.

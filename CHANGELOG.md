@@ -1,0 +1,36 @@
+# Changelog
+
+All notable changes to SideLauncher will be documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+## [1.0.0] - Initial release
+
+### Added
+
+- **Game carousel** - browse a categorised library with cover art, screenshots, description, and metadata.
+- **Screenshot viewer** - full-screen carousel of per-game screenshots.
+- **Multi-source launcher** - Steam, standalone executables, Proton (Windows), PCSX2 (PS2), and DuckStation (PS1).
+- **Category tabs** - organise games into custom categories.
+- **Full controller support** - any gamepad via gilrs/XInput, with keyboard fallback.
+- **Haptic feedback** - short rumble pulse on every navigation event for pads with force-feedback support; toggleable in Settings and persisted across launches.
+- **Consolidated in-game view** - a single full-screen "Playing" view drives the launching, playing, and exiting phases of a session, with an in-game menu (Resume, Settings, Help, About game, Exit game).
+- **Per-game playtime tracking** - optional, persisted across sessions, shown in the info panel and inside the in-game menu.
+- **Idle screensaver** - optional kiosk-style game slideshow that fades in after a configurable inactivity timeout, cycling through the library with a random screenshot, logo/title, metadata, and customisable bottom call-to-action label.
+- **Auto-close on idle** - the launcher pops to the foreground with an "Exit game" prompt and countdown when a game has been left running with no controller activity.
+- **Settings menu** - language selection, system volume control, and controller vibration toggle.
+- **System controls** - optional restart and shutdown buttons.
+- **Lock mode** - disable all user input remotely via MQTT.
+- **Single-game (`only_game`) mode** - when MQTT-restricted to a single game, the carousel, category strip, slideshow, and bottom-bar navigation hint are hidden.
+- **Customisable help page** - edit `help.md` in the config directory; per-locale `help-<lang>.md` files (e.g. `help-de.md`, `help-fr.md`) are picked up automatically and fall back to `help.md` when missing.
+- **MQTT integration** - publish retained launcher state, advertise availability via LWT, and accept remote commands (lock, launch, close game, slideshow, restart, reboot, shutdown, …).
+- **Home Assistant MQTT auto-discovery** - self-registers a single device with sensors, binary sensors, a switch, buttons, and "Launch game" / "Only-game" / "Locked category" selects on connect.
+- **Internationalisation** - English, German, and French UI translations, with per-locale country-name tables.
+- **Multi-compositor window focus** - Hyprland, Sway, KDE Plasma (Wayland), generic Wayland, and X11.
+- **File logging** - every session writes a timestamped `~/.local/share/bar.side-quest.launcher/sidequest-launcher-<timestamp>.log` (path configurable, old logs pruned after `retentionDays`). Log level is set in `config.yaml`, via the `RUST_LOG` env var, or with the `--log-level <LEVEL>` CLI flag.
+
+[Unreleased]: https://github.com/SideQuestBar/launcher/compare/v1.0.0...HEAD
+[1.0.0]: https://github.com/SideQuestBar/launcher/releases/tag/v1.0.0

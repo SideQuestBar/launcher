@@ -1,0 +1,112 @@
+/* fadeIn and contentIn are defined globally in App.css */
+.overlay {
+  position: fixed;
+  inset: 0;
+  background: var(--modal-backdrop-bg);
+  backdrop-filter: blur(var(--modal-backdrop-blur));
+  z-index: var(--z-account-panel);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  animation: fadeIn 200ms ease both;
+}
+
+.panel {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1rem;
+  width: 30rem;
+  padding: 2.5rem 2.75rem 1.75rem;
+  text-align: center;
+  border-radius: var(--radius-xl);
+  background: var(--surface);
+  border: 1px solid var(--hairline);
+  box-shadow: var(--shadow-pop);
+  animation: contentIn 280ms var(--ease-out) 60ms both;
+}
+
+.title {
+  margin: 0;
+  font-size: 1.7rem;
+  font-weight: 800;
+  letter-spacing: -0.03em;
+  line-height: 1.15;
+  text-wrap: balance;
+  color: var(--text);
+}
+
+.text {
+  margin: 0;
+  font-size: 0.98rem;
+  font-weight: 500;
+  color: var(--text-2);
+}
+
+.manual {
+  margin: 0;
+  font-size: 0.82rem;
+  color: var(--text-3);
+}
+
+.code {
+  margin-left: 0.25rem;
+  padding: 0.15rem 0.5rem;
+  border-radius: var(--radius-sm);
+  background: var(--surface-inset);
+  font-family: ui-monospace, monospace;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  color: var(--text);
+}
+
+.error {
+  margin: 0;
+  font-size: 0.88rem;
+  font-weight: 500;
+  color: var(--danger);
+}
+
+.qrCode svg,
+.qrPlaceholder {
+  display: block;
+  width: 14rem;
+  height: 14rem;
+  margin: 0.4rem 0;
+  border-radius: var(--radius-lg);
+  background: #fff;
+  padding: 0.85rem;
+  box-sizing: border-box;
+}
+
+.qrPlaceholder {
+  background: var(--surface-inset);
+}
+
+.signOut,
+.back {
+  background: none;
+  border: none;
+  padding: 0;
+  color: var(--text-2);
+  font: inherit;
+  font-size: 0.85rem;
+  font-weight: 500;
+}
+
+.signOut {
+  margin-top: 0.5rem;
+  padding: 0.7rem 1.4rem 0.7rem 1rem;
+  border-radius: 999px;
+  background: var(--surface-inset);
+  color: var(--text);
+}
+
+.back {
+  align-self: stretch;
+  margin-top: 0.6rem;
+  padding-top: 1.1rem;
+  border-top: 1px solid var(--hairline);
+  color: var(--text-3);
+  font-size: 0.76rem;
+}

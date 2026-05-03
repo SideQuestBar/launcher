@@ -1,0 +1,52 @@
+.bottombar {
+  position: relative;
+  z-index: var(--z-bottombar);
+  /* Pin to the last explicit row of #root's grid. `-1` alone resolves to
+     `grid-row-start: -1; grid-row-end: auto` (span 1 past the grid),
+     which leaves the third explicit row empty as a gap when the carousel
+     above is hidden (only-game mode). Spelling it `auto / -1` ends the
+     item at the last grid line and lets the start be auto-placed in the
+     row directly above it. */
+  grid-row: auto / -1;
+  height: var(--bottombar-h);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 1.6rem;
+  padding: 0 var(--page-x);
+  /* No bar of its own: the background scrim (or the overlay it sits on) is
+     already dark down here. */
+  font-size: 0.8rem;
+  font-weight: 500;
+  color: var(--text-2);
+}
+
+.clock {
+  position: absolute;
+  right: var(--page-x);
+  font-size: 1.05rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.01em;
+  color: var(--text);
+}
+
+.gamepads {
+  position: absolute;
+  left: var(--page-x);
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.gamepad {
+  width: 1.5rem;
+  height: 1.5rem;
+  object-fit: contain;
+  opacity: 0.22;
+  transition: opacity 200ms ease;
+}
+
+.gamepadActive {
+  opacity: 0.9;
+}

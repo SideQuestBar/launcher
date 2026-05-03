@@ -1,0 +1,538 @@
+/* fadeIn, contentIn and bounce are defined globally in App.css */
+
+/*
+ * The playing-view backdrop. Anchored to the top half of the screen rather
+ * than dead centre so the island can grow downward without dragging the
+ * title block up - that's what makes the menu feel like it "rolls down".
+ */
+.overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(var(--bg-rgb), 0.92);
+  backdrop-filter: blur(var(--modal-backdrop-blur));
+  z-index: var(--z-playing-view);
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding-top: clamp(8vh, 14vh, 18vh);
+  animation: fadeIn 200ms ease both;
+}
+
+/* The launching / exiting transient phases use a simpler centred layout -
+   they're not part of the menu's expand/collapse cycle. */
+.phaseContent {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1.25rem;
+  max-width: 40rem;
+  padding: 3rem;
+  text-align: center;
+  animation: contentIn 280ms var(--ease-out) 60ms both;
+}
+
+.label {
+  font-size: 0.74rem;
+  font-weight: 700;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  color: var(--accent);
+}
+
+.titleBlock {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.logo {
+  max-width: min(40vw, 22rem);
+  max-height: 7rem;
+  object-fit: contain;
+  filter: drop-shadow(0 0.4rem 1rem rgba(var(--bg-rgb), 0.6));
+}
+
+.title {
+  font-size: 1.5rem;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 1.15;
+  text-wrap: balance;
+  color: var(--text);
+}
+
+.titleLarge {
+  font-size: 2.1rem;
+  font-weight: 800;
+  letter-spacing: -0.03em;
+}
+
+.playtimeBlock {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.2rem;
+  margin-top: -0.25rem;
+}
+
+.playtime {
+  font-size: 0.95rem;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-2);
+}
+
+.playtimeSession {
+  font-size: 0.85rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-3);
+}
+
+.phaseLine {
+  font-size: 1.9rem;
+  font-weight: 800;
+  letter-spacing: -0.03em;
+  text-wrap: balance;
+  color: var(--text);
+}
+
+.dots {
+  display: flex;
+  gap: 0.5rem;
+}
+
+.dots span {
+  width: 0.5rem;
+  height: 0.5rem;
+  border-radius: 50%;
+  background: var(--text-2);
+  animation: bounce 1.2s ease-in-out infinite;
+}
+
+.dots span:nth-child(2) {
+  animation-delay: 0.2s;
+}
+
+.dots span:nth-child(3) {
+  animation-delay: 0.4s;
+}
+
+/* ─── Unified island ─────────────────────────────────────────────────────── */
+/*
+ * The single "island" panel that backs both the in-game overlay and the
+ * in-game menu. The chrome (background, border, radius, shadow) is
+ * identical in both states so toggling the menu only animates the drawer
+ * underneath the title block. The padding-bottom dips a touch when the
+ * drawer rolls open so the divider line and bottom hints don't crowd the
+ * border.
+ */
+.island {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1rem;
+  width: min(32rem, 90vw);
+  padding: 2.25rem 2rem 1.75rem;
+  background: var(--surface);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-xl);
+  box-shadow: var(--shadow-pop);
+  text-align: center;
+  /* Soften the height change as the drawer expands/contracts. */
+  transition: padding-bottom 320ms var(--ease-out);
+  animation: contentIn 280ms var(--ease-out) 60ms both;
+}
+
+.islandExpanded {
+  padding-bottom: 1.4rem;
+}
+
+/* ─── Guide hint (visible while menu is closed) ─────────────────────────── */
+
+.guideHint {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  color: var(--text-3);
+  font-size: 0.9rem;
+  font-weight: 500;
+  margin-top: 0.25rem;
+  /* Crossfade out as the drawer rolls down - keeps the visual focal point
+     on the menu options instead of two competing affordances. */
+  transition:
+    opacity 200ms ease,
+    transform 200ms ease;
+  opacity: 1;
+  transform: translateY(0);
+}
+
+.guideHintHidden {
+  opacity: 0;
+  transform: translateY(-6px);
+  pointer-events: none;
+}
+
+.guideIcon {
+  height: 1.6rem;
+  width: auto;
+  opacity: 0.7;
+}
+
+/* ─── Drawer (rolls down to reveal the menu options) ─────────────────────── */
+/*
+ * Closed state: zero height, hidden by overflow. We animate `max-height`
+ * (universal browser support, no surprises in the WebKit Tauri ships with
+ * on Linux). The actual content is wrapped in `.drawerInner` so the
+ * stagger-animated children can transform independently of the height
+ * collapse.
+ */
+.drawer {
+  width: 100%;
+  max-height: 0;
+  overflow: hidden;
+  transition: max-height 360ms var(--ease-out);
+}
+
+.drawerOpen {
+  /*
+   * Tight upper bound - Resume + 3 optional middle items + Exit + bottom
+   * hints fits under ~22rem. We deliberately keep this close to the real
+   * content height so the close animation doesn't spend dead time
+   * shrinking through empty space before the visible collapse begins.
+   * If this is ever exceeded, the items will silently clip - bumping
+   * this value is safe.
+   */
+  max-height: 24rem;
+}
+
+.drawerInner {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+  width: 100%;
+  /* The focused item scales up a touch; keep it clear of the drawer's clip. */
+  padding: 0.35rem 0.5rem 0;
+}
+
+/* ─── Menu list ─────────────────────────────────────────────────────────── */
+/*
+ * Each animated descendant of the drawer defines its open transition under
+ * `.drawerOpen .X` (delayed entry, smooth easing) and its close transition
+ * under the bare `.X` rule (no delay, accelerating easing). CSS only
+ * applies the destination's `transition` property on a state change, so
+ * entering the open state uses one timing and leaving it uses the other -
+ * which lets the items fall into place gracefully on open and snap out
+ * cleanly on close.
+ */
+
+.menuList {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  width: 100%;
+  /* Closed / exit state: a touch of upward translate + faded out. */
+  transform: translateY(-12px);
+  opacity: 0;
+  transition:
+    transform 220ms cubic-bezier(0.4, 0, 1, 1),
+    opacity 180ms ease;
+}
+
+.drawerOpen .menuList {
+  transform: translateY(0);
+  opacity: 1;
+  transition:
+    transform 340ms var(--ease-out) 80ms,
+    opacity 280ms ease 80ms;
+}
+
+/*
+ * Per-item stagger. Each item piggybacks on the list's slide and adds a
+ * small additional delay so the buttons fall into place one after the
+ * other on open. The CSS variable `--menu-item-index` is set inline by
+ * the component. On close the delay is dropped so all items rise out
+ * together.
+ */
+.menuItem {
+  display: flex;
+  align-items: center;
+  gap: 0.85rem;
+  padding: 0.85rem 1.1rem;
+  border-radius: var(--radius-md);
+  border: none;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 1.02rem;
+  font-weight: 600;
+  text-align: left;
+  font-family: inherit;
+  transform: translateY(-6px);
+  opacity: 0;
+  transition:
+    background 140ms ease,
+    color 140ms ease,
+    transform 220ms cubic-bezier(0.4, 0, 1, 1),
+    opacity 180ms ease;
+}
+
+.drawerOpen .menuItem {
+  transform: translateY(0);
+  opacity: 1;
+  transition:
+    background 140ms ease,
+    color 140ms ease,
+    transform 320ms var(--ease-out) calc(120ms + var(--menu-item-index, 0) * 40ms),
+    opacity 240ms ease calc(120ms + var(--menu-item-index, 0) * 40ms);
+}
+
+.menuItemFocused {
+  background: var(--focus-bg);
+  color: var(--focus-fg);
+}
+
+.menuItemDanger.menuItemFocused {
+  background: var(--danger);
+  color: #fff;
+}
+
+.menuIcon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.4rem;
+  height: 1.4rem;
+}
+
+.menuIcon svg {
+  width: 100%;
+  height: 100%;
+}
+
+/* ─── Bottom hints ───────────────────────────────────────────────────────── */
+/*
+ * The base `.hints` rule is the static state used by the help and
+ * about-game subviews where the hints are always visible. When the same
+ * class is dropped inside the in-game-menu drawer the override below
+ * hides it in the drawer's closed state and fades it back in (last) as
+ * part of the drawer-open animation.
+ */
+
+.hints {
+  display: flex;
+  gap: 1.4rem;
+  justify-content: center;
+  padding-top: 1rem;
+  border-top: 1px solid var(--hairline);
+  width: 100%;
+  color: var(--text-3);
+  font-size: 0.76rem;
+  font-weight: 500;
+  transform: translateY(0);
+  opacity: 1;
+}
+
+/* Drawer-collapsed state: hidden + offset, ready to fade in. */
+.drawer .hints {
+  transform: translateY(-4px);
+  opacity: 0;
+  transition:
+    transform 200ms cubic-bezier(0.4, 0, 1, 1),
+    opacity 160ms ease;
+}
+
+/* Drawer-open state: come in last so the user reads them after the
+   menu has settled. The selector specificity matches the rule above
+   so source order picks the open variant when both apply. */
+.drawerOpen .hints {
+  transform: translateY(0);
+  opacity: 1;
+  transition:
+    transform 320ms var(--ease-out) 200ms,
+    opacity 240ms ease 200ms;
+}
+
+/* ─── Help / About game subview ──────────────────────────────────────────── */
+.subPanel {
+  display: flex;
+  flex-direction: column;
+  width: min(48rem, 90vw);
+  max-height: 80vh;
+  padding: 2rem 2.25rem 1.4rem;
+  background: var(--surface);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-xl);
+  box-shadow: var(--shadow-pop);
+  animation: contentIn 280ms var(--ease-out) 60ms both;
+}
+
+/* Room for the controller graphic with a column of bindings either side. */
+.subPanelWide {
+  width: min(64rem, 92vw);
+}
+
+.subHeader {
+  display: flex;
+  align-items: center;
+  gap: 0.85rem;
+  padding-bottom: 1.1rem;
+  border-bottom: 1px solid var(--hairline);
+  margin-bottom: 1.25rem;
+}
+
+.backBtn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 2.1rem;
+  height: 2.1rem;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: var(--surface-inset);
+  color: var(--text-2);
+  font-family: inherit;
+  font-size: 1.05rem;
+  line-height: 1;
+}
+
+.subTitle {
+  font-size: 1.35rem;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--text);
+}
+
+.markdownBody {
+  flex: 1;
+  overflow-y: auto;
+  scrollbar-width: none;
+  margin-bottom: 1rem;
+  color: rgba(255, 255, 255, 0.8);
+  font-size: 0.95rem;
+  line-height: 1.6;
+}
+
+.markdownBody::-webkit-scrollbar {
+  display: none;
+}
+
+.markdownBody h1 {
+  font-size: 1.6rem;
+  font-weight: 800;
+  letter-spacing: -0.03em;
+  color: var(--text);
+  margin: 0 0 0.75rem;
+}
+
+.markdownBody h2 {
+  font-size: 1.15rem;
+  font-weight: 700;
+  letter-spacing: -0.015em;
+  color: var(--text);
+  margin: 1.5rem 0 0.5rem;
+}
+
+.markdownBody h3 {
+  font-size: 1rem;
+  font-weight: 700;
+  color: var(--text);
+  margin: 1rem 0 0.4rem;
+}
+
+.markdownBody p {
+  margin: 0 0 0.75rem;
+}
+
+.markdownBody ul,
+.markdownBody ol {
+  padding-left: 1.5rem;
+  margin: 0 0 0.75rem;
+}
+
+.markdownBody li {
+  margin-bottom: 0.3rem;
+}
+
+.markdownBody strong {
+  color: #fff;
+  font-weight: 600;
+}
+
+.markdownBody em {
+  color: rgba(255, 255, 255, 0.85);
+}
+
+/* Images a game's help.md embeds from its package: never wider than the panel. */
+.markdownBody img {
+  max-width: 100%;
+  height: auto;
+  border-radius: var(--radius-sm);
+}
+
+.markdownBody hr {
+  border: none;
+  border-top: 1px solid var(--hairline);
+  margin: 1.25rem 0;
+}
+
+/*
+ * Without these table rules the markdown table renders as a plain run of
+ * pipe-separated text - `<table>` defaults to `display: table` everywhere,
+ * but with no borders or padding the columns visually collapse into one
+ * line. The styling below mirrors the help / about renderer in
+ * SettingsMenu so tables look identical no matter where they're surfaced.
+ */
+.markdownBody table {
+  border-collapse: collapse;
+  width: 100%;
+  margin: 0 0 0.75rem;
+  font-size: 0.875rem;
+}
+
+.markdownBody th {
+  text-align: left;
+  color: var(--text-3);
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  padding: 0.5rem 0.75rem;
+  border-bottom: 1px solid var(--hairline);
+}
+
+.markdownBody td {
+  padding: 0.55rem 0.75rem;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+}
+
+.markdownBody code {
+  font-family: "JetBrains Mono", "Fira Code", ui-monospace, monospace;
+  font-size: 0.875em;
+  background: var(--surface-inset);
+  border-radius: 0.3rem;
+  padding: 0.05rem 0.35rem;
+  color: var(--text);
+}
+
+.markdownBody pre {
+  background: var(--surface-inset);
+  border-radius: var(--radius-sm);
+  padding: 0.75rem 1rem;
+  overflow-x: auto;
+  margin: 0 0 0.75rem;
+}
+
+.markdownBody pre code {
+  background: none;
+  padding: 0;
+  border-radius: 0;
+}
+
+/* Links are inert in the kiosk webview: they read as names, not as something
+   to press. */
+.markdownBody a {
+  color: var(--text);
+  font-weight: 600;
+  text-decoration: none;
+}

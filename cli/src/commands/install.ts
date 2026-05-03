@@ -1,0 +1,106 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+import fs from 'node:fs';
+import path from 'node:path';
+import { parseArgs } from 'node:util';
+import { addGameToCategory } from '../lib/config-categories';
+import { cleanup, locate } from '../lib/locate';
+import { formatReport, validatePackage } from '../lib/package';
+import { defaultGamesDir, IGNORED_NAMES } from '../lib/paths';
+import { error, fail, info, usage, warn } from '../lib/ui';
+
+export const INSTALL_USAGE = `Usage: side-launcher-cli install <package.zip|folder> [options]
+
+Validates a package and copies it to <games-dir>/<id>/.
+
+  --games-dir <dir>    where packages live (default: ./games next to a
+                       ./config.yaml, else the launcher's app data games/)
+  --id <id>            install under this game id
+  --force              replace an existing package with the same id
+  --category <name>    also list the game under this category (id or label;
+                       a new label creates the category) in config.yaml
+  --config <file>      the config.yaml to edit (default: next to games-dir)`;
+
+/** Copies `root` to `<gamesDir>/<id>` via a temp sibling + rename. */
+export function installPackage(root: string, id: string, gamesDir: string, force: boolean): string {
+  const dest = path.join(gamesDir, id);
+  if (fs.existsSync(dest)) {
+    if (!force) fail(`'${dest}' already exists - pass --force to replace it`);
+    warn(`warning: replacing the existing package at ${dest} (its files are deleted)`);
+  }
+  fs.mkdirSync(gamesDir, { recursive: true });
+  const staging = path.join(gamesDir, `.${id}.install-${process.pid}`);
+  const old = path.join(gamesDir, `.${id}.old-${process.pid}`);
+  fs.rmSync(staging, { recursive: true, force: true });
+  fs.cpSync(root, staging, { recursive: true, verbatimSymlinks: true });
+  for (const junk of IGNORED_NAMES)
+    fs.rmSync(path.join(staging, junk), { recursive: true, force: true });
+  if (fs.existsSync(dest)) fs.renameSync(dest, old);
+  fs.renameSync(staging, dest);
+  fs.rmSync(old, { recursive: true, force: true });
+  return dest;
+}
+
+export function categoryHint(id: string): string {
+  return (
+    `Add '${id}' to a category in config.yaml so it shows up in the carousel:\n\n` +
+    `categories:\n  - label: ...\n    games: [..., ${id}]\n\n` +
+    'Then restart the launcher.'
+  );
+}
+
+/** Edits config.yaml in place; returns the message to show. */
+export function addToCategory(configPath: string, category: string, id: string): string {
+  if (!fs.existsSync(configPath)) fail(`${configPath} does not exist`);
+  const result = addGameToCategory(fs.readFileSync(configPath, 'utf8'), category, id);
+  if (result.status === 'already-listed')
+    return `'${id}' is already listed in category '${result.categoryId}'.`;
+  fs.writeFileSync(configPath, result.text);
+  const verb = result.status === 'created' ? 'created category' : 'added to category';
+  return `${path.basename(configPath)}: ${verb} '${result.categoryId}' with '${id}'. Restart the launcher.`;
+}
+
+export async function runInstall(argv: string[]): Promise<number> {
+  const { values, positionals } = parseArgs({
+    args: argv,
+    options: {
+      'games-dir': { type: 'string' },
+      id: { type: 'string' },
+      force: { type: 'boolean', default: false },
+      category: { type: 'string' },
+      config: { type: 'string' },
+      help: { type: 'boolean', short: 'h' },
+    },
+    allowPositionals: true,
+  });
+  if (values.help) {
+    info(INSTALL_USAGE);
+    return 0;
+  }
+  if (positionals.length !== 1) usage(INSTALL_USAGE);
+
+  const located = await locate(positionals[0]);
+  try {
+    const id = values.id ?? located.id;
+    const report = validatePackage(located.root, id);
+    report.dir = positionals[0];
+    info(formatReport(report));
+    if (report.errors.length > 0) {
+      error('\nNot installed: fix the errors above first.');
+      return 1;
+    }
+    const gamesDir = path.resolve(values['games-dir'] ?? defaultGamesDir());
+    const dest = installPackage(located.root, id, gamesDir, values.force);
+    info(`\nInstalled to ${dest}`);
+    if (values.category) {
+      const configPath = path.resolve(
+        values.config ?? path.join(path.dirname(gamesDir), 'config.yaml'),
+      );
+      info(addToCategory(configPath, values.category, id));
+    } else {
+      info(categoryHint(id));
+    }
+    return 0;
+  } finally {
+    cleanup(located);
+  }
+}

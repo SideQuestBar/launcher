@@ -1,0 +1,184 @@
+{
+  "menu": {
+    "title": "Menu",
+    "help": "Aide",
+    "about": "À propos",
+    "settings": "Paramètres",
+    "restart": "Redémarrer",
+    "restartLauncher": "Redémarrer le lanceur",
+    "shutdown": "Éteindre"
+  },
+  "playing": {
+    "playingTitle": "Joue à {{ title }}",
+    "resumeGame": "Reprendre le jeu",
+    "returnToMenu": "Retour au menu",
+    "aboutGame": "À propos du jeu",
+    "exitTitle": "Quitter le jeu ?",
+    "releasedIn": "Sorti en {{ year }}",
+    "players": "Joueurs : {{ players }}",
+    "totalPlaytime": "Total : {{ duration }}",
+    "thisSessionPlaytime": "Cette session : {{ duration }}",
+    "durationLessThanMin": "<1 min",
+    "durationMinutes": "{{ minutes }} min",
+    "durationHours": "{{ hours }} h",
+    "durationHoursMinutes": "{{ hours }} h {{ minutes }} min"
+  },
+  "about": {
+    "title": "À propos",
+    "heading": "SideLauncher",
+    "version": "Version {{ version }}",
+    "description": "Un lanceur de jeux personnalisable et compatible manette pour bornes d'arcade, environnements kiosque et salons.",
+    "credit": "Créé par Rafael Keramidas pour SideQuest Bar, Budapest.",
+    "licenseText": "Distribué sous la GNU General Public License v3.0 (GPL-3.0) sur GitHub :",
+    "licenses": "Licences"
+  },
+  "licenses": {
+    "sectionAssets": "Ressources",
+    "sectionJs": "JavaScript / TypeScript",
+    "sectionRust": "Rust / Cargo",
+    "headerAsset": "Ressource",
+    "headerPackage": "Paquet",
+    "headerCrate": "Crate",
+    "headerAuthor": "Auteur",
+    "headerVersion": "Version",
+    "headerLicense": "Licence",
+    "emptySection": "Aucune incluse.",
+    "loadFailed": "Impossible de charger les données de licence."
+  },
+  "help": {
+    "title": "Aide",
+    "controls": "Commandes"
+  },
+  "settings": {
+    "title": "Paramètres",
+    "volume": "Volume",
+    "volumeValue": "{{ value }}%",
+    "vibration": "Vibration",
+    "on": "Activée",
+    "off": "Désactivée"
+  },
+  "confirm": {
+    "shutdownTitle": "Confirmer l'extinction",
+    "restartTitle": "Confirmer le redémarrage",
+    "shutdownQuestion": "Voulez-vous vraiment éteindre la machine ?",
+    "restartQuestion": "Voulez-vous vraiment redémarrer la machine ?",
+    "restartLauncherTitle": "Confirmer le redémarrage du lanceur",
+    "restartLauncherQuestion": "Voulez-vous vraiment redémarrer le lanceur ?",
+    "yes": "Oui",
+    "no": "Non"
+  },
+  "hints": {
+    "navigate": "Naviguer",
+    "select": "Sélectionner",
+    "close": "Fermer",
+    "back": "Retour",
+    "scroll": "Défiler",
+    "adjust": "Ajuster",
+    "confirm": "Confirmer",
+    "cancel": "Annuler",
+    "licenses": "Licences",
+    "launch": "Lancer",
+    "launchOptions": "Options de lancement",
+    "videoScreenshots": "Captures d’écran",
+    "help": "Aide",
+    "returnToGame": "Retour au jeu",
+    "spin": "Faire tourner",
+    "tilt": "Incliner",
+    "favorite": "Favori",
+    "unfavorite": "Retirer des favoris",
+    "signIn": "Se connecter",
+    "account": "Compte"
+  },
+  "game": {
+    "currentlyPlaying": "En train de jouer",
+    "pressGuideToOpenMenu": "Appuyez sur le bouton Guide pour ouvrir ce menu",
+    "pressGuideToExit": "Appuyez sur le bouton Guide à tout moment pour quitter le jeu",
+    "launching": "Lancement de {{ title }}…",
+    "closing": "Fermeture de {{ title }}…",
+    "unsavedWarning": "La progression non sauvegardée sera perdue.",
+    "closeGameButton": "Fermer le jeu",
+    "fallbackTitle": "Jeu",
+    "developedBy": "Développé par {{ developer }}",
+    "developedByPublished": "Développé par {{ developer }}, publié par {{ publisher }}",
+    "playtimeMinutesShort": "Moins d’1 min jouée",
+    "playtimeMinutes": "{{ minutes }} min jouées",
+    "playtimeHoursMinutes": "{{ hours }} h {{ minutes }} min jouées"
+  },
+  "loading": {
+    "title": "SideQuest"
+  },
+  "controls": {
+    "guideAlt": "Bouton Guide",
+    "dpadH": "Croix directionnelle gauche/droite",
+    "dpadV": "Croix directionnelle haut/bas",
+    "lsH": "Stick gauche (gauche/droite)",
+    "lsV": "Stick gauche (haut/bas)",
+    "rsH": "Stick droit (gauche/droite)",
+    "rsV": "Stick droit (haut/bas)",
+    "guide": "Guide",
+    "start": "Start",
+    "view": "Affichage"
+  },
+  "categories": {
+    "all": "Tous les jeux",
+    "favorites": "Favoris"
+  },
+  "launchOptions": {
+    "title": "Choisissez comment jouer",
+    "optionFallback": "Option {{ n }}",
+    "personalSlot": "Ma sauvegarde {{ n }}",
+    "personalSaves": "Mes sauvegardes",
+    "emptySlot": "Vide",
+    "savedSlot": "Sauvegardée",
+    "savedOn": "Sauvegardée le {{ date }}",
+    "signInForSaves": "Connecte-toi pour jouer sur tes propres cartes mémoire. Appuie sur A pour te connecter."
+  },
+  "controllerLayout": {
+    "leftStick": "Stick gauche",
+    "rightStick": "Stick droit",
+    "leftStickPress": "Stick gauche (clic)",
+    "rightStickPress": "Stick droit (clic)",
+    "dpad": "Croix directionnelle",
+    "dpadUp": "Croix haut",
+    "dpadDown": "Croix bas",
+    "dpadLeft": "Croix gauche",
+    "dpadRight": "Croix droite",
+    "view": "Affichage",
+    "menu": "Menu",
+    "controllerAlt": "Manette"
+  },
+  "gamepad": {
+    "alt": "Manette {{ n }}"
+  },
+  "idle": {
+    "dismissAria": "Fermer le diaporama",
+    "noGames": "Aucun jeu configuré",
+    "stillThere": "Toujours là ?",
+    "autoClosingIn": "Fermeture automatique dans {{ secs }}…",
+    "returnToGame": "Retour au jeu"
+  },
+  "player": {
+    "favorite": "Favori",
+    "favoriteFailed": "Impossible de mettre à jour tes favoris - réessaie.",
+    "savesUnavailable": "La carte mémoire n'a pas pu être chargée, le jeu n'a donc pas été lancé. Vérifie la connexion et réessaie, ou choisis une autre façon de jouer.",
+    "signOut": "Se déconnecter",
+    "login": {
+      "title": "Connecte-toi avec ton compte SideQuest",
+      "scan": "Scanne le code avec ton téléphone pour te connecter.",
+      "manual": "Ou ouvre {{ page }} et saisis",
+      "declined": "La connexion n'a pas abouti : tu es peut-être encore connecté sur une autre borne. Scanne le nouveau code pour réessayer.",
+      "unreachable": "SideQuest est injoignable pour le moment - nouvelle tentative…"
+    },
+    "signedIn": {
+      "explain": "Tant que tu es connecté, ton temps de jeu, tes captures d'écran et tes cartes mémoire sont enregistrés sur ton profil. Appuie sur Partager pendant une partie pour faire une capture d'écran."
+    },
+    "signedOut": {
+      "user": "Tu es déconnecté.",
+      "idle": "Déconnecté après une période d'inactivité.",
+      "replaced": "Déconnecté : tu t'es reconnecté.",
+      "web": "Déconnecté depuis le site web.",
+      "expired": "Ta session a expiré - reconnecte-toi.",
+      "other": "Tu as été déconnecté."
+    }
+  }
+}

@@ -1,0 +1,711 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Background sync: fetch the deployment, stage every changed package under
+//! `<games>/.remote-staging/pkgs/<id>/`, verify every file's SHA-256, then
+//! write `staged.json`. Nothing in `games/` is touched - the swap happens at
+//! the next boot (see [`super::apply`]).
+//!
+//! Invariant: while `staged.json` exists, the staged trees match it. A sync
+//! that is about to change the trees deletes `staged.json` first and only
+//! writes the new one once every file is in place, verified and flushed.
+//!
+//! Files are sourced, cheapest first, from: a file already staged with the
+//! right hash (an interrupted earlier sync), another staged file with the same
+//! hash, the currently applied package (hard link, or copy when the mode
+//! differs or linking fails), and finally `GET /blobs/<sha256>` into a
+//! resumable `downloads/<sha256>.part`.
+
+use super::client::SyncSource;
+use super::model::{
+    file_mode, io_err, now_iso, read_json, remove_dir_all_if_exists, remove_file_durable,
+    sanitize_rel_path, screen_deployment, sha256_file, syncfs, write_json_atomic,
+    AppliedDeployment, FileEntry, PackageEntry, RemotePaths, StagedDeployment,
+};
+use std::collections::{HashMap, HashSet};
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SyncOutcome {
+    /// `304`, or the staged deployment already matches the server's.
+    Unchanged,
+    /// The server's deployment is the one applied at boot; any older staging
+    /// was discarded.
+    UpToDate,
+    /// A new deployment is staged and will be applied on the next start.
+    Staged {
+        revision: String,
+        packages: usize,
+        downloaded_bytes: u64,
+    },
+}
+
+/// Removes `staged.json` and every staged tree / download.
+pub fn discard_staged(paths: &RemotePaths) -> Result<(), String> {
+    let staged = paths.staged_json();
+    remove_file_durable(&staged).map_err(io_err("cannot remove", &staged))?;
+    for dir in [paths.pkgs_dir(), paths.downloads_dir(), paths.trash_dir()] {
+        remove_dir_all_if_exists(&dir).map_err(io_err("cannot remove", &dir))?;
+    }
+    let _ = std::fs::remove_dir(&paths.staging);
+    Ok(())
+}
+
+/// Whether `pkg` can stay as it is in `games/`.
+fn is_unchanged(pkg: &PackageEntry, applied: Option<&AppliedDeployment>, live: &Path) -> bool {
+    applied
+        .and_then(|a| a.package(&pkg.id))
+        .is_some_and(|m| m.version == pkg.version && m.files == pkg.files && live.is_dir())
+}
+
+/// One sync attempt. `progress(bytes_done, bytes_total)` tracks downloads.
+pub fn sync(
+    src: &dyn SyncSource,
+    paths: &RemotePaths,
+    applied: Option<&AppliedDeployment>,
+    progress: &mut dyn FnMut(u64, u64),
+) -> Result<SyncOutcome, String> {
+    // An apply that failed at boot left its journal; it refers to the staged
+    // trees, so they must stay exactly as they are until it is finished.
+    if paths.journal_json().exists() {
+        return Err("the last apply did not finish - restart the launcher to complete it".into());
+    }
+    let staged: Option<StagedDeployment> = read_json(&paths.staged_json()).unwrap_or_else(|e| {
+        log::warn!("remote: {e} - re-staging");
+        None
+    });
+    let etag = staged
+        .as_ref()
+        .map(|s| s.deployment.revision.as_str())
+        .or(applied.map(|a| a.revision.as_str()));
+
+    let Some(dep) = src.deployment(etag).map_err(|e| e.to_string())? else {
+        // Without staged.json the ETag was the applied revision, so anything
+        // left in the staging area is a failed sync's partial download.
+        if staged.is_none() && paths.staging.exists() {
+            discard_staged(paths)?;
+        }
+        return Ok(SyncOutcome::Unchanged);
+    };
+    let dep = screen_deployment(dep, applied).map_err(|e| format!("deployment rejected: {e}"))?;
+
+    if applied.is_some_and(|a| a.revision == dep.revision) {
+        if staged.is_some() || paths.staging.exists() {
+            discard_staged(paths)?;
+        }
+        return Ok(SyncOutcome::UpToDate);
+    }
+    if staged.as_ref().is_some_and(|s| s.deployment == dep) {
+        return Ok(SyncOutcome::Unchanged);
+    }
+
+    let staged_json = paths.staged_json();
+    remove_file_durable(&staged_json).map_err(io_err("cannot remove", &staged_json))?;
+
+    let mut to_stage: Vec<&PackageEntry> = Vec::new();
+    for pkg in &dep.games {
+        let live = paths.live_pkg(&pkg.id);
+        if is_unchanged(pkg, applied, &live) {
+            continue;
+        }
+        let managed = applied.is_some_and(|a| a.is_managed(&pkg.id));
+        if !managed && std::fs::symlink_metadata(&live).is_ok() {
+            log::warn!(
+                "remote: games/{} was installed by hand, not by remote management - leaving it \
+                 alone (delete the folder to let the deployment manage it)",
+                pkg.id
+            );
+            continue;
+        }
+        to_stage.push(pkg);
+    }
+
+    let downloaded_bytes = if to_stage.is_empty() {
+        for dir in [paths.pkgs_dir(), paths.downloads_dir()] {
+            remove_dir_all_if_exists(&dir).map_err(io_err("cannot remove", &dir))?;
+        }
+        0
+    } else {
+        stage_packages(src, paths, applied, &to_stage, progress)?
+    };
+
+    let staged = StagedDeployment {
+        deployment: dep.clone(),
+        staged_at: now_iso(),
+        staged_packages: to_stage.iter().map(|p| p.id.clone()).collect(),
+    };
+    if paths.staging.exists() {
+        syncfs(&paths.staging);
+    }
+    write_json_atomic(&staged_json, &staged).map_err(io_err("cannot write", &staged_json))?;
+    Ok(SyncOutcome::Staged {
+        revision: dep.revision,
+        packages: staged.staged_packages.len(),
+        downloaded_bytes,
+    })
+}
+
+/// A file still to be fetched, grouped by blob.
+struct Pending {
+    dest: PathBuf,
+    mode: u32,
+}
+
+fn stage_packages(
+    src: &dyn SyncSource,
+    paths: &RemotePaths,
+    applied: Option<&AppliedDeployment>,
+    to_stage: &[&PackageEntry],
+    progress: &mut dyn FnMut(u64, u64),
+) -> Result<u64, String> {
+    let pkgs = paths.pkgs_dir();
+    let downloads = paths.downloads_dir();
+    for dir in [&pkgs, &downloads] {
+        std::fs::create_dir_all(dir).map_err(io_err("cannot create", dir))?;
+    }
+    remove_dir_all_if_exists(&paths.trash_dir()).ok();
+
+    // Drop trees of packages this deployment doesn't stage.
+    let wanted: HashSet<&str> = to_stage.iter().map(|p| p.id.as_str()).collect();
+    for entry in std::fs::read_dir(&pkgs).map_err(io_err("cannot read", &pkgs))? {
+        let entry = entry.map_err(io_err("cannot read", &pkgs))?;
+        let keep = entry
+            .file_name()
+            .to_str()
+            .is_some_and(|n| wanted.contains(n));
+        if !keep {
+            let p = entry.path();
+            remove_path(&p).map_err(io_err("cannot remove", &p))?;
+        }
+    }
+
+    // sha256 → a live file of the applied deployment with that content.
+    let mut local: HashMap<&str, PathBuf> = HashMap::new();
+    for pkg in applied.map(|a| a.games.as_slice()).unwrap_or_default() {
+        for f in &pkg.files {
+            if let Ok(rel) = sanitize_rel_path(&f.path) {
+                local
+                    .entry(f.sha256.as_str())
+                    .or_insert_with(|| paths.live_pkg(&pkg.id).join(rel));
+            }
+        }
+    }
+
+    let mut placed: HashMap<String, PathBuf> = HashMap::new();
+    let mut pending: HashMap<String, (u64, Vec<Pending>)> = HashMap::new();
+    let mut pending_order: Vec<String> = Vec::new();
+    let mut trees: Vec<(PathBuf, HashSet<PathBuf>)> = Vec::new();
+
+    for pkg in to_stage {
+        let root = paths.staged_pkg(&pkg.id);
+        std::fs::create_dir_all(&root).map_err(io_err("cannot create", &root))?;
+        let mut expected: HashSet<PathBuf> = HashSet::new();
+        for f in &pkg.files {
+            let rel = sanitize_rel_path(&f.path)?;
+            let dest = root.join(&rel);
+            expected.insert(rel.clone());
+            prepare_parents(&root, &rel).map_err(io_err("cannot create parents of", &dest))?;
+            if verified_file(&dest, f) {
+                ensure_own_mode(&dest, f.mode)?;
+                placed.entry(f.sha256.clone()).or_insert(dest);
+                continue;
+            }
+            remove_path(&dest).map_err(io_err("cannot remove", &dest))?;
+            if let Some(from) = placed.get(&f.sha256) {
+                copy_file(from, &dest, f.mode)?;
+                continue;
+            }
+            if let Some(from) = local.get(f.sha256.as_str()).filter(|p| verified_file(p, f)) {
+                link_or_copy(from, &dest, f.mode)?;
+                placed.insert(f.sha256.clone(), dest);
+                continue;
+            }
+            let slot = pending.entry(f.sha256.clone()).or_insert_with(|| {
+                pending_order.push(f.sha256.clone());
+                (f.size, Vec::new())
+            });
+            slot.1.push(Pending { dest, mode: f.mode });
+        }
+        trees.push((root, expected));
+    }
+
+    // Partial downloads nobody needs any more.
+    for entry in std::fs::read_dir(&downloads).map_err(io_err("cannot read", &downloads))? {
+        let entry = entry.map_err(io_err("cannot read", &downloads))?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let needed = name
+            .strip_suffix(".part")
+            .is_some_and(|sha| pending.contains_key(sha));
+        if !needed {
+            let p = entry.path();
+            remove_path(&p).map_err(io_err("cannot remove", &p))?;
+        }
+    }
+
+    let total: u64 = pending.values().map(|(size, _)| *size).sum();
+    let mut done: u64 = 0;
+    progress(0, total);
+    for sha in &pending_order {
+        let (size, targets) = &pending[sha];
+        let part = downloads.join(format!("{sha}.part"));
+        src.fetch_blob(sha, &part, *size, &mut |cur| progress(done + cur, total))
+            .map_err(|e| format!("download of blob {sha} failed: {e}"))?;
+        let got = sha256_file(&part).map_err(io_err("cannot read", &part))?;
+        if got != *sha {
+            let _ = std::fs::remove_file(&part);
+            return Err(format!(
+                "blob {sha} failed verification (got sha256 {got}) - discarded"
+            ));
+        }
+        let mut first: Option<&Path> = None;
+        for t in targets {
+            match first {
+                None => {
+                    std::fs::rename(&part, &t.dest).map_err(io_err("cannot move into", &t.dest))?;
+                    set_mode(&t.dest, t.mode)?;
+                    first = Some(&t.dest);
+                }
+                Some(from) => copy_file(from, &t.dest, t.mode)?,
+            }
+        }
+        done += size;
+        progress(done, total);
+    }
+    // Last, so the parent directories of pending files aren't pruned as empty.
+    for (root, expected) in &trees {
+        prune_tree(root, Path::new(""), expected).map_err(io_err("cannot clean up", root))?;
+    }
+    Ok(total)
+}
+
+/// Whether `path` is a regular file with `entry`'s size and hash.
+fn verified_file(path: &Path, entry: &FileEntry) -> bool {
+    match std::fs::symlink_metadata(path) {
+        Ok(m) if m.is_file() && m.len() == entry.size => {
+            sha256_file(path).is_ok_and(|h| h == entry.sha256)
+        }
+        _ => false,
+    }
+}
+
+fn set_mode(path: &Path, mode: u32) -> Result<(), String> {
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(file_mode(mode)))
+        .map_err(io_err("cannot chmod", path))
+}
+
+/// Sets `mode` on an already staged file. A staged file may be a hard link to
+/// the live package, and a chmod would change the live file too - so a
+/// linked file whose mode must change is replaced by a private copy first.
+fn ensure_own_mode(path: &Path, mode: u32) -> Result<(), String> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = std::fs::metadata(path).map_err(io_err("cannot stat", path))?;
+    if meta.permissions().mode() & 0o777 == file_mode(mode) {
+        return Ok(());
+    }
+    if meta.nlink() > 1 {
+        let tmp = path.with_extension("remote-unlink.tmp");
+        copy_file(path, &tmp, mode)?;
+        return std::fs::rename(&tmp, path).map_err(io_err("cannot replace", path));
+    }
+    set_mode(path, mode)
+}
+
+fn remove_path(path: &Path) -> std::io::Result<()> {
+    match std::fs::symlink_metadata(path) {
+        Ok(m) if m.is_dir() => std::fs::remove_dir_all(path),
+        Ok(_) => std::fs::remove_file(path),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
+/// Makes every ancestor of `root/rel` a real directory, replacing a file (or
+/// symlink) left there by an older staging of the package.
+fn prepare_parents(root: &Path, rel: &Path) -> std::io::Result<()> {
+    let mut cur = root.to_path_buf();
+    let Some(parent) = rel.parent() else {
+        return Ok(());
+    };
+    for comp in parent.components() {
+        cur.push(comp);
+        match std::fs::symlink_metadata(&cur) {
+            Ok(m) if m.is_dir() => continue,
+            Ok(_) => std::fs::remove_file(&cur)?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+        std::fs::create_dir(&cur)?;
+    }
+    Ok(())
+}
+
+fn copy_file(from: &Path, to: &Path, mode: u32) -> Result<(), String> {
+    std::fs::copy(from, to).map_err(io_err("cannot copy to", to))?;
+    set_mode(to, mode)?;
+    std::fs::File::open(to)
+        .and_then(|f| f.sync_all())
+        .map_err(io_err("cannot flush", to))
+}
+
+/// Hard link when the modes agree (links share one inode, so a chmod would
+/// hit both), copy otherwise or when linking fails (e.g. `EXDEV`).
+fn link_or_copy(from: &Path, to: &Path, mode: u32) -> Result<(), String> {
+    let same_mode =
+        std::fs::metadata(from).is_ok_and(|m| m.permissions().mode() & 0o777 == file_mode(mode));
+    if same_mode && std::fs::hard_link(from, to).is_ok() {
+        return Ok(());
+    }
+    copy_file(from, to, mode)
+}
+
+/// Removes everything under `root/rel` that isn't in `expected`. Returns
+/// whether the directory ended up empty.
+fn prune_tree(root: &Path, rel: &Path, expected: &HashSet<PathBuf>) -> std::io::Result<bool> {
+    let dir = root.join(rel);
+    let mut empty = true;
+    for entry in std::fs::read_dir(&dir)? {
+        let entry = entry?;
+        let child_rel = rel.join(entry.file_name());
+        let ft = entry.file_type()?;
+        if ft.is_dir() {
+            if prune_tree(root, &child_rel, expected)? {
+                std::fs::remove_dir(entry.path())?;
+            } else {
+                empty = false;
+            }
+        } else if expected.contains(&child_rel) {
+            empty = false;
+        } else {
+            std::fs::remove_file(entry.path())?;
+        }
+    }
+    Ok(empty)
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use crate::remote::client::ApiError;
+    use crate::remote::model::{to_hex, Deployment};
+    use sha2::{Digest, Sha256};
+    use std::cell::RefCell;
+
+    pub(crate) fn sha(data: &[u8]) -> String {
+        to_hex(&Sha256::digest(data))
+    }
+
+    /// In-memory platform: one deployment plus its blobs.
+    pub(crate) struct FakeSource {
+        pub dep: Deployment,
+        pub blobs: HashMap<String, Vec<u8>>,
+        pub fetched: RefCell<Vec<String>>,
+        /// Corrupt the next download of this blob.
+        pub corrupt: RefCell<Option<String>>,
+    }
+
+    /// `(path, content, mode)`.
+    pub(crate) type FakeFile<'a> = (&'a str, &'a [u8], u32);
+
+    impl FakeSource {
+        pub(crate) fn new(revision: &str, packages: &[(&str, &[FakeFile])]) -> Self {
+            let mut blobs = HashMap::new();
+            let games = packages
+                .iter()
+                .map(|(id, files)| PackageEntry {
+                    id: id.to_string(),
+                    version: format!("{revision}-{id}"),
+                    files: files
+                        .iter()
+                        .map(|(path, data, mode)| {
+                            blobs.insert(sha(data), data.to_vec());
+                            FileEntry {
+                                path: path.to_string(),
+                                sha256: sha(data),
+                                size: data.len() as u64,
+                                mode: *mode,
+                            }
+                        })
+                        .collect(),
+                })
+                .collect();
+            Self {
+                dep: Deployment {
+                    revision: revision.into(),
+                    generated_at: None,
+                    categories: vec![],
+                    games,
+                    rejected: vec![],
+                },
+                blobs,
+                fetched: RefCell::new(Vec::new()),
+                corrupt: RefCell::new(None),
+            }
+        }
+    }
+
+    impl SyncSource for FakeSource {
+        fn deployment(&self, inm: Option<&str>) -> Result<Option<Deployment>, ApiError> {
+            if inm == Some(self.dep.revision.as_str()) {
+                return Ok(None);
+            }
+            Ok(Some(self.dep.clone()))
+        }
+        fn fetch_blob(
+            &self,
+            sha256: &str,
+            part: &Path,
+            _size: u64,
+            progress: &mut dyn FnMut(u64),
+        ) -> Result<(), ApiError> {
+            self.fetched.borrow_mut().push(sha256.to_string());
+            let mut data = self.blobs[sha256].clone();
+            if self.corrupt.borrow().as_deref() == Some(sha256) {
+                *self.corrupt.borrow_mut() = None;
+                if let Some(b) = data.first_mut() {
+                    *b ^= 0xff;
+                }
+            }
+            std::fs::write(part, &data).unwrap();
+            progress(data.len() as u64);
+            Ok(())
+        }
+    }
+
+    pub(crate) fn paths(dir: &tempfile::TempDir) -> RemotePaths {
+        let games = dir.path().join("games");
+        std::fs::create_dir_all(&games).unwrap();
+        RemotePaths::new(&dir.path().join("appdata"), &games)
+    }
+
+    #[test]
+    fn sync_stages_every_file_and_writes_staged_json() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let p = paths(&dir);
+        let src = FakeSource::new(
+            "r1",
+            &[(
+                "celeste",
+                &[
+                    ("manifest.yaml", b"title: C", 0o644),
+                    ("build/game", b"#!/bin/sh", 0o755),
+                    ("copy-of-manifest.yaml", b"title: C", 0o600),
+                ],
+            )],
+        );
+        let mut last = (0, 0);
+        let out = sync(&src, &p, None, &mut |d, t| last = (d, t)).unwrap();
+        assert!(
+            matches!(out, SyncOutcome::Staged { ref revision, packages: 1, .. } if revision == "r1")
+        );
+        // The duplicate blob is downloaded once.
+        assert_eq!(src.fetched.borrow().len(), 2);
+        assert_eq!(last.0, last.1);
+
+        let root = p.staged_pkg("celeste");
+        assert_eq!(
+            std::fs::read(root.join("build/game")).unwrap(),
+            b"#!/bin/sh"
+        );
+        let mode = |rel: &str| {
+            std::fs::metadata(root.join(rel))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777
+        };
+        assert_eq!(mode("build/game"), 0o755);
+        assert_eq!(mode("copy-of-manifest.yaml"), 0o600);
+        assert_eq!(mode("manifest.yaml"), 0o644);
+
+        let staged: StagedDeployment = read_json(&p.staged_json()).unwrap().unwrap();
+        assert_eq!(staged.deployment.revision, "r1");
+        assert_eq!(staged.staged_packages, vec!["celeste"]);
+        // Nothing in games/ besides the hidden staging dir.
+        let live: Vec<_> = std::fs::read_dir(&p.games)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(live, vec![".remote-staging"]);
+
+        // Second sync: the fake answers 304 to the staged revision.
+        assert_eq!(
+            sync(&src, &p, None, &mut |_, _| {}).unwrap(),
+            SyncOutcome::Unchanged
+        );
+    }
+
+    #[test]
+    fn sync_rejects_a_corrupt_blob_and_recovers_on_retry() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let p = paths(&dir);
+        let src = FakeSource::new("r1", &[("g", &[("manifest.yaml", b"abc", 0o644)])]);
+        *src.corrupt.borrow_mut() = Some(sha(b"abc"));
+        let err = sync(&src, &p, None, &mut |_, _| {}).unwrap_err();
+        assert!(err.contains("verification"), "{err}");
+        assert!(!p.staged_json().exists());
+
+        sync(&src, &p, None, &mut |_, _| {}).unwrap();
+        assert!(p.staged_json().exists());
+    }
+
+    #[test]
+    fn sync_reuses_unchanged_files_from_the_applied_package() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let p = paths(&dir);
+        let big = vec![7u8; 4096];
+        let v1 = FakeSource::new(
+            "r1",
+            &[(
+                "g",
+                &[("manifest.yaml", b"v1", 0o644), ("data.bin", &big, 0o644)],
+            )],
+        );
+        // Pretend r1 is applied: live files + applied.json record.
+        let live = p.live_pkg("g");
+        std::fs::create_dir_all(&live).unwrap();
+        std::fs::write(live.join("manifest.yaml"), b"v1").unwrap();
+        std::fs::write(live.join("data.bin"), &big).unwrap();
+        std::fs::set_permissions(
+            live.join("data.bin"),
+            std::fs::Permissions::from_mode(0o644),
+        )
+        .unwrap();
+        let applied = AppliedDeployment {
+            revision: "r1".into(),
+            generated_at: None,
+            applied_at: now_iso(),
+            categories: vec![],
+            games: v1.dep.games.clone(),
+            rejected: vec![],
+        };
+
+        let v2 = FakeSource::new(
+            "r2",
+            &[(
+                "g",
+                &[("manifest.yaml", b"v2", 0o644), ("data.bin", &big, 0o644)],
+            )],
+        );
+        sync(&v2, &p, Some(&applied), &mut |_, _| {}).unwrap();
+        assert_eq!(
+            *v2.fetched.borrow(),
+            vec![sha(b"v2")],
+            "data.bin must be reused"
+        );
+        let staged_data = p.staged_pkg("g").join("data.bin");
+        assert_eq!(std::fs::read(&staged_data).unwrap(), big);
+        // Same mode → hard link to the live file.
+        use std::os::unix::fs::MetadataExt;
+        assert_eq!(
+            std::fs::metadata(&staged_data).unwrap().ino(),
+            std::fs::metadata(live.join("data.bin")).unwrap().ino()
+        );
+    }
+
+    #[test]
+    fn sync_skips_unchanged_and_hand_installed_packages() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let p = paths(&dir);
+        let v1 = FakeSource::new("r1", &[("managed", &[("manifest.yaml", b"m", 0o644)])]);
+        std::fs::create_dir_all(p.live_pkg("managed")).unwrap();
+        std::fs::create_dir_all(p.live_pkg("local")).unwrap();
+        let applied = AppliedDeployment {
+            revision: "r1".into(),
+            generated_at: None,
+            applied_at: now_iso(),
+            categories: vec![],
+            games: v1.dep.games.clone(),
+            rejected: vec![],
+        };
+        let mut v2 = FakeSource::new("r2", &[("local", &[("manifest.yaml", b"l", 0o644)])]);
+        v2.dep.games.insert(0, v1.dep.games[0].clone());
+
+        let out = sync(&v2, &p, Some(&applied), &mut |_, _| {}).unwrap();
+        assert!(
+            matches!(out, SyncOutcome::Staged { packages: 0, .. }),
+            "{out:?}"
+        );
+        assert!(v2.fetched.borrow().is_empty());
+        let staged: StagedDeployment = read_json(&p.staged_json()).unwrap().unwrap();
+        assert!(staged.staged_packages.is_empty());
+    }
+
+    #[test]
+    fn sync_back_to_the_applied_revision_discards_staging() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let p = paths(&dir);
+        let r2 = FakeSource::new("r2", &[("g", &[("manifest.yaml", b"2", 0o644)])]);
+        sync(&r2, &p, None, &mut |_, _| {}).unwrap();
+        assert!(p.staged_json().exists());
+
+        let r1 = FakeSource::new("r1", &[("g", &[("manifest.yaml", b"1", 0o644)])]);
+        let applied = AppliedDeployment {
+            revision: "r1".into(),
+            generated_at: None,
+            applied_at: now_iso(),
+            categories: vec![],
+            games: r1.dep.games.clone(),
+            rejected: vec![],
+        };
+        assert_eq!(
+            sync(&r1, &p, Some(&applied), &mut |_, _| {}).unwrap(),
+            SyncOutcome::UpToDate
+        );
+        assert!(!p.staged_json().exists());
+        assert!(!p.staging.exists());
+    }
+
+    #[test]
+    fn not_modified_after_a_failed_sync_discards_the_partial_staging() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let p = paths(&dir);
+        let r2 = FakeSource::new("r2", &[("g", &[("manifest.yaml", b"2", 0o644)])]);
+        *r2.corrupt.borrow_mut() = Some(sha(b"2"));
+        sync(&r2, &p, None, &mut |_, _| {}).unwrap_err();
+        assert!(!p.staged_json().exists());
+        assert!(p.pkgs_dir().exists());
+
+        let r1 = FakeSource::new("r1", &[("g", &[("manifest.yaml", b"1", 0o644)])]);
+        let applied = AppliedDeployment {
+            revision: "r1".into(),
+            generated_at: None,
+            applied_at: now_iso(),
+            categories: vec![],
+            games: r1.dep.games.clone(),
+            rejected: vec![],
+        };
+        assert_eq!(
+            sync(&r1, &p, Some(&applied), &mut |_, _| {}).unwrap(),
+            SyncOutcome::Unchanged
+        );
+        assert!(!p.staging.exists());
+    }
+
+    #[test]
+    fn sync_refuses_to_run_while_an_apply_journal_exists() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let p = paths(&dir);
+        std::fs::create_dir_all(&p.dir).unwrap();
+        std::fs::write(p.journal_json(), "{}").unwrap();
+        let src = FakeSource::new("r1", &[("g", &[("manifest.yaml", b"x", 0o644)])]);
+        let err = sync(&src, &p, None, &mut |_, _| {}).unwrap_err();
+        assert!(err.contains("restart"), "{err}");
+        assert!(!p.staging.exists());
+    }
+
+    #[test]
+    fn restaging_prunes_stray_files_and_fixes_file_dir_conflicts() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let p = paths(&dir);
+        let r1 = FakeSource::new(
+            "r1",
+            &[("g", &[("a", b"file-a", 0o644), ("old.txt", b"old", 0o644)])],
+        );
+        sync(&r1, &p, None, &mut |_, _| {}).unwrap();
+        let r2 = FakeSource::new("r2", &[("g", &[("a/b", b"nested", 0o644)])]);
+        sync(&r2, &p, None, &mut |_, _| {}).unwrap();
+        let root = p.staged_pkg("g");
+        assert_eq!(std::fs::read(root.join("a/b")).unwrap(), b"nested");
+        assert!(!root.join("old.txt").exists());
+    }
+}

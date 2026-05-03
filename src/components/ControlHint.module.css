@@ -1,0 +1,21 @@
+.hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45em;
+  white-space: nowrap;
+}
+
+/* The glyphs are drawn as outlined buttons already - no frame around them. */
+.badge {
+  display: inline-flex;
+  height: 1.9em;
+}
+
+.badge + .badge {
+  margin-left: -0.2em;
+}
+
+.badge img {
+  height: 100%;
+  width: auto;
+}

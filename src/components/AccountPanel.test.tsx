@@ -1,0 +1,132 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// The player panel: QR sign-in states (waiting, approved, expired, not gone
+// through, unreachable) and the signed-in view.
+
+import { cleanup, fireEvent, screen } from '@solidjs/testing-library';
+import { invoke } from '@tauri-apps/api/core';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { setLocale } from '../i18n';
+import { renderWithStore } from '../test-utils';
+import type { PlayerLogin, PlayerLoginStatus } from '../types';
+import AccountPanel from './AccountPanel';
+
+vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
+const invokeMock = vi.mocked(invoke);
+
+const login = (id: string): PlayerLogin => ({
+  id,
+  code: `CODE-${id}`,
+  url: `https://web.example/link?code=${id}`,
+  expiresAt: '2026-10-25T20:05:00.000Z',
+  pollIntervalSecs: 2,
+});
+
+/** `player_login_start` hands out L1, L2, …; polls answer from `statuses`. */
+function platform(statuses: PlayerLoginStatus[], opts: { startFails?: number } = {}) {
+  let started = 0;
+  let failures = opts.startFails ?? 0;
+  invokeMock.mockImplementation(async (cmd: string) => {
+    if (cmd === 'player_login_start') {
+      if (failures > 0) {
+        failures--;
+        throw { kind: 'player', message: 'network error' };
+      }
+      started++;
+      return login(`L${started}`);
+    }
+    if (cmd === 'player_login_poll') return statuses.shift() ?? 'pending';
+    return undefined;
+  });
+  return { starts: () => started };
+}
+
+function mount() {
+  const onSignOut = vi.fn();
+  const r = renderWithStore(
+    () => <AccountPanel onSignOut={onSignOut} />,
+    (actions) => {
+      actions.setPlayer({ enabled: true });
+      actions.setView('account');
+    },
+  );
+  return { ...r, onSignOut };
+}
+
+beforeEach(() => {
+  setLocale('en');
+  vi.useFakeTimers();
+  invokeMock.mockReset();
+});
+
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+});
+
+describe('AccountPanel sign-in', () => {
+  it('shows the QR code and the code, and closes once the player approved', async () => {
+    platform(['pending', 'approved']);
+    const { state, container } = mount();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(screen.getByText('CODE-L1')).toBeInTheDocument();
+    expect(screen.getByText(/web\.example\/link/)).toBeInTheDocument();
+    expect(container.querySelector('svg')).not.toBeNull();
+
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(invokeMock).toHaveBeenCalledWith('player_login_poll', { id: 'L1' });
+    expect(state.view).toBe('account');
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(state.view).toBe('main');
+  });
+
+  it('replaces an expired login with a new code', async () => {
+    const p = platform(['expired']);
+    mount();
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(p.starts()).toBe(2);
+    expect(screen.getByText('CODE-L2')).toBeInTheDocument();
+  });
+
+  it("says so when the sign-in didn't go through, with a fresh code", async () => {
+    platform(['cancelled']);
+    mount();
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(screen.getByText(/didn't go through/)).toBeInTheDocument();
+    expect(screen.getByText('CODE-L2')).toBeInTheDocument();
+  });
+
+  it('retries while the platform is unreachable', async () => {
+    const p = platform([], { startFails: 1 });
+    mount();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(screen.getByText(/Can't reach SideQuest/)).toBeInTheDocument();
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(p.starts()).toBe(1);
+    expect(screen.getByText('CODE-L1')).toBeInTheDocument();
+  });
+
+  it('stops polling once closed', async () => {
+    platform([]);
+    const { unmount } = mount();
+    await vi.advanceTimersByTimeAsync(0);
+    unmount();
+    const calls = invokeMock.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(invokeMock.mock.calls.length).toBe(calls);
+  });
+});
+
+describe('AccountPanel signed in', () => {
+  it('shows the player and signs out on request', async () => {
+    platform([]);
+    const { onSignOut, actions } = mount();
+    actions.setPlayer({ info: { id: 'u1', name: 'Ada Lovelace', image: null } });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(screen.getByText('Ada Lovelace')).toBeInTheDocument();
+    expect(screen.getByText('AL')).toBeInTheDocument();
+    fireEvent.click(screen.getByText('Sign out'));
+    expect(onSignOut).toHaveBeenCalledTimes(1);
+  });
+});

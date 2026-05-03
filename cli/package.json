@@ -1,0 +1,20 @@
+{
+  "name": "side-launcher-cli",
+  "version": "1.0.0",
+  "description": "Create, validate, pack and install SideLauncher game packages",
+  "license": "GPL-3.0-or-later",
+  "type": "module",
+  "private": true,
+  "bin": {
+    "cli": "./src/main.ts"
+  },
+  "scripts": {
+    "start": "bun run src/main.ts",
+    "test": "bun test",
+    "typecheck": "tsc --noEmit",
+    "build": "bun run build.ts"
+  },
+  "dependencies": {
+    "fflate": "^0.8.3"
+  }
+}

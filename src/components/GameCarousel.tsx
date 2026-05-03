@@ -1,0 +1,90 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+import { Star } from 'lucide-solid';
+import { createMemo, For, Show } from 'solid-js';
+import { useLauncherStore } from '../store';
+import ControlHint from './ControlHint';
+import s from './GameCarousel.module.css';
+
+export default function GameCarousel() {
+  const [state, actions] = useLauncherStore();
+  const filteredGames = actions.filteredGames;
+  const isFavorite = (id: string) =>
+    state.player.info !== null && state.player.favorites.includes(id);
+
+  // Every tile before the selected one has the unselected width, so the
+  // offset that parks the selected tile on the page margin is a plain multiple.
+  const translateX = createMemo(
+    () => `calc(${-state.selectedGameIndex} * (var(--tile) + var(--tile-gap)))`,
+  );
+
+  // In only-game mode the launcher is locked to a single game and the
+  // carousel + category strip add nothing useful, so the whole section is
+  // suppressed (the game's info panel still renders).
+  return (
+    <Show when={state.onlyGameId === null}>
+      <section class={s.carouselSection}>
+        {/* Category tabs are suppressed when a category is locked - the
+            launcher behaves as if only that category exists, so showing
+            the others would be misleading. The selectedCategoryId is
+            pinned to the locked id by setLockedCategoryId, so the
+            carousel's filter still resolves to the right slice. */}
+        <Show when={state.lockedCategoryId === null}>
+          <div class={s.categoryBar}>
+            <Show when={state.categories.length > 1}>
+              <span class={s.bumper}>
+                <ControlHint controls="lb" />
+              </span>
+            </Show>
+            <nav class={s.categoryTabs}>
+              <For each={state.categories}>
+                {(cat) => (
+                  <button
+                    type="button"
+                    class={s.categoryTab}
+                    classList={{ [s.active]: state.selectedCategoryId === cat.id }}
+                    aria-pressed={state.selectedCategoryId === cat.id}
+                    onClick={() => actions.setSelectedCategory(cat.id)}
+                  >
+                    {cat.label}
+                  </button>
+                )}
+              </For>
+            </nav>
+            <Show when={state.categories.length > 1}>
+              <span class={s.bumper}>
+                <ControlHint controls="rb" />
+              </span>
+            </Show>
+          </div>
+        </Show>
+
+        <div class={s.carouselViewport}>
+          <div class={s.carouselTrack} style={{ transform: `translateX(${translateX()})` }}>
+            <For each={filteredGames()}>
+              {(game, i) => (
+                <button
+                  type="button"
+                  class={s.carouselItem}
+                  classList={{ [s.selected]: i() === state.selectedGameIndex }}
+                  onClick={() => actions.setSelectedGameIndex(i())}
+                  aria-label={game.title}
+                >
+                  <img
+                    src={game.coverUrl ?? '/default-cover.png'}
+                    alt={game.title}
+                    loading="lazy"
+                  />
+                  <Show when={isFavorite(game.id)}>
+                    <span class={s.favorite} data-testid="carousel-favorite">
+                      <Star size={16} fill="currentColor" />
+                    </span>
+                  </Show>
+                </button>
+              )}
+            </For>
+          </div>
+        </div>
+      </section>
+    </Show>
+  );
+}

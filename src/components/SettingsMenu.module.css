@@ -1,0 +1,393 @@
+/* backdropIn and dialogIn are defined globally in App.css */
+.backdrop {
+  position: fixed;
+  inset: 0;
+  background: var(--modal-backdrop-bg);
+  backdrop-filter: blur(var(--modal-backdrop-blur));
+  /*
+   * Sits above the in-game `PlayingView` overlay (--z-playing-view) so
+   * that picking Settings from the in-game menu layers the dialog on top
+   * of the dark playing-context backdrop instead of poking through to the
+   * carousel underneath. Stays below the ExitGameDialog (--z-exit-dialog)
+   * so the exit-confirmation always wins focus.
+   */
+  z-index: var(--z-settings);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  animation: backdropIn 180ms ease both;
+}
+
+/* ── Dialog shell ── */
+
+.contents {
+  display: contents;
+}
+
+.dialog {
+  background: var(--surface);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-xl);
+  padding: 2rem 1.5rem 1.4rem;
+  width: 32rem;
+  max-height: 80vh;
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  box-shadow: var(--shadow-pop);
+  overflow: hidden;
+  animation: dialogIn 260ms var(--ease-out) both;
+}
+
+.dialogWide {
+  width: min(54rem, 88vw);
+  padding-left: 2.25rem;
+  padding-right: 2.25rem;
+}
+
+/* ── Titles & sub-header ── */
+
+/* Titles line up with the text of the rows below, which are inset by their
+   own padding. */
+.title {
+  font-size: 1.5rem;
+  font-weight: 800;
+  color: var(--text);
+  margin: 0 0 1rem 1rem;
+  letter-spacing: -0.03em;
+}
+
+.dialogWide .title {
+  margin-left: 0;
+}
+
+.subHeader {
+  display: flex;
+  align-items: center;
+  gap: 0.85rem;
+  margin: 0 0 1rem 0.6rem;
+}
+
+.dialogWide .subHeader {
+  margin-left: 0;
+  padding-bottom: 1.1rem;
+  border-bottom: 1px solid var(--hairline);
+}
+
+.subHeader .title {
+  margin-left: 0;
+}
+
+.subHeader .title {
+  margin-bottom: 0;
+}
+
+.backBtn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 2.1rem;
+  height: 2.1rem;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: var(--surface-inset);
+  color: var(--text-2);
+  font-family: inherit;
+  font-size: 1.05rem;
+  line-height: 1;
+}
+
+/* ── Main menu list ── */
+
+.menuList {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+}
+
+.menuItem {
+  display: flex;
+  align-items: center;
+  gap: 0.9rem;
+  padding: 0.85rem 1rem;
+  border: none;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--text-2);
+  font-family: inherit;
+  font-size: 1.02rem;
+  font-weight: 600;
+  width: 100%;
+  text-align: left;
+  transition:
+    background 140ms ease,
+    color 140ms ease;
+}
+
+.menuItemFocused {
+  background: var(--focus-bg);
+  color: var(--focus-fg);
+}
+
+.menuIcon {
+  width: 1.4rem;
+  height: 1.4rem;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.menuIcon svg {
+  width: 100%;
+  height: 100%;
+}
+
+/* ── Markdown content ── */
+
+.markdownBody {
+  overflow-y: auto;
+  flex: 1;
+  min-height: 0;
+  max-height: calc(80vh - 12rem);
+  color: rgba(255, 255, 255, 0.8);
+  font-size: 0.95rem;
+  line-height: 1.6;
+  scrollbar-width: none;
+}
+
+.markdownBody::-webkit-scrollbar {
+  display: none;
+}
+
+.markdownBody h1 {
+  font-size: 1.6rem;
+  font-weight: 800;
+  letter-spacing: -0.03em;
+  color: var(--text);
+  margin: 0 0 0.75rem;
+}
+
+.markdownBody h2 {
+  font-size: 1.15rem;
+  font-weight: 700;
+  letter-spacing: -0.015em;
+  color: var(--text);
+  margin: 1.5rem 0 0.5rem;
+}
+
+.markdownBody h3 {
+  font-size: 1rem;
+  font-weight: 700;
+  color: var(--text);
+  margin: 1rem 0 0.4rem;
+}
+
+.markdownBody p {
+  margin: 0 0 0.75rem;
+}
+
+.markdownBody ul,
+.markdownBody ol {
+  padding-left: 1.5rem;
+  margin: 0 0 0.75rem;
+}
+
+.markdownBody li {
+  margin-bottom: 0.3rem;
+}
+
+.markdownBody strong {
+  color: #fff;
+  font-weight: 600;
+}
+
+.markdownBody hr {
+  border: none;
+  border-top: 1px solid var(--hairline);
+  margin: 1.25rem 0;
+}
+
+.markdownBody table {
+  border-collapse: collapse;
+  width: 100%;
+  margin: 0 0 0.75rem;
+  font-size: 0.875rem;
+}
+
+.markdownBody th {
+  text-align: left;
+  color: var(--text-3);
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  padding: 0.5rem 0.75rem;
+  border-bottom: 1px solid var(--hairline);
+}
+
+.markdownBody td {
+  padding: 0.55rem 0.75rem;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+}
+
+.markdownBody code {
+  font-family: ui-monospace, monospace;
+  font-size: 0.875em;
+  background: var(--surface-inset);
+  border-radius: 0.3rem;
+  padding: 0.05rem 0.35rem;
+  color: var(--text);
+}
+
+/* Links are inert in the kiosk webview: they read as names, not as something
+   to press. */
+.markdownBody a {
+  color: var(--text);
+  font-weight: 600;
+  text-decoration: none;
+}
+
+/*
+ * One licence section per dependency category (Assets / JS / Rust).
+ * The section box gives them a little breathing room without leaning on
+ * extra `<hr>`s; the `>` selectors keep the rule tight to the immediate
+ * children so the inner table's own `<tr>` borders are untouched.
+ */
+.licenseSection {
+  margin-bottom: 1.25rem;
+}
+.licenseSection > h2 {
+  margin-bottom: 0.5rem;
+}
+
+/* ── Preferences ── */
+
+.prefList {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  margin-bottom: 0.5rem;
+}
+
+/*
+ * 4-column grid: [label flex] [‹ fixed] [value fixed] [› fixed]
+ * Both rows share the same template so buttons always align.
+ */
+.prefRow {
+  display: grid;
+  grid-template-columns: 1fr 2.25rem 8rem 2.25rem;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.7rem 0.6rem 0.7rem 1rem;
+  border-radius: var(--radius-md);
+  color: var(--text-2);
+  transition:
+    background 140ms ease,
+    color 140ms ease;
+}
+
+.prefRowFocused {
+  background: var(--focus-bg);
+  color: var(--focus-fg);
+}
+
+.prefLabel {
+  font-size: 1.02rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.prefValue {
+  font-size: 1rem;
+  font-weight: 600;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* The arrows only show on the focused row: they are what left/right does. */
+.arrowBtn {
+  background: transparent;
+  border: none;
+  border-radius: 50%;
+  color: inherit;
+  font-family: inherit;
+  font-size: 1.3rem;
+  line-height: 1;
+  width: 2.1rem;
+  height: 2.1rem;
+  padding: 0 0 0.15rem;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  justify-self: center;
+  opacity: 0;
+  transition: opacity 140ms ease;
+}
+
+.prefRowFocused .arrowBtn {
+  background: rgba(11, 12, 15, 0.08);
+  opacity: 1;
+}
+
+/* ── Confirm dialog ── */
+
+.confirmText {
+  color: var(--text-2);
+  font-size: 1rem;
+  font-weight: 500;
+  line-height: 1.55;
+  margin: -0.25rem 1rem 1.5rem;
+}
+
+.confirmButtons {
+  display: flex;
+  gap: 0.75rem;
+  margin: 0 1rem 0.5rem;
+}
+
+.confirmBtn {
+  flex: 1 1 0;
+  padding: 0.9rem 1.5rem;
+  border: none;
+  border-radius: var(--radius-md);
+  background: var(--surface-inset);
+  color: var(--text-2);
+  font-family: inherit;
+  font-size: 1rem;
+  font-weight: 600;
+  transition:
+    background 140ms ease,
+    color 140ms ease,
+    transform 200ms var(--ease-out);
+}
+
+.confirmBtnFocused {
+  background: var(--focus-bg);
+  color: var(--focus-fg);
+  transform: scale(1.03);
+}
+
+/* ── Hint bar ── */
+
+.hints {
+  display: flex;
+  gap: 1.4rem;
+  justify-content: center;
+  margin: 1rem 1rem 0;
+  padding-top: 1rem;
+  border-top: 1px solid var(--hairline);
+  font-size: 0.76rem;
+  font-weight: 500;
+  color: var(--text-3);
+}
+
+.dialogWide .hints {
+  margin-left: 0;
+  margin-right: 0;
+}

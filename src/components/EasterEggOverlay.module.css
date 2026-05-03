@@ -1,0 +1,11 @@
+.overlay {
+  position: fixed;
+  inset: 0;
+  background: #000;
+  z-index: var(--z-easter-egg);
+}
+
+.stage {
+  width: 100%;
+  height: 100%;
+}

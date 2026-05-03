@@ -1,0 +1,525 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// UNIT-F-07 - store reducers. Renders LauncherStoreProvider once via
+// @solidjs/testing-library, then exercises every documented mutation.
+
+import { render } from '@solidjs/testing-library';
+import { describe, expect, it } from 'vitest';
+import { locale, setLocale } from '../i18n';
+import { launchOption, makeGame } from '../test-utils';
+import { type Category, DEFAULT_UI_CONFIG, type Game } from '../types';
+import {
+  ALL_GAMES_CATEGORY_ID,
+  canShowSlideshow,
+  categoryGames,
+  FAVORITES_CATEGORY_ID,
+  LauncherStoreProvider,
+  slideshowGames,
+  useLauncherStore,
+  withFavorites,
+} from './index';
+
+const makeGames = (): Game[] => [
+  {
+    id: 'celeste',
+    title: 'Celeste',
+    developer: 'Maddy',
+    players: '1',
+    country: ['CA'],
+    releaseDate: '2018',
+    screenshotUrls: [],
+    launchOptions: [
+      {
+        label: null,
+        description: null,
+        imageUrl: null,
+        personalSave: false,
+        type: 'steam',
+        appId: 504230,
+      },
+    ],
+    controllerLayout: {},
+    description: ['x'],
+  },
+  {
+    id: 'hk',
+    title: 'Hollow Knight',
+    developer: 'Team Cherry',
+    players: '1',
+    country: ['AU'],
+    releaseDate: '2017',
+    screenshotUrls: ['game-asset://games/hk/s1.jpg', 'game-asset://games/hk/s2.jpg'],
+    launchOptions: [
+      {
+        label: null,
+        description: null,
+        imageUrl: null,
+        personalSave: false,
+        type: 'steam',
+        appId: 367520,
+      },
+    ],
+    controllerLayout: {},
+    description: ['x'],
+  },
+];
+
+const makeCategories = (): Category[] => [
+  { id: 'arcade', label: 'Arcade', gameIds: ['celeste', 'celeste2'] },
+  { id: 'rpg', label: 'RPG', gameIds: ['hk'] },
+];
+
+// Helper: mount the provider and yank the store handle out via a probe.
+function mountStore() {
+  let storeRef: ReturnType<typeof useLauncherStore> | undefined;
+  function Probe() {
+    storeRef = useLauncherStore();
+    return null;
+  }
+  render(() => (
+    <LauncherStoreProvider>
+      <Probe />
+    </LauncherStoreProvider>
+  ));
+  if (!storeRef) throw new Error('store probe failed');
+  return storeRef;
+}
+
+describe('LauncherStore categories', () => {
+  it('filteredGames follows the category list order and skips unknown ids', () => {
+    const [state, actions] = mountStore();
+    actions.setData(makeGames(), [{ id: 'mix', label: 'Mix', gameIds: ['hk', 'nope', 'celeste'] }]);
+    expect(actions.filteredGames().map((g) => g.id)).toEqual(['hk', 'celeste']);
+    expect(categoryGames(state, 'mix').map((g) => g.id)).toEqual(['hk', 'celeste']);
+    expect(categoryGames(state, 'missing')).toEqual([]);
+  });
+
+  it('a game can be listed in several categories', () => {
+    const [, actions] = mountStore();
+    actions.setData(makeGames(), [
+      { id: 'all', label: 'All', gameIds: ['celeste', 'hk'] },
+      { id: 'rpg', label: 'RPG', gameIds: ['hk'] },
+    ]);
+    expect(actions.filteredGames().map((g) => g.id)).toEqual(['celeste', 'hk']);
+    actions.navigateCategory('next');
+    expect(actions.filteredGames().map((g) => g.id)).toEqual(['hk']);
+  });
+
+  it('selectGameById stays on the current tab when the game is listed there', () => {
+    const [state, actions] = mountStore();
+    actions.setData(makeGames(), [
+      { id: 'rpg', label: 'RPG', gameIds: ['hk'] },
+      { id: 'all', label: 'All', gameIds: ['celeste', 'hk'] },
+    ]);
+    actions.setSelectedCategory('all');
+    actions.selectGameById('hk');
+    expect(state.selectedCategoryId).toBe('all');
+    expect(state.selectedGameIndex).toBe(1);
+  });
+
+  it('selectGameById ignores a game that is in no category', () => {
+    const [state, actions] = mountStore();
+    actions.setData(makeGames(), [{ id: 'rpg', label: 'RPG', gameIds: ['hk'] }]);
+    actions.selectGameById('celeste');
+    expect(state.selectedCategoryId).toBe('rpg');
+    expect(state.selectedGameIndex).toBe(0);
+  });
+
+  it('synthesises an "All games" tab sorted by title when no categories are configured', () => {
+    setLocale('en');
+    const [state, actions] = mountStore();
+    actions.setData(makeGames(), []);
+    expect(state.categories).toEqual([
+      { id: ALL_GAMES_CATEGORY_ID, label: 'All games', gameIds: ['celeste', 'hk'] },
+    ]);
+    expect(state.selectedCategoryId).toBe(ALL_GAMES_CATEGORY_ID);
+  });
+
+  it('does not synthesise a tab when there are no games either', () => {
+    const [state, actions] = mountStore();
+    actions.setData([], []);
+    expect(state.categories).toEqual([]);
+  });
+
+  it('slideshowGames leaves out games that are in no category', () => {
+    const [state, actions] = mountStore();
+    actions.setData(makeGames(), [{ id: 'rpg', label: 'RPG', gameIds: ['hk'] }]);
+    expect(slideshowGames(state).map((g) => g.id)).toEqual(['hk']);
+  });
+});
+
+describe('LauncherStore launch picker', () => {
+  const multi = (): Game =>
+    makeGame({
+      id: 'multi',
+      launchOptions: [launchOption({ label: 'A' }), launchOption({ label: 'B' }), launchOption()],
+    });
+
+  function mountWithMulti() {
+    const store = mountStore();
+    store[1].setData(
+      [multi(), makeGame({ id: 'single' })],
+      [{ id: 'c', label: 'C', gameIds: ['multi', 'single'] }],
+    );
+    return store;
+  }
+
+  it('opens on a multi-option game and wraps left/right', () => {
+    const [state, actions] = mountWithMulti();
+    actions.openLaunchPicker();
+    expect(state.launchPickerOpen).toBe(true);
+    expect(state.selectedLaunchOptionIndex).toBe(0);
+    actions.navigateLaunchOption('left');
+    expect(state.selectedLaunchOptionIndex).toBe(2);
+    actions.navigateLaunchOption('right');
+    expect(state.selectedLaunchOptionIndex).toBe(0);
+    actions.closeLaunchPicker();
+    expect(state.launchPickerOpen).toBe(false);
+  });
+
+  it('never opens for a single-option game', () => {
+    const [state, actions] = mountWithMulti();
+    actions.navigateCarousel('right');
+    actions.openLaunchPicker();
+    expect(state.launchPickerOpen).toBe(false);
+  });
+
+  it('ignores navigation while closed', () => {
+    const [state, actions] = mountWithMulti();
+    actions.navigateLaunchOption('right');
+    expect(state.selectedLaunchOptionIndex).toBe(0);
+  });
+
+  it('closes whenever the selected game changes', () => {
+    const [state, actions] = mountWithMulti();
+    actions.openLaunchPicker();
+    actions.navigateLaunchOption('right');
+    actions.navigateCarousel('right');
+    expect(state.launchPickerOpen).toBe(false);
+    expect(state.selectedLaunchOptionIndex).toBe(0);
+
+    actions.selectGameById('multi');
+    actions.openLaunchPicker();
+    actions.setOnlyGameId('single');
+    expect(state.launchPickerOpen).toBe(false);
+  });
+
+  it('setLaunchingGame records the option and clears it with the game', () => {
+    const [state, actions] = mountWithMulti();
+    actions.setLaunchingGame(multi(), 2, 3);
+    expect(state.launchingOptionIndex).toBe(2);
+    expect(state.launchingSlot).toBe(3);
+    actions.setLaunchingGame(null);
+    expect(state.launchingGame).toBeNull();
+    expect(state.launchingOptionIndex).toBe(0);
+    expect(state.launchingSlot).toBeNull();
+  });
+
+  const personal = (): Game =>
+    makeGame({
+      id: 'ico',
+      launchOptions: [
+        launchOption({ label: 'Play', type: 'pcsx2', isoPath: '/g/ico.iso' }),
+        launchOption({ type: 'pcsx2', isoPath: '/g/ico.iso', personalSave: true }),
+      ],
+    });
+  const ada = { id: 'u1', name: 'Ada', image: null };
+
+  it('walks the slot tiles of a personal-save option and keeps its focus across sign-in / out', () => {
+    const [state, actions] = mountStore();
+    actions.setData([personal()], [{ id: 'c', label: 'C', gameIds: ['ico'] }]);
+    actions.openLaunchPicker();
+    expect(state.launchPickerOpen).toBe(false);
+    actions.setPlayer({ enabled: true, personalSaves: true });
+    actions.openLaunchPicker();
+    actions.navigateLaunchOption('right');
+    expect(actions.currentLaunchTiles()[state.selectedLaunchOptionIndex].signIn).toBe(true);
+
+    actions.setPlayer({ info: ada });
+    expect(state.launchPickerOpen).toBe(true);
+    expect(actions.currentLaunchTiles()).toHaveLength(4);
+    expect(actions.currentLaunchTiles()[state.selectedLaunchOptionIndex].slot).toBe(1);
+    actions.navigateLaunchOption('right');
+    actions.navigateLaunchOption('right');
+    expect(actions.currentLaunchTiles()[state.selectedLaunchOptionIndex].slot).toBe(3);
+    actions.navigateLaunchOption('right');
+    expect(state.selectedLaunchOptionIndex).toBe(0);
+
+    actions.navigateLaunchOption('left');
+    actions.setPlayer({ info: null });
+    expect(actions.currentLaunchTiles()).toHaveLength(2);
+    expect(state.selectedLaunchOptionIndex).toBe(1);
+  });
+});
+
+describe('LauncherStore ui config', () => {
+  it('setUiConfig applies the configured language', () => {
+    const [, actions] = mountStore();
+    actions.setUiConfig({ ...DEFAULT_UI_CONFIG, language: 'fr' });
+    expect(locale()).toBe('fr');
+    actions.setUiConfig({ ...DEFAULT_UI_CONFIG, language: 'klingon' });
+    expect(locale()).toBe('en');
+  });
+});
+
+describe('LauncherStore reducers', () => {
+  it('setData keeps the configured category order and snaps selection to the first', () => {
+    const [state, actions] = mountStore();
+    actions.setData(makeGames(), makeCategories());
+    expect(state.categories.map((c) => c.id)).toEqual(['arcade', 'rpg']);
+    expect(state.selectedCategoryId).toBe('arcade');
+    expect(state.selectedGameIndex).toBe(0);
+  });
+
+  it('navigateCarousel wraps around within the current category', () => {
+    const [state, actions] = mountStore();
+    actions.setData(
+      [
+        ...makeGames(),
+        {
+          id: 'celeste2',
+          title: 'Celeste II',
+          developer: 'Maddy',
+          players: '1',
+          country: ['CA'],
+          releaseDate: '2024',
+          screenshotUrls: [],
+          launchOptions: [
+            {
+              label: null,
+              description: null,
+              imageUrl: null,
+              personalSave: false,
+              type: 'steam',
+              appId: 600000,
+            },
+          ],
+          controllerLayout: {},
+          description: ['x'],
+        },
+      ],
+      makeCategories(),
+    );
+    // selectedCategoryId is 'arcade'; two arcade games.
+    expect(state.selectedGameIndex).toBe(0);
+    actions.navigateCarousel('right');
+    expect(state.selectedGameIndex).toBe(1);
+    actions.navigateCarousel('right'); // wraps
+    expect(state.selectedGameIndex).toBe(0);
+    actions.navigateCarousel('left'); // wraps the other way
+    expect(state.selectedGameIndex).toBe(1);
+  });
+
+  it('navigateCategory cycles categories and resets selection', () => {
+    const [state, actions] = mountStore();
+    actions.setData(makeGames(), makeCategories());
+    expect(state.selectedCategoryId).toBe('arcade');
+    actions.navigateCategory('next');
+    expect(state.selectedCategoryId).toBe('rpg');
+    expect(state.selectedGameIndex).toBe(0);
+    actions.navigateCategory('next'); // wraps
+    expect(state.selectedCategoryId).toBe('arcade');
+  });
+
+  it('navigateCategory is a no-op while onlyGameId is set (LOCK)', () => {
+    const [state, actions] = mountStore();
+    actions.setData(makeGames(), makeCategories());
+    actions.setOnlyGameId('celeste');
+    actions.navigateCategory('next');
+    expect(state.selectedCategoryId).toBe('arcade');
+  });
+
+  it('navigateCategory is a no-op while lockedCategoryId is set', () => {
+    const [state, actions] = mountStore();
+    actions.setData(makeGames(), makeCategories());
+    actions.setLockedCategoryId('rpg');
+    expect(state.selectedCategoryId).toBe('rpg');
+    actions.navigateCategory('next');
+    expect(state.selectedCategoryId).toBe('rpg');
+  });
+
+  it('selectGameById switches category when needed', () => {
+    const [state, actions] = mountStore();
+    actions.setData(makeGames(), makeCategories());
+    expect(state.selectedCategoryId).toBe('arcade');
+    actions.selectGameById('hk');
+    expect(state.selectedCategoryId).toBe('rpg');
+    // selectedGameIndex is now the position of 'hk' inside the rpg-filtered list.
+    expect(state.selectedGameIndex).toBe(0);
+  });
+
+  // Regression: the idle slideshow used to be able to hand `selectGameById`
+  // a game from a category the operator had locked away over MQTT, and the
+  // carousel would happily switch to it - launching included.
+  it('selectGameById refuses to leave a locked category', () => {
+    const [state, actions] = mountStore();
+    actions.setData(makeGames(), makeCategories());
+    actions.setLockedCategoryId('rpg');
+    actions.selectGameById('celeste'); // arcade - outside the lock
+    expect(state.selectedCategoryId).toBe('rpg');
+    expect(state.selectedGameIndex).toBe(0);
+  });
+
+  it('selectGameById still selects within the locked category', () => {
+    const [state, actions] = mountStore();
+    actions.setData(makeGames(), makeCategories());
+    actions.setLockedCategoryId('rpg');
+    actions.selectGameById('hk');
+    expect(state.selectedCategoryId).toBe('rpg');
+    expect(state.selectedGameIndex).toBe(0);
+  });
+
+  it('selectGameById is a partial no-op in only-game mode (just resets screenshot)', () => {
+    const [state, actions] = mountStore();
+    actions.setData(makeGames(), makeCategories());
+    actions.setOnlyGameId('celeste');
+    const beforeCat = state.selectedCategoryId;
+    actions.selectGameById('hk');
+    expect(state.selectedCategoryId).toBe(beforeCat);
+    expect(state.selectedScreenshotIndex).toBe(0);
+  });
+
+  it('navigateScreenshot wraps within screenshotUrls', () => {
+    const [state, actions] = mountStore();
+    actions.setData(makeGames(), makeCategories());
+    actions.selectGameById('hk');
+    expect(state.selectedScreenshotIndex).toBe(0);
+    actions.navigateScreenshot('down');
+    expect(state.selectedScreenshotIndex).toBe(1);
+    actions.navigateScreenshot('down');
+    expect(state.selectedScreenshotIndex).toBe(0); // wraps
+    actions.navigateScreenshot('up');
+    expect(state.selectedScreenshotIndex).toBe(1); // wraps the other way
+  });
+
+  it('setLockedCategoryId snaps to that category and resets selection', () => {
+    const [state, actions] = mountStore();
+    actions.setData(makeGames(), makeCategories());
+    actions.setLockedCategoryId('rpg');
+    expect(state.lockedCategoryId).toBe('rpg');
+    expect(state.selectedCategoryId).toBe('rpg');
+    expect(state.selectedGameIndex).toBe(0);
+  });
+
+  it('setGameRunning updates both flag and runningGameId', () => {
+    const [state, actions] = mountStore();
+    actions.setGameRunning(true, 'celeste');
+    expect(state.gameRunning).toBe(true);
+    expect(state.runningGameId).toBe('celeste');
+    actions.setGameRunning(false);
+    expect(state.gameRunning).toBe(false);
+    expect(state.runningGameId).toBeNull();
+  });
+
+  it('adjustControllerCount clamps at 0', () => {
+    const [state, actions] = mountStore();
+    actions.adjustControllerCount(2);
+    expect(state.controllerCount).toBe(2);
+    actions.adjustControllerCount(-5);
+    expect(state.controllerCount).toBe(0);
+  });
+
+  it('slideshowGames spans every category by default', () => {
+    const [state, actions] = mountStore();
+    actions.setData(makeGames(), makeCategories());
+    expect(slideshowGames(state).map((g) => g.id)).toEqual(['celeste', 'hk']);
+  });
+
+  it('slideshowGames is scoped to the locked category', () => {
+    const [state, actions] = mountStore();
+    actions.setData(makeGames(), makeCategories());
+    actions.setLockedCategoryId('rpg');
+    expect(slideshowGames(state).map((g) => g.id)).toEqual(['hk']);
+  });
+
+  it('slideshowGames is scoped to the only-game id', () => {
+    const [state, actions] = mountStore();
+    actions.setData(makeGames(), makeCategories());
+    actions.setOnlyGameId('celeste');
+    expect(slideshowGames(state).map((g) => g.id)).toEqual(['celeste']);
+  });
+
+  it('canShowSlideshow gates lock, only-game and an empty locked category', () => {
+    const [state, actions] = mountStore();
+    actions.setData(makeGames(), makeCategories());
+    expect(canShowSlideshow(state)).toBe(true);
+
+    actions.setLocked(true);
+    expect(canShowSlideshow(state)).toBe(false);
+    actions.setLocked(false);
+
+    actions.setOnlyGameId('celeste');
+    expect(canShowSlideshow(state)).toBe(false);
+    actions.setOnlyGameId(null);
+
+    actions.setLockedCategoryId('rpg');
+    expect(canShowSlideshow(state)).toBe(true);
+    actions.setData([], makeCategories());
+    expect(canShowSlideshow(state)).toBe(false);
+  });
+
+  it('exposes window.__APP_STATE__ in DEV', () => {
+    mountStore();
+    expect((window as unknown as { __APP_STATE__?: unknown }).__APP_STATE__).toBeDefined();
+    expect((window as unknown as { __APP_ACTIONS__?: unknown }).__APP_ACTIONS__).toBeDefined();
+  });
+});
+
+describe('Favourites category', () => {
+  const ada = { id: 'u1', name: 'Ada', image: null };
+
+  it('withFavorites puts the installed, listed favourites first in the player order', () => {
+    const base = makeCategories();
+    expect(withFavorites(base, null, 'Favourites')).toBe(base);
+    expect(withFavorites(base, [], 'Favourites')).toBe(base);
+    expect(withFavorites(base, ['unknown'], 'Favourites')).toBe(base);
+    expect(withFavorites(base, ['hk', 'unknown', 'celeste', 'hk'], 'Favourites')[0]).toEqual({
+      id: FAVORITES_CATEGORY_ID,
+      label: 'Favourites',
+      gameIds: ['hk', 'celeste'],
+    });
+  });
+
+  it('appears first when a player with favourites signs in and goes on sign-out', () => {
+    setLocale('en');
+    const [state, actions] = mountStore();
+    actions.setData(makeGames(), makeCategories());
+    actions.setPlayer({ favorites: ['hk'] });
+    expect(state.categories.map((c) => c.id)).toEqual(['arcade', 'rpg']);
+
+    actions.setPlayer({ info: ada, favorites: ['hk'] });
+    expect(state.categories.map((c) => c.id)).toEqual([FAVORITES_CATEGORY_ID, 'arcade', 'rpg']);
+    expect(state.categories[0].label).toBe('Favourites');
+    expect(state.selectedCategoryId).toBe('arcade');
+
+    actions.setSelectedCategory(FAVORITES_CATEGORY_ID);
+    expect(actions.filteredGames().map((g) => g.id)).toEqual(['hk']);
+
+    actions.setPlayer({ info: null, favorites: [] });
+    expect(state.categories.map((c) => c.id)).toEqual(['arcade', 'rpg']);
+    expect(state.selectedCategoryId).toBe('arcade');
+  });
+
+  it('follows favourite changes and keeps the selection inside the list', () => {
+    const [state, actions] = mountStore();
+    actions.setData(makeGames(), [{ id: 'all', label: 'All', gameIds: ['celeste', 'hk'] }]);
+    actions.setPlayer({ info: ada, favorites: ['celeste', 'hk'] });
+    actions.setSelectedCategory(FAVORITES_CATEGORY_ID);
+    actions.navigateCarousel('right');
+    expect(actions.currentGame()?.id).toBe('hk');
+
+    actions.setPlayer({ favorites: ['celeste'] });
+    expect(state.selectedCategoryId).toBe(FAVORITES_CATEGORY_ID);
+    expect(actions.currentGame()?.id).toBe('celeste');
+
+    actions.setPlayer({ favorites: [] });
+    expect(state.categories.map((c) => c.id)).toEqual(['all']);
+    expect(state.selectedCategoryId).toBe('all');
+  });
+
+  it('survives a library reload', () => {
+    const [state, actions] = mountStore();
+    actions.setPlayer({ info: ada, favorites: ['hk'] });
+    actions.setData(makeGames(), makeCategories());
+    expect(state.categories[0].id).toBe(FAVORITES_CATEGORY_ID);
+  });
+});

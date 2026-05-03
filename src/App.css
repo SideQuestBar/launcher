@@ -1,0 +1,230 @@
+/* ─── Launcher variables ──────────────────────────────────────────────────── */
+:root {
+  --bottombar-h: 3.25rem;
+  /* Horizontal page margin: the hero text, the category tabs, the selected
+     carousel tile and the bottom bar all start on this line. */
+  --page-x: 3rem;
+
+  /* Palette. `--bg-rgb` is the near-black the background scrims fade to;
+     surfaces are the opaque dialog panels, glass the small floating chrome. */
+  --bg: #08090c;
+  --bg-rgb: 8, 9, 12;
+  --surface: #15171c;
+  --surface-inset: rgba(255, 255, 255, 0.06);
+  --glass-bg: rgba(14, 15, 19, 0.6);
+  --glass-blur: blur(24px) saturate(1.5);
+  --hairline: rgba(255, 255, 255, 0.09);
+  --text: rgba(255, 255, 255, 0.96);
+  --text-2: rgba(255, 255, 255, 0.68);
+  --text-3: rgba(255, 255, 255, 0.42);
+  --accent: #eb5e41;
+  --danger: #ff5247;
+  --warning: #ffb86b;
+  --gold: #ffc94d;
+  /* The focused control of a menu or dialog: a solid light fill, readable
+     from across the room. */
+  --focus-bg: #f3f4f6;
+  --focus-fg: #0b0c0f;
+
+  --radius-xl: 1.75rem;
+  --radius-lg: 1.1rem;
+  --radius-md: 0.8rem;
+  --radius-sm: 0.5rem;
+  --shadow-pop: 0 2rem 6rem rgba(0, 0, 0, 0.65);
+
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-in-out: cubic-bezier(0.4, 0, 0.2, 1);
+  --bg-fade: 500ms ease;
+
+  /* Carousel tiles (games and launch options): the selected tile grows from
+     --tile to --tile-selected. */
+  --tile: 9.5rem;
+  --tile-selected: 12.5rem;
+  --tile-gap: 0.9rem;
+
+  /* User-tunable UI scale (ui.uiScale in config.yaml). 1.0 = default; bumped
+     by the store on launch and clamped to 0.5–2.0. Multiplies the responsive
+     base font-size below, so every rem-based dimension scales with it. */
+  --ui-scale: 1;
+
+  /* Z-index scale for full-screen overlay layers. Two bands: <100 for
+     overlays that live inside the main view (media viewer, notch, easter
+     egg, idle prompt, boot loading screen); 9000+ for in-game / system
+     layers that must cover the whole main view (playing view, bottom bar,
+     settings, exit confirmation, lock). Local stacking inside a component
+     (z-index 0/1/-1 …) stays hardcoded in its module. */
+  --z-media-overlay: 40;
+  --z-launch-picker: 45;
+  --z-account-panel: 46;
+  --z-player-badge: 48;
+  --z-top-notch: 50;
+  --z-easter-egg: 90;
+  --z-idle-overlay: 95;
+  --z-loading: 100;
+  --z-playing-view: 9000;
+  --z-bottombar: 9001;
+  --z-settings: 9200;
+  --z-player-notice: 9300;
+  --z-exit-dialog: 9500;
+  --z-lock-overlay: 9999;
+}
+
+/* ─── TV-scale base ─────────────────────────────────────────────────────────── */
+html {
+  /* At 1920px → ~18px; at 3840px (4K) → capped at 20px; floor 12px.
+     The whole expression is multiplied by --ui-scale (default 1). */
+  font-size: calc(clamp(12px, 0.95vw, 20px) * var(--ui-scale));
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+  margin: 0;
+}
+
+body {
+  font-family: Inter, system-ui, -apple-system, "Segoe UI", sans-serif;
+  background: var(--bg);
+  color: var(--text);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+  overflow: hidden;
+  user-select: none;
+  -webkit-user-drag: none;
+  /* Hide any cursor the OS still draws over the launcher window - some
+     compositors keep showing one even when the system-wide cursor is
+     hidden. The launcher is controller-driven; no cursor should ever
+     appear on top of it. */
+  cursor: none;
+}
+
+/* Disable all focus outlines - controller nav drives state directly */
+*:focus {
+  outline: none;
+}
+
+/*
+ * Disable all mouse interaction. The launcher is intended to be driven
+ * by a gamepad or keyboard only; the cursor is hidden by the OS but on
+ * some compositors stale hover state still triggers `:hover` rules
+ * (highlighted buttons, tinted carousel covers, etc.) that don't
+ * correspond to any controller input. Setting `pointer-events: none`
+ * on every element short-circuits hover detection entirely AND
+ * suppresses the unused click handlers, which only existed as a mouse
+ * fallback. Controller and keyboard input are dispatched as Tauri
+ * events - they don't go through DOM pointer events, so this is a
+ * no-op for the actual navigation paths.
+ *
+ * Scoped to descendants of #root so dev-only overlays (HMR error
+ * cards, etc.) injected outside the app root keep working.
+ */
+#root,
+#root * {
+  /* biome-ignore lint/complexity/noImportantStyles: must beat any component-level pointer-events/cursor rule - the launcher is controller/keyboard-driven and mouse interaction is disabled app-wide */
+  pointer-events: none !important;
+  /* biome-ignore lint/complexity/noImportantStyles: must beat any component-level pointer-events/cursor rule - the launcher is controller/keyboard-driven and mouse interaction is disabled app-wide */
+  cursor: none !important;
+}
+
+/* ─── Root layout ───────────────────────────────────────────────────────────── */
+#root {
+  display: grid;
+  grid-template-rows: 1fr auto var(--bottombar-h);
+  grid-template-columns: 1fr;
+  min-height: 100vh;
+  padding: 0;
+  isolation: isolate;
+  overflow: hidden;
+}
+
+/*
+ * Top-level wrapper for App.tsx's render. `display: contents` removes
+ * the element from the box tree so the #root grid still treats its
+ * grand-children as direct grid items. Exists only because the project
+ * convention forbids JSX fragments at component-return positions.
+ */
+.appRoot {
+  display: contents;
+}
+
+/* ─── Shared keyframes ───────────────────────────────────────────────────────
+ * Defined globally so per-module CSS files can reference them via
+ * `animation: fadeIn …` without each one re-declaring the same keyframe.
+ * CSS-modules' default lookup falls through to global names when a name
+ * isn't defined inside the module. Keep names short and generic.
+ */
+@keyframes fadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes backdropIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes pulse {
+  0%,
+  100% {
+    opacity: 0.85;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+@keyframes dialogIn {
+  from {
+    opacity: 0;
+    transform: translateY(0.75rem) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes contentIn {
+  from {
+    opacity: 0;
+    transform: translateY(1rem);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes bounce {
+  0%,
+  80%,
+  100% {
+    transform: scale(0.6);
+    opacity: 0.3;
+  }
+  40% {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+
+/* ─── Shared modal styles ───────────────────────────────────────────────────
+ * Custom properties for the dark, blurred backdrop used by every modal /
+ * dialog overlay. Components set `background: var(--modal-backdrop-bg)`
+ * and `backdrop-filter: blur(var(--modal-backdrop-blur))` to opt in.
+ * The blur is a nicety: WebKitGTK drops backdrop-filter without accelerated
+ * compositing, so every backdrop must be dark enough to work without it.
+ */
+:root {
+  --modal-backdrop-bg: rgba(var(--bg-rgb), 0.84);
+  --modal-backdrop-blur: 18px;
+}

@@ -1,0 +1,107 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+import { createMemo, For, Show } from 'solid-js';
+import { locale, t } from '../i18n';
+import type { LaunchTile } from '../lib/launchTiles';
+import type { Game, LaunchOption } from '../types';
+import s from './LaunchOptionsPicker.module.css';
+
+interface Props {
+  game: Game;
+  tiles: LaunchTile[];
+  selectedIndex: number;
+  /** Mouse / touch: activate the clicked tile. */
+  onLaunch: (index: number) => void;
+}
+
+export function launchOptionLabel(option: LaunchOption, index: number): string {
+  return option.label ?? t('launchOptions.optionFallback', { n: String(index + 1) });
+}
+
+/** "My save 2" for a slot of the player's memory cards. */
+export function personalSlotLabel(slot: number): string {
+  return t('launchOptions.personalSlot', { n: String(slot) });
+}
+
+export function launchTileLabel(tile: LaunchTile): string {
+  if (tile.slot !== null) return personalSlotLabel(tile.slot);
+  if (tile.signIn) return tile.option.label ?? t('launchOptions.personalSaves');
+  return launchOptionLabel(tile.option, tile.optionIndex);
+}
+
+function slotStatus(tile: LaunchTile): string {
+  if (!tile.filled) return t('launchOptions.emptySlot');
+  const date = tile.savedAt ? new Date(tile.savedAt) : null;
+  if (!date || Number.isNaN(date.getTime())) return t('launchOptions.savedSlot');
+  return t('launchOptions.savedOn', {
+    date: date.toLocaleDateString(locale(), { day: 'numeric', month: 'short', year: 'numeric' }),
+  });
+}
+
+/**
+ * Secondary carousel of a game's launch options, shown over the game
+ * carousel when the game has more than one tile (a personal-save option
+ * shows one tile per memory-card slot of the signed-in player). Input is
+ * routed by `dispatchAction` (left/right, A, B / up); this component only
+ * renders.
+ */
+export default function LaunchOptionsPicker(props: Props) {
+  const focused = createMemo(() => props.tiles[props.selectedIndex]);
+
+  const translateX = createMemo(
+    () => `calc(${-props.selectedIndex} * (var(--tile) + var(--tile-gap)))`,
+  );
+
+  return (
+    <section class={s.picker} aria-label={t('launchOptions.title')}>
+      <header class={s.header}>
+        <span class={s.heading}>{t('launchOptions.title')}</span>
+        <span class={s.gameTitle}>{props.game.title}</span>
+      </header>
+
+      <div class={s.viewport}>
+        <div class={s.track} style={{ transform: `translateX(${translateX()})` }}>
+          <For each={props.tiles}>
+            {(tile, i) => (
+              <button
+                type="button"
+                class={s.tile}
+                classList={{ [s.selected]: i() === props.selectedIndex }}
+                aria-current={i() === props.selectedIndex}
+                onClick={() => props.onLaunch(i())}
+              >
+                <Show
+                  when={tile.option.imageUrl ?? props.game.coverUrl}
+                  fallback={
+                    <span class={s.tileNumber} aria-hidden="true">
+                      {tile.slot ?? i() + 1}
+                    </span>
+                  }
+                >
+                  {(src) => <img src={src()} alt="" loading="lazy" />}
+                </Show>
+                <span class={s.tileLabel}>
+                  {launchTileLabel(tile)}
+                  <Show when={tile.slot !== null}>
+                    <span class={s.tileMeta}>{slotStatus(tile)}</span>
+                  </Show>
+                </span>
+              </button>
+            )}
+          </For>
+        </div>
+      </div>
+
+      <div class={s.details}>
+        <Show when={focused()}>
+          {(tile) => (
+            <Show
+              when={tile().signIn ? t('launchOptions.signInForSaves') : tile().option.description}
+            >
+              {(text) => <p class={s.description}>{text()}</p>}
+            </Show>
+          )}
+        </Show>
+      </div>
+    </section>
+  );
+}

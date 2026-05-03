@@ -1,0 +1,516 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Boot-time apply of a staged deployment, run before the game library loads.
+//!
+//! The plan (which packages to replace, remove, keep) is written to
+//! `apply-journal.json` before `games/` is touched. Every step is idempotent
+//! and decided from what is on disk, so a launcher killed mid-apply finishes
+//! the same plan on the next boot:
+//!
+//! - **replace `id`**: if `pkgs/<id>` exists, move `games/<id>` (if any) to
+//!   `trash/<id>`, then move `pkgs/<id>` to `games/<id>`. If `pkgs/<id>` is
+//!   gone the package was already moved in.
+//! - **remove `id`**: move `games/<id>` to `trash/<id>` if it is still there.
+//!
+//! Moves are `rename(2)`s within the games filesystem (the staging area lives
+//! in `games/.remote-staging`); on `EXDEV` they fall back to copy + rename.
+//! Each package is swapped as one directory rename, so `games/<id>` is always
+//! either the complete old or the complete new package. Only once every step
+//! is done (and flushed) is `applied.json` written; then `staged.json`, the
+//! journal and the trash are removed.
+//!
+//! Packages not listed in the previous `applied.json` are never touched.
+
+use super::model::{
+    io_err, now_iso, read_json, remove_dir_all_if_exists, remove_file_durable, sanitize_rel_path,
+    syncfs, write_json_atomic, AppliedDeployment, ApplyJournal, PackageEntry, RemotePaths,
+    StagedDeployment,
+};
+use std::path::Path;
+
+/// Result of the boot-time apply step.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ApplyResult {
+    /// The deployment now in effect (the freshly applied one, or the one
+    /// applied at an earlier boot). `None` when nothing was ever applied.
+    pub applied: Option<AppliedDeployment>,
+    /// Revision applied during *this* boot, if any.
+    pub newly_applied: Option<String>,
+    /// Problem that stopped a staged deployment from being applied.
+    pub error: Option<String>,
+}
+
+/// Applies `staged.json` (or finishes an interrupted apply). Never fails the
+/// boot: errors are reported in [`ApplyResult::error`] and the launcher keeps
+/// running with whatever `games/` holds.
+pub fn apply_pending(paths: &RemotePaths) -> ApplyResult {
+    let applied: Option<AppliedDeployment> = match read_json(&paths.applied_json()) {
+        Ok(a) => a,
+        Err(e) => {
+            log::error!("remote: {e} - treating no package as managed");
+            None
+        }
+    };
+
+    let journal = match read_json::<ApplyJournal>(&paths.journal_json()) {
+        Ok(j) => j,
+        Err(e) => {
+            // A torn journal can't happen (atomic write); a corrupt one means
+            // someone edited it. Without it we can't know the plan, but every
+            // step is decided from disk, so rebuilding it from staged.json is
+            // safe.
+            log::error!("remote: {e} - rebuilding the apply plan");
+            None
+        }
+    };
+    let journal = match journal {
+        Some(j) => {
+            log::warn!(
+                "remote: finishing the interrupted apply of revision {}",
+                j.staged.deployment.revision
+            );
+            j
+        }
+        None => {
+            let staged = match read_json::<StagedDeployment>(&paths.staged_json()) {
+                Ok(Some(s)) => s,
+                Ok(None) => {
+                    return ApplyResult {
+                        applied,
+                        newly_applied: None,
+                        error: None,
+                    }
+                }
+                Err(e) => {
+                    let _ = remove_file_durable(&paths.staged_json());
+                    return ApplyResult {
+                        applied,
+                        newly_applied: None,
+                        error: Some(e),
+                    };
+                }
+            };
+            if let Err(e) = check_staged_trees(paths, &staged) {
+                // Keep the trees - the next sync re-verifies and reuses them.
+                log::error!(
+                    "remote: staged revision {} is incomplete ({e}) - not applying it",
+                    staged.deployment.revision
+                );
+                let _ = remove_file_durable(&paths.staged_json());
+                return ApplyResult {
+                    applied,
+                    newly_applied: None,
+                    error: Some(format!("staged deployment incomplete: {e}")),
+                };
+            }
+            let journal = plan(paths, applied.as_ref(), staged);
+            if let Err(e) = write_json_atomic(&paths.journal_json(), &journal) {
+                return ApplyResult {
+                    applied,
+                    newly_applied: None,
+                    error: Some(format!("cannot write the apply journal: {e}")),
+                };
+            }
+            journal
+        }
+    };
+
+    match execute(paths, &journal) {
+        Ok(now) => {
+            log::info!(
+                "remote: applied revision {} ({} replaced, {} removed, {} unchanged)",
+                now.revision,
+                journal.replace.len(),
+                journal.remove.len(),
+                journal.keep.len()
+            );
+            ApplyResult {
+                newly_applied: Some(now.revision.clone()),
+                applied: Some(now),
+                error: None,
+            }
+        }
+        Err(e) => {
+            // The journal stays: the next boot retries the remaining steps.
+            log::error!("remote: applying revision failed: {e}");
+            ApplyResult {
+                applied,
+                newly_applied: None,
+                error: Some(format!("apply failed: {e}")),
+            }
+        }
+    }
+}
+
+/// Cheap completeness check before anything moves: every staged file exists
+/// with its expected size. The hashes were verified while staging.
+fn check_staged_trees(paths: &RemotePaths, staged: &StagedDeployment) -> Result<(), String> {
+    for id in &staged.staged_packages {
+        let pkg = staged
+            .deployment
+            .package(id)
+            .ok_or_else(|| format!("staged package '{id}' is not in the deployment"))?;
+        let root = paths.staged_pkg(id);
+        for f in &pkg.files {
+            let p = root.join(sanitize_rel_path(&f.path)?);
+            match std::fs::symlink_metadata(&p) {
+                Ok(m) if m.is_file() && m.len() == f.size => {}
+                _ => return Err(format!("{id}/{} missing or wrong size", f.path)),
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn plan(
+    paths: &RemotePaths,
+    applied: Option<&AppliedDeployment>,
+    staged: StagedDeployment,
+) -> ApplyJournal {
+    let managed = |id: &str| applied.is_some_and(|a| a.is_managed(id));
+    let mut replace = Vec::new();
+    let mut keep = Vec::new();
+    for pkg in &staged.deployment.games {
+        if staged.staged_packages.contains(&pkg.id) {
+            if !managed(&pkg.id) && std::fs::symlink_metadata(paths.live_pkg(&pkg.id)).is_ok() {
+                log::warn!(
+                    "remote: games/{} appeared since the sync and is not managed - leaving it alone",
+                    pkg.id
+                );
+                continue;
+            }
+            replace.push(pkg.id.clone());
+        } else if managed(&pkg.id) {
+            keep.push(pkg.id.clone());
+        }
+    }
+    let remove = applied
+        .map(|a| {
+            a.games
+                .iter()
+                .filter(|g| staged.deployment.package(&g.id).is_none())
+                .map(|g| g.id.clone())
+                .collect()
+        })
+        .unwrap_or_default();
+    ApplyJournal {
+        staged,
+        replace,
+        remove,
+        keep,
+    }
+}
+
+fn is_cross_device(e: &std::io::Error) -> bool {
+    e.raw_os_error() == Some(libc::EXDEV)
+}
+
+fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        let target = to.join(entry.file_name());
+        let ft = entry.file_type()?;
+        if ft.is_dir() {
+            copy_tree(&entry.path(), &target)?;
+        } else if ft.is_file() {
+            std::fs::copy(entry.path(), &target)?;
+            std::fs::File::open(&target)?.sync_all()?;
+        }
+    }
+    Ok(())
+}
+
+/// Moves a package directory into `games/`. Falls back to copying into a
+/// hidden sibling and renaming that, so `dst` still appears atomically.
+fn move_into_games(paths: &RemotePaths, id: &str, src: &Path, dst: &Path) -> Result<(), String> {
+    match std::fs::rename(src, dst) {
+        Ok(()) => Ok(()),
+        Err(e) if is_cross_device(&e) => {
+            let tmp = paths.games.join(format!(".{id}.remote-tmp"));
+            remove_dir_all_if_exists(&tmp).map_err(io_err("cannot remove", &tmp))?;
+            copy_tree(src, &tmp).map_err(io_err("cannot copy into", &tmp))?;
+            std::fs::rename(&tmp, dst).map_err(io_err("cannot move into", dst))?;
+            remove_dir_all_if_exists(src).map_err(io_err("cannot remove", src))
+        }
+        Err(e) => Err(format!(
+            "cannot move {} into {}: {e}",
+            src.display(),
+            dst.display()
+        )),
+    }
+}
+
+/// Moves `games/<id>` out of the way; deletes it in place when the trash is on
+/// another filesystem.
+fn move_to_trash(paths: &RemotePaths, id: &str) -> Result<(), String> {
+    let live = paths.live_pkg(id);
+    if std::fs::symlink_metadata(&live).is_err() {
+        return Ok(());
+    }
+    let trash = paths.trash_dir();
+    std::fs::create_dir_all(&trash).map_err(io_err("cannot create", &trash))?;
+    let target = trash.join(id);
+    remove_dir_all_if_exists(&target).map_err(io_err("cannot remove", &target))?;
+    match std::fs::rename(&live, &target) {
+        Ok(()) => Ok(()),
+        Err(e) if is_cross_device(&e) => {
+            remove_dir_all_if_exists(&live).map_err(io_err("cannot remove", &live))
+        }
+        Err(e) => Err(format!("cannot move {} to the trash: {e}", live.display())),
+    }
+}
+
+fn replace_package(paths: &RemotePaths, id: &str) -> Result<(), String> {
+    let staged = paths.staged_pkg(id);
+    let live = paths.live_pkg(id);
+    if !staged.is_dir() {
+        return if live.is_dir() {
+            Ok(())
+        } else {
+            Err(format!("staged tree for '{id}' is missing"))
+        };
+    }
+    move_to_trash(paths, id)?;
+    move_into_games(paths, id, &staged, &live)
+}
+
+/// Runs the journal's steps and records the result. Idempotent.
+pub(crate) fn execute(
+    paths: &RemotePaths,
+    journal: &ApplyJournal,
+) -> Result<AppliedDeployment, String> {
+    for id in &journal.replace {
+        replace_package(paths, id)?;
+    }
+    for id in &journal.remove {
+        move_to_trash(paths, id)?;
+    }
+    syncfs(&paths.games);
+
+    let dep = &journal.staged.deployment;
+    let games: Vec<PackageEntry> = dep
+        .games
+        .iter()
+        .filter(|g| journal.replace.contains(&g.id) || journal.keep.contains(&g.id))
+        .filter(|g| paths.live_pkg(&g.id).is_dir())
+        .cloned()
+        .collect();
+    let applied = AppliedDeployment {
+        revision: dep.revision.clone(),
+        generated_at: dep.generated_at.clone(),
+        applied_at: now_iso(),
+        categories: dep.categories.clone(),
+        games,
+        rejected: dep.rejected.clone(),
+    };
+    let applied_json = paths.applied_json();
+    write_json_atomic(&applied_json, &applied).map_err(io_err("cannot write", &applied_json))?;
+
+    let staged_json = paths.staged_json();
+    remove_file_durable(&staged_json).map_err(io_err("cannot remove", &staged_json))?;
+    let journal_json = paths.journal_json();
+    remove_file_durable(&journal_json).map_err(io_err("cannot remove", &journal_json))?;
+
+    // Best-effort cleanup; leftovers are removed by the next sync.
+    for dir in [paths.trash_dir(), paths.pkgs_dir()] {
+        if let Err(e) = remove_dir_all_if_exists(&dir) {
+            log::warn!("remote: cannot clean up {}: {e}", dir.display());
+        }
+    }
+    Ok(applied)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::remote::sync::tests::{paths, FakeSource};
+    use crate::remote::sync::{sync, SyncOutcome};
+
+    fn write(p: &Path, data: &[u8]) {
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, data).unwrap();
+    }
+
+    fn live_ids(paths: &RemotePaths) -> Vec<String> {
+        let mut v: Vec<String> = std::fs::read_dir(&paths.games)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| !n.starts_with('.'))
+            .collect();
+        v.sort();
+        v
+    }
+
+    fn stage(src: &FakeSource, p: &RemotePaths) {
+        let applied: Option<AppliedDeployment> = read_json(&p.applied_json()).unwrap();
+        let out = sync(src, p, applied.as_ref(), &mut |_, _| {}).unwrap();
+        assert!(matches!(out, SyncOutcome::Staged { .. }), "{out:?}");
+    }
+
+    #[test]
+    fn apply_without_staged_is_a_no_op() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let p = paths(&dir);
+        let r = apply_pending(&p);
+        assert_eq!(r.applied, None);
+        assert_eq!(r.newly_applied, None);
+        assert!(!p.dir.exists(), "nothing staged → nothing written");
+    }
+
+    // REMOTE-03: apply replaces managed packages, removes undeployed managed
+    // ones and leaves hand-installed ones alone.
+    #[test]
+    fn apply_replaces_removes_and_leaves_unmanaged_packages() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let p = paths(&dir);
+        write(&p.live_pkg("local").join("manifest.yaml"), b"mine");
+
+        let r1 = FakeSource::new(
+            "r1",
+            &[
+                ("celeste", &[("manifest.yaml", b"c1", 0o644)]),
+                ("old", &[("manifest.yaml", b"o1", 0o644)]),
+                ("steady", &[("manifest.yaml", b"s1", 0o644)]),
+            ],
+        );
+        stage(&r1, &p);
+        let res = apply_pending(&p);
+        assert_eq!(res.newly_applied.as_deref(), Some("r1"));
+        assert_eq!(live_ids(&p), vec!["celeste", "local", "old", "steady"]);
+
+        let mut r2 = FakeSource::new(
+            "r2",
+            &[
+                ("celeste", &[("manifest.yaml", b"c2", 0o644)]),
+                ("new", &[("manifest.yaml", b"n2", 0o644)]),
+            ],
+        );
+        r2.dep.games.push(r1.dep.package("steady").unwrap().clone());
+        stage(&r2, &p);
+        let staged: StagedDeployment = read_json(&p.staged_json()).unwrap().unwrap();
+        assert_eq!(staged.staged_packages, vec!["celeste", "new"]);
+
+        let res = apply_pending(&p);
+        assert_eq!(res.newly_applied.as_deref(), Some("r2"));
+        assert_eq!(live_ids(&p), vec!["celeste", "local", "new", "steady"]);
+        assert_eq!(
+            std::fs::read(p.live_pkg("celeste").join("manifest.yaml")).unwrap(),
+            b"c2"
+        );
+        assert_eq!(
+            std::fs::read(p.live_pkg("local").join("manifest.yaml")).unwrap(),
+            b"mine"
+        );
+        let applied = res.applied.unwrap();
+        let ids: Vec<_> = applied.games.iter().map(|g| g.id.as_str()).collect();
+        assert_eq!(ids, vec!["celeste", "new", "steady"]);
+        assert!(!applied.is_managed("local"));
+        assert!(!p.staged_json().exists());
+        assert!(!p.journal_json().exists());
+        assert!(!p.pkgs_dir().exists() && !p.trash_dir().exists());
+
+        // Nothing staged now: the next boot is a no-op.
+        assert_eq!(apply_pending(&p).newly_applied, None);
+    }
+
+    #[test]
+    fn apply_never_replaces_a_package_installed_by_hand_meanwhile() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let p = paths(&dir);
+        let r1 = FakeSource::new("r1", &[("g", &[("manifest.yaml", b"remote", 0o644)])]);
+        stage(&r1, &p);
+        write(&p.live_pkg("g").join("manifest.yaml"), b"by hand");
+        let res = apply_pending(&p);
+        assert_eq!(
+            std::fs::read(p.live_pkg("g").join("manifest.yaml")).unwrap(),
+            b"by hand"
+        );
+        assert!(!res.applied.unwrap().is_managed("g"));
+    }
+
+    // REMOTE-04: a crash at any point mid-apply is finished on the next boot.
+    #[test]
+    fn interrupted_apply_is_finished_idempotently() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let p = paths(&dir);
+        let r1 = FakeSource::new(
+            "r1",
+            &[
+                ("a", &[("manifest.yaml", b"a1", 0o644)]),
+                ("b", &[("manifest.yaml", b"b1", 0o644)]),
+                ("gone", &[("manifest.yaml", b"g1", 0o644)]),
+            ],
+        );
+        stage(&r1, &p);
+        apply_pending(&p);
+
+        let r2 = FakeSource::new(
+            "r2",
+            &[
+                ("a", &[("manifest.yaml", b"a2", 0o644)]),
+                ("b", &[("manifest.yaml", b"b2", 0o644)]),
+            ],
+        );
+        stage(&r2, &p);
+
+        // Simulate a crash after the journal was written and package `a` was
+        // half swapped (old copy already in the trash, new one not moved in).
+        let applied: AppliedDeployment = read_json(&p.applied_json()).unwrap().unwrap();
+        let staged: StagedDeployment = read_json(&p.staged_json()).unwrap().unwrap();
+        let journal = plan(&p, Some(&applied), staged);
+        write_json_atomic(&p.journal_json(), &journal).unwrap();
+        move_to_trash(&p, "a").unwrap();
+        assert!(!p.live_pkg("a").exists());
+
+        let res = apply_pending(&p);
+        assert_eq!(res.newly_applied.as_deref(), Some("r2"));
+        assert_eq!(live_ids(&p), vec!["a", "b"]);
+        assert_eq!(
+            std::fs::read(p.live_pkg("a").join("manifest.yaml")).unwrap(),
+            b"a2"
+        );
+        assert_eq!(
+            std::fs::read(p.live_pkg("b").join("manifest.yaml")).unwrap(),
+            b"b2"
+        );
+
+        // Crash after applied.json was written but before the journal was
+        // removed: re-running changes nothing.
+        write_json_atomic(&p.journal_json(), &journal).unwrap();
+        let again = apply_pending(&p);
+        assert_eq!(again.newly_applied.as_deref(), Some("r2"));
+        assert_eq!(live_ids(&p), vec!["a", "b"]);
+        assert_eq!(
+            std::fs::read(p.live_pkg("a").join("manifest.yaml")).unwrap(),
+            b"a2"
+        );
+        assert!(!p.journal_json().exists());
+    }
+
+    #[test]
+    fn incomplete_staging_is_not_applied() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let p = paths(&dir);
+        let r1 = FakeSource::new("r1", &[("g", &[("manifest.yaml", b"abc", 0o644)])]);
+        stage(&r1, &p);
+        std::fs::remove_file(p.staged_pkg("g").join("manifest.yaml")).unwrap();
+        let res = apply_pending(&p);
+        assert!(res.error.unwrap().contains("incomplete"));
+        assert!(!p.live_pkg("g").exists());
+        assert!(!p.staged_json().exists());
+    }
+
+    #[test]
+    fn copy_tree_fallback_copies_nested_files() {
+        let dir = tempfile::TempDir::new().unwrap();
+        write(&dir.path().join("src/a/b.txt"), b"x");
+        write(&dir.path().join("src/c.txt"), b"y");
+        copy_tree(&dir.path().join("src"), &dir.path().join("dst")).unwrap();
+        assert_eq!(std::fs::read(dir.path().join("dst/a/b.txt")).unwrap(), b"x");
+        assert_eq!(std::fs::read(dir.path().join("dst/c.txt")).unwrap(), b"y");
+        assert!(is_cross_device(&std::io::Error::from_raw_os_error(
+            libc::EXDEV
+        )));
+    }
+}

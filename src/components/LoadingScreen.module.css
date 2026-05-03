@@ -1,0 +1,36 @@
+.loadingScreen {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1.75rem;
+  background: var(--bg);
+  z-index: var(--z-loading);
+}
+
+.loadingTitle {
+  font-size: 0.95rem;
+  font-weight: 600;
+  letter-spacing: 0.32em;
+  /* Optically re-centre: the tracking adds trailing space after the last letter. */
+  margin-right: -0.32em;
+  color: var(--text-2);
+  text-transform: uppercase;
+}
+
+.loadingSpinner {
+  width: 2.25rem;
+  height: 2.25rem;
+  border: 0.16rem solid rgba(255, 255, 255, 0.1);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: spin 800ms linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}

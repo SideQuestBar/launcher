@@ -1,0 +1,1065 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Personal memory-card slots of the signed-in player for PCSX2 and
+//! DuckStation (the `personal-save` launch option; shared and preset cards
+//! are [`crate::memory_cards`]).
+//!
+//! Every player has up to [`PERSONAL_SLOTS`] slots per game, kept under
+//! `<appdata>/remote/players/<player id>/saves/<game>/<slot>/`. Right before
+//! a personal launch the emulator's memory-card folder is pointed at the
+//! slot's folder ([`MemoryCards::mount`]).
+//!
+//! At sign-in the player's slots of the installed games with a personal-save
+//! option are downloaded. A slot whose state couldn't be established
+//! (offline) is retried at launch, and the launch is refused if that fails
+//! too: a player must never start on a blank card that would then replace
+//! their cloud save.
+//!
+//! When the emulator exits, a changed card set is queued for upload
+//! ([`super::uploads`]). The per-player folders stay until nothing in the
+//! upload queue refers to that player any more and they are signed out.
+//!
+//! Cards the platform hasn't got are never overwritten. The mounted slot is
+//! recorded on disk for as long as a game runs on it, so after a crash,
+//! restart or power cut [`Saves::recover`] queues what changed at the next
+//! start. And every slot's record keeps the files it held when it was last
+//! in step with the platform: a sync that finds anything else in the folder
+//! uploads it instead of downloading over it (the platform keeps the version
+//! it replaces in the slot's history).
+//!
+//! Sign-in syncs run on their own thread (`remote-saves`) and download
+//! without holding the lock, so a slow transfer holds up neither the player
+//! heartbeat nor a launch; the folder is only replaced if nothing touched
+//! the slot meanwhile.
+
+use super::client::{ApiError, StationClient, MAX_UPLOAD_BYTES};
+use super::model::{
+    io_err, is_valid_sha256, now_iso, read_json, remove_dir_all_if_exists, remove_file_durable,
+    sha256_file, write_json_atomic, RemotePaths,
+};
+use super::player::{PlayerState, RemoteSave};
+use super::uploads::{SaveFile, SaveUpload, SaveVersions, Uploads};
+use crate::memory_cards::{is_valid_card_name, Emulator, MemoryCards, PERSONAL_SLOTS};
+use crate::util::lock_or_recover;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+/// Server-side bound on the files of one save.
+const MAX_FILES: usize = 16;
+
+/// Player ids become folder names.
+fn is_valid_player_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// name → (sha256, size) of the memory-card files in `dir`. Subfolders,
+/// hidden files and oversized files are not part of a save. More than
+/// [`MAX_FILES`] cards is an error rather than a partial save: uploading
+/// some of them would let a later download delete the others.
+pub fn snapshot(dir: &Path) -> std::io::Result<BTreeMap<String, (String, u64)>> {
+    let mut out = BTreeMap::new();
+    let entries = match std::fs::read_dir(dir) {
+        Ok(e) => e,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(out),
+        Err(e) => return Err(e),
+    };
+    for entry in entries {
+        let entry = entry?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let meta = entry.metadata()?;
+        if !meta.is_file() || !is_valid_card_name(&name) {
+            continue;
+        }
+        if meta.len() > MAX_UPLOAD_BYTES {
+            log::warn!("remote: {name} is too large to sync - skipped");
+            continue;
+        }
+        out.insert(name, (sha256_file(&entry.path())?, meta.len()));
+    }
+    if out.len() > MAX_FILES {
+        return Err(std::io::Error::other(format!(
+            "{} memory cards - a save holds at most {MAX_FILES}; move the others out",
+            out.len()
+        )));
+    }
+    Ok(out)
+}
+
+type Snapshot = BTreeMap<String, (String, u64)>;
+
+/// name → sha256 of a snapshot.
+fn hashes(snapshot: &Snapshot) -> BTreeMap<String, String> {
+    snapshot
+        .iter()
+        .map(|(name, (sha256, _))| (name.clone(), sha256.clone()))
+        .collect()
+}
+
+fn remote_hashes(save: &RemoteSave) -> BTreeMap<String, String> {
+    save.files
+        .iter()
+        .map(|f| (f.name.clone(), f.sha256.clone()))
+        .collect()
+}
+
+/// The station's record of one slot.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LocalSave {
+    /// Platform version the folder holds (or is based on); `None` = the
+    /// slot was empty.
+    version: Option<u64>,
+    /// name → sha256 of what the folder held when it was last in step with
+    /// the platform: downloaded, or queued for upload. Anything else in the
+    /// folder is progress the platform never got. Missing in records of
+    /// older launchers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    files: Option<BTreeMap<String, String>>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct LocalState {
+    /// game → slot → record.
+    #[serde(default)]
+    games: BTreeMap<String, BTreeMap<u8, LocalSave>>,
+}
+
+impl LocalState {
+    fn get(&self, game: &str, slot: u8) -> Option<&LocalSave> {
+        self.games.get(game).and_then(|s| s.get(&slot))
+    }
+
+    fn entry(&mut self, game: &str, slot: u8) -> &mut LocalSave {
+        self.games
+            .entry(game.to_string())
+            .or_default()
+            .entry(slot)
+            .or_default()
+    }
+
+    /// The folder holds `files`, platform version `version`.
+    fn set(&mut self, game: &str, slot: u8, version: Option<u64>, files: BTreeMap<String, String>) {
+        *self.entry(game, slot) = LocalSave {
+            version,
+            files: Some(files),
+        };
+    }
+}
+
+/// What a sync does with one slot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Plan {
+    /// The folder holds the platform's save.
+    UpToDate,
+    /// The platform has no save (any more): empty the folder.
+    Clear,
+    Download,
+    /// The folder holds progress the platform never got.
+    Upload,
+    /// The folder holds cards that may or may not be progress (an older
+    /// launcher's record), and the platform has a newer version: keep them
+    /// in the slot's history, then download.
+    Archive,
+}
+
+/// Decides the sync of one slot from the station's record of it, the cards
+/// in its folder and the platform's save. A folder that differs from what
+/// was last in step with the platform is uploaded, never overwritten - a
+/// game that ended in a crash or power cut before its cards were queued.
+fn plan_sync(
+    record: Option<&LocalSave>,
+    local: &BTreeMap<String, String>,
+    remote: Option<&RemoteSave>,
+) -> Plan {
+    let remote_files = remote.map(remote_hashes).unwrap_or_default();
+    if *local == remote_files {
+        return Plan::UpToDate;
+    }
+    let synced = match record {
+        Some(LocalSave {
+            files: Some(files), ..
+        }) => Some(files.clone()),
+        // An older launcher's record: only the version is known.
+        Some(r) if r.version == remote.map(|s| s.version) => Some(remote_files),
+        Some(_) => None,
+        // No record but cards in the folder: the record was lost.
+        None => Some(BTreeMap::new()),
+    };
+    match synced {
+        Some(s) if !local.is_empty() && s != *local => return Plan::Upload,
+        None if !local.is_empty() && remote.is_some() => return Plan::Archive,
+        _ => {}
+    }
+    if remote.is_some() {
+        Plan::Download
+    } else {
+        Plan::Clear
+    }
+}
+
+/// A (player, game, slot) key.
+type SlotKey = (String, String, u8);
+
+fn key(player_id: &str, game: &str, slot: u8) -> SlotKey {
+    (player_id.to_string(), game.to_string(), slot)
+}
+
+/// The emulator session a player's slot is mounted for. Also kept on disk
+/// (`<appdata>/remote/mounted-save.json`) from right before the emulator is
+/// pointed at the slot until its cards are queued: one left over at startup
+/// means the launcher stopped mid-game.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ActiveSave {
+    player_id: String,
+    session_id: String,
+    game: String,
+    slot: u8,
+    emulator: String,
+    /// The cards when the game started.
+    baseline: Snapshot,
+}
+
+/// A sign-in sync waiting for the `remote-saves` thread.
+struct SyncRequest {
+    client: StationClient,
+    token: String,
+    state: PlayerState,
+}
+
+#[derive(Default)]
+struct SyncQueue {
+    running: bool,
+    next: Option<SyncRequest>,
+}
+
+/// The signed-in player as far as the launch path is concerned.
+pub struct SaveOwner<'a> {
+    pub player_id: &'a str,
+    pub session_id: &'a str,
+    pub token: &'a str,
+}
+
+pub struct Saves {
+    paths: RemotePaths,
+    cloud_saves: bool,
+    uploads: Arc<Uploads>,
+    cards: Arc<MemoryCards>,
+    /// Installed games with a personal-save launch option, and its emulator.
+    personal_games: HashMap<String, Emulator>,
+    /// Serialises every change to the folders and state files.
+    lock: Mutex<()>,
+    /// Slots whose platform state is known this sign-in.
+    known: Mutex<HashSet<SlotKey>>,
+    active: Mutex<Option<ActiveSave>>,
+    /// Player whose folders must stay (signed in right now).
+    signed_in: Mutex<Option<String>>,
+    sync_queue: Mutex<SyncQueue>,
+}
+
+fn is_valid_slot(slot: u8) -> bool {
+    (1..=PERSONAL_SLOTS).contains(&slot)
+}
+
+impl Saves {
+    pub fn new(
+        paths: RemotePaths,
+        cloud_saves: bool,
+        uploads: Arc<Uploads>,
+        cards: Arc<MemoryCards>,
+        personal_games: HashMap<String, Emulator>,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            paths,
+            cloud_saves,
+            uploads,
+            cards,
+            personal_games,
+            lock: Mutex::new(()),
+            known: Mutex::new(HashSet::new()),
+            active: Mutex::new(None),
+            signed_in: Mutex::new(None),
+            sync_queue: Mutex::new(SyncQueue::default()),
+        })
+    }
+
+    pub fn cloud_saves(&self) -> bool {
+        self.cloud_saves
+    }
+
+    fn player_dir(&self, player_id: &str) -> PathBuf {
+        self.paths.players_dir().join(player_id)
+    }
+
+    fn slot_dir(&self, player_id: &str, game: &str, slot: u8) -> PathBuf {
+        self.player_dir(player_id)
+            .join("saves")
+            .join(game)
+            .join(slot.to_string())
+    }
+
+    fn state_path(&self, player_id: &str) -> PathBuf {
+        self.player_dir(player_id).join("saves.json")
+    }
+
+    fn load_state(&self, player_id: &str) -> LocalState {
+        read_json(&self.state_path(player_id))
+            .unwrap_or_else(|e| {
+                log::warn!("remote: {e} - starting over");
+                None
+            })
+            .unwrap_or_default()
+    }
+
+    fn store_state(&self, player_id: &str, state: &LocalState) {
+        if let Err(e) = write_json_atomic(&self.state_path(player_id), state) {
+            log::warn!("remote: cannot record the saves of player {player_id}: {e}");
+        }
+    }
+
+    /// A player signed in (`Some`) or out (`None`): forget what was known.
+    pub fn set_player(&self, player_id: Option<&str>) {
+        lock_or_recover(&self.known).clear();
+        *lock_or_recover(&self.signed_in) = player_id.map(String::from);
+        if player_id.is_none() {
+            self.sweep();
+        }
+    }
+
+    /// The platform's saves changed: every slot is checked again.
+    pub fn forget_known(&self) {
+        lock_or_recover(&self.known).clear();
+    }
+
+    fn is_known(&self, player_id: &str, game: &str, slot: u8) -> bool {
+        lock_or_recover(&self.known).contains(&key(player_id, game, slot))
+    }
+
+    fn mark_known(&self, player_id: &str, game: &str, slot: u8) {
+        lock_or_recover(&self.known).insert(key(player_id, game, slot));
+    }
+
+    /// A running emulator or a queued upload: the station's copy of the slot
+    /// is the newest one. Call with `lock` held.
+    fn in_use(&self, player_id: &str, game: &str, slot: u8) -> bool {
+        lock_or_recover(&self.active)
+            .as_ref()
+            .is_some_and(|a| a.player_id == player_id && a.game == game && a.slot == slot)
+            || self.uploads.has_pending_save(player_id, game, slot)
+    }
+
+    fn write_mount(&self, active: &ActiveSave) -> Result<(), String> {
+        let path = self.paths.mounted_save();
+        write_json_atomic(&path, active).map_err(io_err("cannot write", &path))
+    }
+
+    fn clear_mount(&self) {
+        let path = self.paths.mounted_save();
+        if let Err(e) = remove_file_durable(&path) {
+            log::warn!("remote: cannot remove {}: {e}", path.display());
+        }
+    }
+
+    /// Queues the cards in `dir` (`after`) as a new version of the slot and
+    /// records them as in step with the platform. Call with `lock` held.
+    #[allow(clippy::too_many_arguments)]
+    fn queue_upload(
+        &self,
+        state: &mut LocalState,
+        player_id: &str,
+        session_id: &str,
+        game: &str,
+        slot: u8,
+        emulator: &str,
+        dir: &Path,
+        after: &Snapshot,
+        archive: bool,
+    ) -> Result<(), String> {
+        // At most MAX_FILES: `snapshot` refuses more.
+        let entries: Vec<(PathBuf, SaveFile)> = after
+            .iter()
+            .map(|(name, (sha256, size))| {
+                (
+                    dir.join(name),
+                    SaveFile {
+                        name: name.clone(),
+                        sha256: sha256.clone(),
+                        size: *size,
+                    },
+                )
+            })
+            .collect();
+        let base_version = state.get(game, slot).and_then(|s| s.version);
+        let save = SaveUpload {
+            id: uuid::Uuid::new_v4().to_string(),
+            session_id: session_id.to_string(),
+            slot,
+            emulator: emulator.to_string(),
+            base_version,
+            saved_at: now_iso(),
+            files: Vec::new(),
+            archive,
+        };
+        self.uploads.enqueue_save(player_id, game, save, &entries)?;
+        state.set(game, slot, base_version, hashes(after));
+        Ok(())
+    }
+
+    /// Runs [`Saves::sync_all`] on the `remote-saves` thread, so that slow
+    /// downloads never hold up the player heartbeat. A request made while a
+    /// sync runs replaces any other waiting one and runs next.
+    pub fn sync_in_background(
+        self: &Arc<Self>,
+        client: &StationClient,
+        token: &str,
+        state: &PlayerState,
+    ) {
+        {
+            let mut queue = lock_or_recover(&self.sync_queue);
+            queue.next = Some(SyncRequest {
+                client: client.clone(),
+                token: token.to_string(),
+                state: state.clone(),
+            });
+            if queue.running {
+                return;
+            }
+            queue.running = true;
+        }
+        let me = Arc::clone(self);
+        let spawned = std::thread::Builder::new()
+            .name("remote-saves".into())
+            .spawn(move || loop {
+                let request = {
+                    let mut queue = lock_or_recover(&me.sync_queue);
+                    match queue.next.take() {
+                        Some(r) => r,
+                        None => {
+                            queue.running = false;
+                            return;
+                        }
+                    }
+                };
+                me.sync_all(&request.client, &request.token, &request.state);
+            });
+        if let Err(e) = spawned {
+            log::error!("remote: cannot spawn the save sync thread: {e}");
+            lock_or_recover(&self.sync_queue).running = false;
+        }
+    }
+
+    /// Brings the station's copy of every slot of the installed
+    /// personal-save games up to date with `state` (`GET /player`).
+    pub fn sync_all(&self, client: &StationClient, token: &str, state: &PlayerState) {
+        if !self.cloud_saves || !is_valid_player_id(&state.player.id) {
+            return;
+        }
+        let mut games: Vec<&String> = self.personal_games.keys().collect();
+        games.sort();
+        for game in games {
+            for slot in 1..=PERSONAL_SLOTS {
+                let remote = find(state, game, slot);
+                let owner = (state.player.id.as_str(), state.session_id.as_str());
+                if let Err(e) = self.sync_one(client, token, owner, game, slot, remote) {
+                    log::warn!("remote: cannot load save {slot} of '{game}': {e}");
+                }
+            }
+        }
+    }
+
+    /// Syncs one slot of `owner` (player id, session id). A download runs
+    /// without the lock; the folder is only replaced when nothing touched
+    /// the slot meanwhile, otherwise the sync starts over.
+    fn sync_one(
+        &self,
+        client: &StationClient,
+        token: &str,
+        (player_id, session_id): (&str, &str),
+        game: &str,
+        slot: u8,
+        remote: Option<&RemoteSave>,
+    ) -> Result<(), String> {
+        let dir = self.slot_dir(player_id, game, slot);
+        for _ in 0..3 {
+            let (save, local, record) = {
+                let _guard = lock_or_recover(&self.lock);
+                if self.in_use(player_id, game, slot) {
+                    self.mark_known(player_id, game, slot);
+                    return Ok(());
+                }
+                let mut state = self.load_state(player_id);
+                let local = snapshot(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+                let record = state.get(game, slot).cloned();
+                match (plan_sync(record.as_ref(), &hashes(&local), remote), remote) {
+                    (Plan::Download, Some(save)) => (save, local, record),
+                    (Plan::UpToDate, _) => {
+                        state.set(game, slot, remote.map(|s| s.version), hashes(&local));
+                        self.store_and_mark(&state, player_id, game, slot);
+                        return Ok(());
+                    }
+                    (plan @ (Plan::Upload | Plan::Archive), _) => {
+                        let archive = plan == Plan::Archive;
+                        let emulator = remote
+                            .map(|s| s.emulator.clone())
+                            .or_else(|| self.personal_games.get(game).map(|e| e.as_str().into()))
+                            .ok_or("no emulator is known for the game")?;
+                        if archive {
+                            log::info!(
+                                "remote: keeping save {slot} of '{game}' in its history before \
+                                 loading the platform's newer version"
+                            );
+                        } else {
+                            log::warn!(
+                                "remote: save {slot} of '{game}' holds cards the platform never \
+                                 got - uploading them instead of downloading over them"
+                            );
+                        }
+                        self.queue_upload(
+                            &mut state, player_id, session_id, game, slot, &emulator, &dir, &local,
+                            archive,
+                        )?;
+                        self.store_state(player_id, &state);
+                        if archive {
+                            // Their copy is queued: now the download.
+                            continue;
+                        }
+                        self.mark_known(player_id, game, slot);
+                        return Ok(());
+                    }
+                    // (A download always has a platform save: this is Clear.)
+                    (Plan::Clear | Plan::Download, _) => {
+                        remove_dir_all_if_exists(&dir).map_err(io_err("cannot clear", &dir))?;
+                        state.set(game, slot, None, BTreeMap::new());
+                        self.store_and_mark(&state, player_id, game, slot);
+                        return Ok(());
+                    }
+                }
+            };
+            let incoming = fetch(client, token, &dir, save, &local)?;
+            let _guard = lock_or_recover(&self.lock);
+            let mut state = self.load_state(player_id);
+            let untouched = !self.in_use(player_id, game, slot)
+                && state.get(game, slot) == record.as_ref()
+                && snapshot(&dir).is_ok_and(|now| now == local);
+            if !untouched {
+                discard(&incoming);
+                continue;
+            }
+            if lock_or_recover(&self.signed_in).as_deref() != Some(player_id) {
+                discard(&incoming);
+                return Err("the player signed out".into());
+            }
+            commit(&dir, &incoming, save, &local)?;
+            state.set(game, slot, Some(save.version), remote_hashes(save));
+            self.store_and_mark(&state, player_id, game, slot);
+            return Ok(());
+        }
+        Err("the slot kept changing during the download - try again".into())
+    }
+
+    fn store_and_mark(&self, state: &LocalState, player_id: &str, game: &str, slot: u8) {
+        self.store_state(player_id, state);
+        self.mark_known(player_id, game, slot);
+    }
+
+    /// Establishes the platform state of the slot if this sign-in hasn't yet.
+    fn ensure_known(
+        &self,
+        client: &StationClient,
+        owner: &SaveOwner<'_>,
+        game: &str,
+        slot: u8,
+    ) -> Result<(), String> {
+        if self.is_known(owner.player_id, game, slot) {
+            return Ok(());
+        }
+        let state = client.player(owner.token).map_err(|e| match e {
+            ApiError::PlayerSessionEnded(_) => "the player session ended".to_string(),
+            e => e.to_string(),
+        })?;
+        let remote = find(&state, game, slot);
+        self.sync_one(
+            client,
+            owner.token,
+            (owner.player_id, owner.session_id),
+            game,
+            slot,
+            remote,
+        )
+    }
+
+    /// Called right before an emulator game is spawned on the player's
+    /// `slot`: mounts that slot's folder, refusing when its state is unknown.
+    pub fn prepare(
+        &self,
+        client: &StationClient,
+        owner: SaveOwner<'_>,
+        game: &str,
+        emulator: Emulator,
+        slot: u8,
+    ) -> Result<(), String> {
+        *lock_or_recover(&self.active) = None;
+        if !self.cloud_saves {
+            return Err("cloud saves are off on this station".into());
+        }
+        if !is_valid_player_id(owner.player_id)
+            || !crate::games::is_valid_game_id(game)
+            || !is_valid_slot(slot)
+        {
+            return Err("invalid player, game or slot".into());
+        }
+        self.ensure_known(client, &owner, game, slot)?;
+        let _guard = lock_or_recover(&self.lock);
+        let dir = self.slot_dir(owner.player_id, game, slot);
+        std::fs::create_dir_all(&dir).map_err(io_err("cannot create", &dir))?;
+        let baseline = snapshot(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        let active = ActiveSave {
+            player_id: owner.player_id.to_string(),
+            session_id: owner.session_id.to_string(),
+            game: game.to_string(),
+            slot,
+            emulator: emulator.as_str().to_string(),
+            baseline,
+        };
+        // On disk before the emulator can write a single byte to the slot.
+        self.write_mount(&active)?;
+        if let Err(e) = self.cards.mount(emulator, Some(&dir)) {
+            self.clear_mount();
+            return Err(e);
+        }
+        *lock_or_recover(&self.active) = Some(active);
+        Ok(())
+    }
+
+    /// The launch that [`Saves::prepare`] was for didn't happen.
+    pub fn abort(&self) {
+        let _guard = lock_or_recover(&self.lock);
+        if lock_or_recover(&self.active).take().is_some() {
+            self.clear_mount();
+        }
+    }
+
+    /// The session of `game` ended: queue the slot's cards for upload when
+    /// they changed. (The emulator gets its own folder back from
+    /// [`crate::memory_cards::on_session_end`].)
+    pub fn finish(&self, game: &str) {
+        // The lock before the slot is released: a sync must find it either
+        // mounted or queued, never in between.
+        let _guard = lock_or_recover(&self.lock);
+        let active = {
+            let mut slot = lock_or_recover(&self.active);
+            match slot.as_ref() {
+                Some(a) if a.game == game => slot.take(),
+                _ => None,
+            }
+        };
+        let Some(active) = active else {
+            return;
+        };
+        // On failure the mount record stays: the next start tries again.
+        if self.queue_changes(&active, false).is_ok() {
+            self.clear_mount();
+        }
+    }
+
+    /// Queues the cards of `active`'s slot when they changed since it was
+    /// mounted. Call with `lock` held.
+    fn queue_changes(&self, active: &ActiveSave, recovered: bool) -> Result<(), ()> {
+        let dir = self.slot_dir(&active.player_id, &active.game, active.slot);
+        let after = snapshot(&dir).map_err(|e| {
+            log::warn!("remote: cannot read {}: {e}", dir.display());
+        })?;
+        if after == active.baseline {
+            return Ok(());
+        }
+        let mut state = self.load_state(&active.player_id);
+        self.queue_upload(
+            &mut state,
+            &active.player_id,
+            &active.session_id,
+            &active.game,
+            active.slot,
+            &active.emulator,
+            &dir,
+            &after,
+            false,
+        )
+        .map_err(|e| log::warn!("remote: {e}"))?;
+        self.store_state(&active.player_id, &state);
+        if recovered {
+            log::warn!(
+                "remote: save {} of '{}' was still in use when the launcher stopped - \
+                 its cards are queued for upload",
+                active.slot,
+                active.game
+            );
+        } else {
+            log::info!(
+                "remote: save {} of '{}' queued for upload",
+                active.slot,
+                active.game
+            );
+        }
+        Ok(())
+    }
+
+    /// At startup, before anything else touches the players' folders: a
+    /// slot still recorded as mounted belongs to a game that never finished
+    /// (crash, restart, power cut). Its changed cards are queued now rather
+    /// than at the player's next sign-in, which may never come; the emulator
+    /// gets its own memory-card folder back.
+    pub fn recover(&self) {
+        self.remove_stale_downloads();
+        let path = self.paths.mounted_save();
+        let active: ActiveSave = match read_json(&path) {
+            Ok(Some(a)) => a,
+            Ok(None) => return,
+            Err(e) => {
+                // The sync still won't download over the slot's changes.
+                log::warn!("remote: {e} - ignored");
+                self.clear_mount();
+                return;
+            }
+        };
+        if let Some(emulator) = Emulator::parse(&active.emulator) {
+            if let Err(e) = self.cards.mount(emulator, None) {
+                log::warn!("cannot restore the emulator's memory-card folder: {e}");
+            }
+        }
+        if !is_valid_player_id(&active.player_id)
+            || !crate::games::is_valid_game_id(&active.game)
+            || !is_valid_slot(active.slot)
+        {
+            log::warn!("remote: ignoring an invalid mounted-save record");
+            self.clear_mount();
+            return;
+        }
+        let _guard = lock_or_recover(&self.lock);
+        if self.queue_changes(&active, true).is_ok() {
+            self.clear_mount();
+        }
+    }
+}
+
+impl Saves {
+    /// Download folders a crash left behind (`<game>/.<slot>.incoming-…`).
+    fn remove_stale_downloads(&self) {
+        let Ok(players) = std::fs::read_dir(self.paths.players_dir()) else {
+            return;
+        };
+        for player in players.flatten() {
+            let Ok(games) = std::fs::read_dir(player.path().join("saves")) else {
+                continue;
+            };
+            for game in games.flatten() {
+                let Ok(entries) = std::fs::read_dir(game.path()) else {
+                    continue;
+                };
+                for entry in entries.flatten() {
+                    let name = entry.file_name().to_string_lossy().into_owned();
+                    if name.starts_with('.') && name.contains(".incoming") {
+                        discard(&entry.path());
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Removes a download folder that won't be used.
+fn discard(incoming: &Path) {
+    if let Err(e) = remove_dir_all_if_exists(incoming) {
+        log::warn!("remote: cannot remove {}: {e}", incoming.display());
+    }
+}
+
+fn find<'a>(state: &'a PlayerState, game: &str, slot: u8) -> Option<&'a RemoteSave> {
+    state
+        .saves
+        .iter()
+        .find(|s| s.game == game && s.slot == u64::from(slot))
+}
+
+impl SaveVersions for Saves {
+    fn current_version(&self, player_id: &str, game: &str, slot: u8) -> Option<Option<u64>> {
+        if !is_valid_player_id(player_id) || !self.state_path(player_id).exists() {
+            return None;
+        }
+        let _guard = lock_or_recover(&self.lock);
+        self.load_state(player_id)
+            .get(game, slot)
+            .map(|s| s.version)
+    }
+
+    fn uploaded(&self, player_id: &str, game: &str, slot: u8, version: u64) {
+        if !is_valid_player_id(player_id) || !self.player_dir(player_id).exists() {
+            return;
+        }
+        let _guard = lock_or_recover(&self.lock);
+        let mut state = self.load_state(player_id);
+        state.entry(game, slot).version = Some(version);
+        self.store_state(player_id, &state);
+    }
+
+    fn sweep(&self) {
+        // Unknown what is still queued: keep everybody's cards.
+        let Some(pending) = self.uploads.pending_players() else {
+            return;
+        };
+        let keep: HashSet<String> = pending
+            .into_iter()
+            .chain(lock_or_recover(&self.signed_in).clone())
+            .chain(
+                lock_or_recover(&self.active)
+                    .as_ref()
+                    .map(|a| a.player_id.clone()),
+            )
+            // A mounted slot whose cards couldn't be queued yet.
+            .chain(
+                read_json::<ActiveSave>(&self.paths.mounted_save())
+                    .ok()
+                    .flatten()
+                    .map(|a| a.player_id),
+            )
+            .collect();
+        let _guard = lock_or_recover(&self.lock);
+        let Ok(entries) = std::fs::read_dir(self.paths.players_dir()) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let id = entry.file_name().to_string_lossy().into_owned();
+            if !keep.contains(&id) {
+                if let Err(e) = remove_dir_all_if_exists(&entry.path()) {
+                    log::warn!("remote: cannot remove {}: {e}", entry.path().display());
+                }
+            }
+        }
+    }
+}
+
+/// Downloads the files of `save` that differ from `local` (the cards in
+/// `dir`) into a fresh folder next to `dir`, which isn't touched.
+fn fetch(
+    client: &StationClient,
+    token: &str,
+    dir: &Path,
+    save: &RemoteSave,
+    local: &Snapshot,
+) -> Result<PathBuf, String> {
+    if save.files.len() > MAX_FILES {
+        return Err(format!("the save has {} files", save.files.len()));
+    }
+    for f in &save.files {
+        if !is_valid_card_name(&f.name) || !is_valid_sha256(&f.sha256) {
+            return Err(format!("the save has an invalid file entry '{}'", f.name));
+        }
+    }
+    let incoming = match (dir.parent(), dir.file_name()) {
+        (Some(parent), Some(name)) => parent.join(format!(
+            ".{}.incoming-{}",
+            name.to_string_lossy(),
+            uuid::Uuid::new_v4()
+        )),
+        _ => return Err(format!("{} is not a save folder", dir.display())),
+    };
+    std::fs::create_dir_all(&incoming).map_err(io_err("cannot create", &incoming))?;
+    let fetched = (|| {
+        for f in &save.files {
+            if local.get(&f.name).is_some_and(|(sha, _)| sha == &f.sha256) {
+                continue;
+            }
+            let target = incoming.join(&f.name);
+            client
+                .fetch_player_blob(token, &f.sha256, &target)
+                .map_err(|e| format!("{}: {e}", f.name))?;
+            let got = sha256_file(&target).map_err(io_err("cannot read", &target))?;
+            if got != f.sha256 {
+                return Err(format!("{} failed its SHA-256 check", f.name));
+            }
+        }
+        Ok(())
+    })();
+    match fetched {
+        Ok(()) => Ok(incoming),
+        Err(e) => {
+            discard(&incoming);
+            Err(e)
+        }
+    }
+}
+
+/// Makes `dir` (holding `local`) hold `save`: the files fetched into
+/// `incoming` replace theirs, the unchanged ones stay.
+fn commit(dir: &Path, incoming: &Path, save: &RemoteSave, local: &Snapshot) -> Result<(), String> {
+    std::fs::create_dir_all(dir).map_err(io_err("cannot create", dir))?;
+    for name in local.keys() {
+        if !save.files.iter().any(|f| &f.name == name) {
+            let p = dir.join(name);
+            std::fs::remove_file(&p).map_err(io_err("cannot remove", &p))?;
+        }
+    }
+    for entry in std::fs::read_dir(incoming)
+        .map_err(io_err("cannot read", incoming))?
+        .flatten()
+    {
+        let target = dir.join(entry.file_name());
+        std::fs::rename(entry.path(), &target).map_err(io_err("cannot move", &target))?;
+    }
+    remove_dir_all_if_exists(incoming).map_err(io_err("cannot clear", incoming))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn snapshots_detect_changes_and_ignore_non_card_files() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let d = dir.path();
+        assert!(snapshot(&d.join("missing")).unwrap().is_empty());
+        std::fs::write(d.join("Mcd001.ps2"), b"one").unwrap();
+        std::fs::write(d.join(".hidden"), b"x").unwrap();
+        std::fs::create_dir(d.join("folder-card")).unwrap();
+        let before = snapshot(d).unwrap();
+        assert_eq!(before.keys().collect::<Vec<_>>(), ["Mcd001.ps2"]);
+        assert_eq!(before["Mcd001.ps2"].1, 3);
+
+        assert_eq!(snapshot(d).unwrap(), before, "unchanged");
+        std::fs::write(d.join("Mcd001.ps2"), b"two").unwrap();
+        assert_ne!(snapshot(d).unwrap(), before, "content changed");
+        std::fs::write(d.join("Mcd001.ps2"), b"one").unwrap();
+        std::fs::write(d.join("Mcd002.ps2"), b"new").unwrap();
+        assert_ne!(snapshot(d).unwrap(), before, "file added");
+
+        // Never a partial save.
+        for i in 3..=MAX_FILES + 1 {
+            std::fs::write(d.join(format!("Mcd{i:03}.ps2")), b"x").unwrap();
+        }
+        assert!(snapshot(d).is_err());
+    }
+
+    #[test]
+    fn player_ids_and_slots_cannot_escape_their_folder() {
+        assert!(is_valid_player_id("7c0e2b9a-1d2f-4c5e-9a0b-1c2d3e4f5a6b"));
+        for bad in ["", "..", "a/b", "a b"] {
+            assert!(!is_valid_player_id(bad), "{bad}");
+        }
+        assert!(!is_valid_slot(0));
+        assert!(is_valid_slot(1) && is_valid_slot(3));
+        assert!(!is_valid_slot(4));
+    }
+
+    #[test]
+    fn local_state_keeps_one_record_per_slot() {
+        let mut state = LocalState::default();
+        state.set("ico", 1, Some(4), BTreeMap::new());
+        state.set("ico", 3, None, BTreeMap::new());
+        let json = serde_json::to_value(&state).unwrap();
+        assert_eq!(json["games"]["ico"]["1"]["version"], 4);
+        let back: LocalState = serde_json::from_value(json).unwrap();
+        assert_eq!(back.get("ico", 1).unwrap().version, Some(4));
+        assert_eq!(back.get("ico", 3).unwrap().version, None);
+        assert!(back.get("ico", 2).is_none());
+    }
+
+    fn remote(version: u64, files: &[(&str, &str)]) -> RemoteSave {
+        serde_json::from_value(serde_json::json!({
+            "game": "ico", "slot": 1, "emulator": "pcsx2", "version": version,
+            "files": files.iter().map(|(n, sha)| serde_json::json!({
+                "name": n, "sha256": sha, "size": 1,
+            })).collect::<Vec<_>>(),
+        }))
+        .unwrap()
+    }
+
+    fn files(entries: &[(&str, &str)]) -> BTreeMap<String, String> {
+        entries
+            .iter()
+            .map(|(n, sha)| (n.to_string(), sha.to_string()))
+            .collect()
+    }
+
+    fn record(version: Option<u64>, synced: Option<&[(&str, &str)]>) -> LocalSave {
+        LocalSave {
+            version,
+            files: synced.map(files),
+        }
+    }
+
+    #[test]
+    fn a_sync_never_overwrites_cards_the_platform_never_got() {
+        let v3 = remote(3, &[("Mcd001.ps2", "a")]);
+        let v4 = remote(4, &[("Mcd001.ps2", "b")]);
+        let at_v3 = record(Some(3), Some(&[("Mcd001.ps2", "a")]));
+        let played = files(&[("Mcd001.ps2", "p")]);
+        let as_v3 = files(&[("Mcd001.ps2", "a")]);
+
+        // In step.
+        assert_eq!(plan_sync(Some(&at_v3), &as_v3, Some(&v3)), Plan::UpToDate);
+        assert_eq!(plan_sync(None, &BTreeMap::new(), None), Plan::UpToDate);
+        // Played elsewhere: the platform is newer, the folder untouched.
+        assert_eq!(plan_sync(Some(&at_v3), &as_v3, Some(&v4)), Plan::Download);
+        // Deleted on the website.
+        assert_eq!(plan_sync(Some(&at_v3), &as_v3, None), Plan::Clear);
+        // An empty folder is never "progress".
+        assert_eq!(
+            plan_sync(Some(&at_v3), &BTreeMap::new(), Some(&v3)),
+            Plan::Download
+        );
+
+        // Played here and never uploaded: whatever the platform has.
+        assert_eq!(plan_sync(Some(&at_v3), &played, Some(&v3)), Plan::Upload);
+        assert_eq!(plan_sync(Some(&at_v3), &played, Some(&v4)), Plan::Upload);
+        assert_eq!(plan_sync(Some(&at_v3), &played, None), Plan::Upload);
+        let empty = record(None, Some(&[]));
+        assert_eq!(plan_sync(Some(&empty), &played, None), Plan::Upload);
+        // The record itself was lost.
+        assert_eq!(plan_sync(None, &played, Some(&v3)), Plan::Upload);
+    }
+
+    #[test]
+    fn records_of_older_launchers_only_know_the_version() {
+        let v3 = remote(3, &[("Mcd001.ps2", "a")]);
+        let v4 = remote(4, &[("Mcd001.ps2", "b")]);
+        let old = record(Some(3), None);
+        let played = files(&[("Mcd001.ps2", "p")]);
+        // Same version, other files: changed here.
+        assert_eq!(plan_sync(Some(&old), &played, Some(&v3)), Plan::Upload);
+        // A newer version: no way to tell - kept in the history, then the
+        // platform's copy is loaded.
+        assert_eq!(plan_sync(Some(&old), &played, Some(&v4)), Plan::Archive);
+        // Deleted on the website: as before.
+        assert_eq!(plan_sync(Some(&old), &played, None), Plan::Clear);
+        let empty = record(None, None);
+        assert_eq!(plan_sync(Some(&empty), &played, None), Plan::Upload);
+    }
+
+    #[test]
+    fn older_records_still_load() {
+        let state: LocalState =
+            serde_json::from_str(r#"{"games":{"ico":{"1":{"version":3}}}}"#).unwrap();
+        assert_eq!(state.get("ico", 1), Some(&record(Some(3), None)));
+    }
+
+    #[test]
+    fn remote_saves_are_found_by_game_and_slot() {
+        let state: PlayerState = serde_json::from_value(serde_json::json!({
+            "sessionId": "s",
+            "player": { "id": "u1", "name": "Ada", "image": null },
+            "saves": [
+                { "game": "ico", "slot": 2, "emulator": "pcsx2", "version": 1, "files": [] },
+                { "game": "ico", "slot": 1, "emulator": "pcsx2", "version": 7, "files": [] }
+            ]
+        }))
+        .unwrap();
+        assert_eq!(find(&state, "ico", 1).unwrap().version, 7);
+        assert_eq!(find(&state, "ico", 2).unwrap().version, 1);
+        assert!(find(&state, "ico", 3).is_none());
+        assert!(find(&state, "other", 1).is_none());
+    }
+}

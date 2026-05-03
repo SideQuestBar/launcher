@@ -1,0 +1,65 @@
+{
+  "name": "side-launcher",
+  "version": "1.0.0",
+  "description": "A customisable, controller-friendly game launcher for PC + wide screen couch setups",
+  "author": "Rafael Keramidas <raf@side-quest.bar>",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/SideQuestBar/launcher.git"
+  },
+  "homepage": "https://github.com/SideQuestBar/launcher",
+  "bugs": "https://github.com/SideQuestBar/launcher/issues",
+  "type": "module",
+  "workspaces": [
+    "cli"
+  ],
+  "scripts": {
+    "prepare": "bun run licenses",
+    "dev": "vite",
+    "build": "vite build",
+    "lint": "biome check ./src ./scripts ./cli",
+    "lint:fix": "biome check --write ./src ./scripts ./cli",
+    "typecheck": "tsc --noEmit && tsc -p cli --noEmit",
+    "test:coverage": "vitest run --coverage",
+    "clean": "rm -rf dist src-tauri/target",
+    "tauri": "WEBKIT_DISABLE_DMABUF_RENDERER=1 tauri",
+    "tauri:build": "bun run licenses && NO_STRIP=true WEBKIT_DISABLE_DMABUF_RENDERER=1 tauri build",
+    "tauri:build:unsigned": "bun run licenses && NO_STRIP=true WEBKIT_DISABLE_DMABUF_RENDERER=1 tauri build --config '{\"bundle\":{\"createUpdaterArtifacts\":false}}'",
+    "licenses": "bun run scripts/generate-licenses.ts",
+    "cli": "bun run cli/src/main.ts",
+    "cli:build": "bun run cli/build.ts",
+    "i18n:check": "i18n-check -l src/i18n/locales -s en -f i18next -i playing.durationLessThanMin game.playtimeMinutesShort",
+    "test:unit": "vitest run",
+    "test:unit:watch": "vitest",
+    "test:cli": "cd cli && bun test",
+    "test:rust": "cd src-tauri && cargo test --workspace",
+    "test:rust:integration": "cd src-tauri && cargo test --test '*' -- --test-threads=1",
+    "test:all": "bun run test:rust && bun run test:unit && bun run test:cli"
+  },
+  "license": "GPL-3.0-or-later",
+  "dependencies": {
+    "@ark-ui/solid": "^5.37.1",
+    "@solid-primitives/i18n": "^2.2.1",
+    "@tauri-apps/api": "^2.11.1",
+    "@tauri-apps/plugin-log": "^2.8.0",
+    "lucide-solid": "^1.23.0",
+    "marked": "^18.0.5",
+    "solid-js": "^1.9.14",
+    "three": "^0.185.1"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.5.2",
+    "@lingual/i18n-check": "^0.9.5",
+    "@solidjs/testing-library": "^0.8.10",
+    "@tauri-apps/cli": "^2.11.4",
+    "@testing-library/jest-dom": "^6.9.1",
+    "@types/bun": "^1.3.14",
+    "@types/three": "^0.185.0",
+    "@vitest/coverage-v8": "^4.1.9",
+    "happy-dom": "^20.10.6",
+    "typescript": "~6.0.3",
+    "vite": "^8.1.3",
+    "vite-plugin-solid": "^2.11.12",
+    "vitest": "^4.1.9"
+  }
+}

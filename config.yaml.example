@@ -1,0 +1,221 @@
+# MQTT configuration (optional - remove this section to disable MQTT)
+mqtt:
+  host: "127.0.0.1"
+  port: 1883                   # optional, default 1883
+#   username: "user"          # optional
+#   password: "pass"          # optional; keep this file private (chmod 600)
+#   machine_id: "cab-01"      # optional, falls back to system hostname
+  topic_prefix: "gamestation"  # optional, base prefix; default "gamestation"
+  qos: 1                       # optional, default 1 (one of 0/1/2)
+  discovery: false             # optional, publish Home Assistant MQTT-Discovery
+  discovery_prefix: "homeassistant"  # optional, only used when discovery: true
+  allow_system_actions: false  # optional, default false. Set to true to honour
+                               # restart/reboot/shutdown over MQTT - anyone who can
+                               # publish to the broker can then power this machine off.
+#   tls:                       # optional, TLS for the broker connection
+#     enabled: true            # remember to switch `port` too (brokers use 8883 for TLS)
+#     ca_cert: ~/certs/mqtt-ca.pem  # PEM CA bundle used to verify the broker (required)
+
+# ---------------------------------------------------------------------------
+# Runners - global emulator / compatibility layer configuration
+# Values shown match the built-in defaults unless a comment says otherwise;
+# only set what you need to change.
+# ---------------------------------------------------------------------------
+runners:
+  # Proton - run Windows games on Linux via Steam's Proton
+  proton:
+    steamRoot: ~/.steam/root           # Steam installation directory
+    version: "Proton - Experimental"  # directory name under steamapps/common/
+    prefixRoot: ~/.proton              # parent dir for per-game Wine prefixes
+
+  # PCSX2 - PlayStation 2 emulator
+  pcsx2:
+    appImage: ~/.local/bin/PCSX2.AppImage  # path to binary or AppImage; default if omitted: pcsx2-qt
+    defaultArgs:                           # applied unless the game overrides extraArgs
+      - "-bigpicture"
+      - "-fullscreen"
+    # Settings file whose [Folders] MemoryCards line is pointed at a preset's
+    # or a signed-in player's memory cards for such launches, then put back.
+    settingsIni: ~/.config/PCSX2/inis/PCSX2.ini
+
+  # DuckStation - PlayStation 1 emulator
+  duckstation:
+    appImage: ~/.local/bin/DuckStation.AppImage  # path to binary or AppImage; default if omitted: duckstation-qt
+    defaultArgs:                                 # applied unless the game overrides extraArgs
+      - "-batch"                                 # quit when the game powers off so the launcher regains focus
+      - "-fullscreen"
+    # The disc path is always appended after a "--" separator, as DuckStation
+    # requires: duckstation-qt [parameters] [--] [boot filename]
+    settingsIni: ~/.local/share/duckstation/settings.ini  # [MemoryCards] Directory, as for PCSX2
+
+# ---------------------------------------------------------------------------
+# Controller (optional - defaults shown commented out)
+# ---------------------------------------------------------------------------
+# controller:
+#   deadzone: 0.2          # 0.0 - 0.99. Inputs within ±deadzone of stick rest are
+#                          # ignored. Bump higher (e.g. 0.35) to silence stick drift
+#                          # on worn pads.
+#   vibration: true        # Brief rumble pulse on every navigation event.
+#                          # Users can flip this at runtime in Settings; the
+#                          # localStorage choice overrides this default.
+
+# ---------------------------------------------------------------------------
+# Logging (optional - defaults shown commented out)
+# ---------------------------------------------------------------------------
+# Logging is unified across Rust (backend) and SolidJS (frontend) through
+# tauri-plugin-log: every `log::info!()` in Rust and every `log.info()` in
+# the SolidJS code lands in the same file. Frontend log lines carry the
+# `webview` target so they're easy to grep.
+# logging:
+#   level: info                # one of: error / warn / info / debug / trace
+#                              # also overridable via --log-level <LEVEL> CLI flag,
+#                              # SIDELAUNCHER_LOG_LEVEL env var, or RUST_LOG env var.
+#                              # Only a bare level is understood: a per-module
+#                              # filter such as RUST_LOG=info,hyper=warn is
+#                              # ignored (with a warning) and this value is used.
+#   file: ~/sidequest.log      # base path for the per-launch log file. The
+#                              # launcher appends -YYYYMMDD-HHMMSS to the
+#                              # stem, so `~/sidequest.log` produces
+#                              # `~/sidequest-20260522-194523.log`. Defaults
+#                              # to <appDataDir>/sidequest-launcher-<ts>.log.
+#                              # Relative paths resolve against the working
+#                              # directory the launcher was started from.
+#                              # Also overridable via --log-file <PATH> CLI flag.
+#   retentionDays: 7           # delete previous log files older than this on
+#                              # every launch. Set to 0 to keep forever.
+#                              # Only files the launcher wrote itself are
+#                              # considered - i.e. <stem>-YYYYMMDD-HHMMSS.log
+#                              # next to `file` (plus a legacy <stem>.log).
+#                              # Your own <stem>-*.log files are left alone.
+
+# ---------------------------------------------------------------------------
+# Auto-updater (optional - defaults shown commented out)
+# ---------------------------------------------------------------------------
+# Off by default - an arcade cabinet operator generally doesn't want the
+# launcher fetching new binaries mid-event. The updater runs in both dev
+# and release builds; the only gate is the `enabled` flag below.
+#
+# A running game always wins: if one is playing when the check fires, the
+# update is skipped and retried on the next launcher start, and a game that
+# starts mid-download suppresses the relaunch (the new version then applies
+# the next time the launcher starts). Nobody gets dropped out of a session.
+# updater:
+#   enabled: false              # set true to check for updates on boot
+#   channel: stable             # "stable" (default) or "prerelease"
+#                               #   stable     → follows the latest v*.*.* release
+#                               #   prerelease → follows the rolling 'rolling-prerelease' tag
+#                               #                published by master CI
+#   checkDelaySecs: 30          # seconds to wait after launch before the first check
+
+# ---------------------------------------------------------------------------
+# Autostart (optional - defaults shown commented out)
+# ---------------------------------------------------------------------------
+# Off by default. Flipping `enabled` to true registers an XDG .desktop entry
+# under ~/.config/autostart/ on the next launcher start; flipping it back to
+# false removes the entry. The on-disk state is reconciled with this value
+# every time the launcher starts.
+# autostart:
+#   enabled: false
+#   args: []                    # extra args appended to the Exec= line, e.g.
+#                               # ["--log-level=info"] to lock the cabinet
+#                               # at info-level logs regardless of env vars.
+#                               # Editing this list and restarting once is
+#                               # enough: the launcher rewrites the .desktop
+#                               # entry whenever its args drift from this.
+
+# ---------------------------------------------------------------------------
+# Remote management (optional - off by default)
+# ---------------------------------------------------------------------------
+# SideQuest-only: connects the cabinet to the SideQuest Launcher Web
+# platform, which is not open source. Its setup is documented with the
+# platform, not here. Leave this section out - with it absent or
+# `enabled: false` the launcher makes no network calls for it and writes none
+# of its files.
+# remote:
+#   enabled: false
+#   player:                       # player sign-in by QR code: favourites,
+#     enabled: false              # screenshots and cloud memory cards
+
+# ---------------------------------------------------------------------------
+# UI feature flags (optional - all default to the values shown)
+# ---------------------------------------------------------------------------
+# ui:
+#   language: en                  # UI language: en (default), de or fr. There is no language
+#                                 # picker in the launcher - use the language your game
+#                                 # content (descriptions, help.md) is written in.
+#   allowVolumeControl: true       # show volume slider in Settings
+#   allowRestart: true             # show system Restart in main Settings menu
+#   allowRestartLauncher: true     # show "Restart launcher" in main Settings menu (never shown in-game)
+#   allowShutdown: true            # show system Shutdown in main Settings menu
+#   enableProfiles: false          # reserved for a future profiles feature (no-op today)
+#   showClock: false               # show a clock in the bottom-right corner
+#   timeFormat: "24h"              # clock format when showClock is true: "24h" (default) or "12h"
+#   uiScale: 1.0                   # global UI scale multiplier (clamped 0.5–2.0). Lower = smaller; default 1.0
+#   launchDelaySecs: 5             # countdown before launch in seconds (0 to disable)
+#   enablePlaytimeTracking: false  # show per-game total playtime in the info panel
+#   inGameMenu:                    # per-section toggles for the in-game (Guide-button) menu
+#     showSettings: true             # show the "Settings" entry (default true)
+#     showHelp: true                 # show the "Help" entry (default true)
+#     showAboutGame: true            # show the "About game" entry (default true)
+#   notch:                         # optional branding pill anchored to the top of the screen
+#     image: app-asset://logo.png  # image/logo shown in the notch. `app-asset://` resolves
+#                                  # under the appdata root (so logo.png lives next to
+#                                  # config.yaml, no need to put it inside games/).
+#                                  # `game-asset://games/<id>/<file>` and https:// also work.
+#     text: "My Arcade"            # short text label shown in the notch
+#   idleMode:                       # screensaver + in-game idle handling, both gated by idleTimeoutSecs
+#     idleTimeoutSecs: 0            # seconds of inactivity before idle handling kicks in; 0 disables it entirely
+#     startDelaySecs: 0             # slideshow only: extra seconds the very first slide stays on screen
+#     slideDurationSecs: 30         # slideshow only: seconds per slide before advancing
+#     bottomLabel: ""               # slideshow only: constant text rendered at the bottom; "" hides it
+#     autoCloseCountdownSecs: 120   # in-game prompt only: seconds before the game is auto-closed
+#     postLaunchGraceSecs: 300      # in-game prompt only: seconds after launch during which the prompt is suppressed (loading-screen grace)
+#     # When no game is running and idleTimeoutSecs elapses, a slideshow of all categorised
+#     # games (those with screenshots) fades in (random screenshot, logo/title, developer, year, country, players,
+#     # tags and first description paragraph). Any controller or keyboard input dismisses it.
+#     # When a game IS running and idleTimeoutSecs elapses with no controller input, the
+#     # launcher is brought back to the foreground and a "Still there?" prompt is shown
+#     # with an "Auto closing in XXX…" countdown before auto-closing the game. The user
+#     # can pick "Return to Game" (right, pre-selected) or "Close Game" (left).
+
+# ---------------------------------------------------------------------------
+# Categories - the carousel tabs, in display order
+# ---------------------------------------------------------------------------
+# Games are NOT configured in this file. Each game is a package folder in
+# games/ next to this file, named after the game id:
+#
+#   games/
+#     celeste/
+#       manifest.yaml        title, developer, players, launch options, ...
+#       cover.jpg            square carousel tile
+#       background.jpg       16:9 backdrop
+#       logo.png             optional transparent title art
+#       help.md              optional rules / controls (in-game Help)
+#       screenshots/1.jpg    screenshot viewer + idle slideshow
+#       launch/1.jpg         tile for the 1st launch option, launch/2.jpg for the 2nd, ...
+#
+# The package format is specified in docs/game-packages.md. Install a package
+# with `side-launcher-cli install <zip>` (cli/README.md).
+#
+# A category is a label plus the ids of its games, in carousel order. A game
+# can be listed in several categories. Installed games listed nowhere are
+# hidden from the carousel and slideshow (but can still be launched over MQTT).
+# Omit `categories` entirely to show every installed game under one
+# "All games" tab. With remote management enabled (`remote:` below) and a
+# deployment applied, the deployment's categories are used instead.
+categories:
+  - label: Platformer               # tab label
+    games: [celeste, hollow-knight, spelunky2]
+  - label: RPG
+    games: [hades, stardew]
+  - id: multiplayer                 # optional id - what MQTT `lock_category` uses;
+    label: Multiplayer              # defaults to a slug of the label ("Party Games" → party-games)
+    games: [overcooked2, towerfall, spelunky2, stardew]   # a game may appear in several tabs
+  - id: ps2
+    label: PlayStation 2
+    games: [thps4]
+  - id: ps1
+    label: PlayStation 1
+    games: [crash-bandicoot]
+  - label: Windows
+    games: [my-windows-game]

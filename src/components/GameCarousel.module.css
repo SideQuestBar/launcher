@@ -1,0 +1,109 @@
+.carouselSection {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  min-width: 0;
+  padding: 0.25rem 0 1rem;
+}
+
+.categoryBar {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 0 var(--page-x);
+}
+
+.categoryTabs {
+  display: flex;
+  gap: 0.2rem;
+}
+
+.categoryTab {
+  padding: 0.45rem 1.05rem;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-2);
+  font-family: inherit;
+  font-size: 0.85rem;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  transition:
+    color 200ms ease,
+    background 200ms ease;
+}
+
+.categoryTab.active {
+  background: var(--focus-bg);
+  color: var(--focus-fg);
+}
+
+.bumper {
+  display: flex;
+  font-size: 0.85rem;
+  opacity: 0.5;
+}
+
+/* The selected tile sits on the page margin; tiles before it slide out to
+   the left (a sliver of the previous one stays visible). The fixed height
+   and the top padding leave room for the selected tile and its ring. */
+.carouselViewport {
+  display: flex;
+  align-items: flex-end;
+  height: calc(var(--tile-selected) + 1rem);
+  padding: 0 var(--page-x) 0.45rem;
+}
+
+.carouselTrack {
+  display: flex;
+  align-items: flex-end;
+  gap: var(--tile-gap);
+  transition: transform 380ms var(--ease-out);
+}
+
+.carouselItem {
+  position: relative;
+  flex: 0 0 auto;
+  width: var(--tile);
+  height: var(--tile);
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-lg);
+  overflow: hidden;
+  background: var(--surface);
+  outline: 0.18rem solid transparent;
+  outline-offset: 0.22rem;
+  filter: brightness(0.62) saturate(0.85);
+  transition:
+    width 380ms var(--ease-out),
+    height 380ms var(--ease-out),
+    filter 300ms ease,
+    outline-color 300ms ease,
+    box-shadow 300ms ease;
+}
+
+.carouselItem.selected {
+  width: var(--tile-selected);
+  height: var(--tile-selected);
+  outline-color: #fff;
+  filter: none;
+  box-shadow: 0 1.25rem 3rem rgba(0, 0, 0, 0.6);
+}
+
+.carouselItem img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.favorite {
+  position: absolute;
+  top: 0.5rem;
+  right: 0.5rem;
+  display: flex;
+  padding: 0.3rem;
+  border-radius: 50%;
+  background: rgba(var(--bg-rgb), 0.72);
+  color: var(--gold);
+}

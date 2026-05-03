@@ -1,0 +1,29 @@
+.notice {
+  position: fixed;
+  left: 50%;
+  /* Just under the notch and the player badge, clear of the carousel. */
+  top: 4.5rem;
+  transform: translateX(-50%);
+  z-index: var(--z-player-notice);
+  max-width: 36rem;
+  padding: 0.75rem 1.5rem;
+  border-radius: 999px;
+  background: var(--focus-bg);
+  box-shadow: var(--shadow-pop);
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: var(--focus-fg);
+  text-align: center;
+  animation: noticeIn 320ms var(--ease-out) both;
+}
+
+@keyframes noticeIn {
+  from {
+    opacity: 0;
+    transform: translate(-50%, -0.75rem);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, 0);
+  }
+}
