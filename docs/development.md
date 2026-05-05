@@ -115,6 +115,21 @@ RUST_LOG=info bunx tauri dev      # quieter
 
 Game process stdout/stderr is emitted as `game_log` Tauri events and also written to the terminal.
 
+### VSCode — Rust breakpoints
+
+The repo includes a ready-made VSCode debug configuration. To use it:
+
+1. Install the **CodeLLDB** extension (`vadimcn.vscode-lldb`) — it is listed in `.vscode/extensions.json` so VSCode will prompt you on first open.
+2. Press **F5** (or open the Run & Debug panel and select **Tauri Dev (debug Rust)**).
+
+What happens under the hood:
+
+- VSCode starts the Vite dev server in the background (via the `ui-dev-server` task in `.vscode/tasks.json`) and waits for it to report a local URL.
+- CodeLLDB then compiles the Rust backend in debug mode and launches the binary, attaching the debugger automatically.
+- `WEBKIT_DISABLE_DMABUF_RENDERER=1` is set for you, matching the behaviour of `bunx tauri dev`.
+
+Once the app is running you can set breakpoints in any `.rs` file in `src-tauri/src/` and they will be hit normally. Variable inspection, call stacks, and step-through all work via the LLDB debugger. The frontend WebView still has its own developer tools accessible from the Tauri window as usual.
+
 ---
 
 ## Testing with a local config

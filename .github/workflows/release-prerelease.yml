@@ -18,7 +18,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           fetch-depth: 0
 
@@ -48,7 +48,7 @@ jobs:
           printf '  %s\n' "${appimages[@]}"
 
       - name: Publish pre-release
-        uses: softprops/action-gh-release@72f2c25fcb47643c292f7107632f7a47c1df5cd8 # v2.0.8
+        uses: softprops/action-gh-release@153bb8e04406b158c6c84fc1615b65b24149a1fe # v2.6.1
         with:
           tag_name: ${{ steps.tag.outputs.tag }}
           name: "Pre-release ${{ steps.tag.outputs.short_sha }}"
@@ -57,10 +57,9 @@ jobs:
           files: src-tauri/target/release/bundle/appimage/*.AppImage
 
       - name: Prune old pre-releases (keep latest 10)
-        uses: dev-drprasad/delete-older-releases@dfbe6be2a006e9475dfcbe5b8d201f1824c2a9fe # v0.3.4
-        with:
-          keep_latest: 10
-          delete_tag_pattern: ^prerelease-
-          delete_tags: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release list --limit 100 --json tagName,isPrerelease \
+            | jq -r '[.[] | select(.isPrerelease and (.tagName | test("^prerelease-"))) | .tagName] | .[10:][]' \
+            | xargs -r -I {} gh release delete {} --yes --cleanup-tag

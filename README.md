@@ -197,3 +197,10 @@ See [docs/mqtt.md](docs/mqtt.md) for the full state machine and payload referenc
 SideLauncher is licensed under the [GNU General Public License v3.0 or later](LICENSE).
 
 Copyright © 2026 Rafael Keramidas <raf@side-quest.bar>
+
+---
+
+## Disclaimer
+
+Portions of this codebase and its documentation were written with the assistance of [Claude Code](https://claude.ai/code).
+
