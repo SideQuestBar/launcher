@@ -27,6 +27,11 @@ import PlayingView, {
 } from './components/PlayingView';
 import SettingsMenu from './components/SettingsMenu';
 import TopNotch from './components/TopNotch';
+import { useControllerCount } from './hooks/useControllerCount';
+import { useGameLifecycle } from './hooks/useGameLifecycle';
+import { useIdleController } from './hooks/useIdleController';
+import { useMqttStateListeners } from './hooks/useMqttStateListeners';
+import { usePlaytime } from './hooks/usePlaytime';
 import { t } from './i18n';
 import { type DispatchContext, dispatchAction } from './lib/dispatchAction';
 import { setSettingsInitialSubView } from './settingsEvents';
@@ -34,13 +39,8 @@ import { LauncherStoreProvider, useLauncherStore } from './store';
 import type {
   Category,
   ControllerAction,
-  ControllerConnectionPayload,
   ControllerInputPayload,
   Game,
-  GameStartedPayload,
-  GameStoppedPayload,
-  LockChangedPayload,
-  OnlyGameChangedPayload,
   PlayingPhase,
   PlayingSubView,
   UiConfig,
@@ -160,38 +160,10 @@ function LauncherApp() {
     }),
   );
 
-  // Live ticker driving the in-game menu's playtime line. We tick every
-  // second so the user can watch the number climb while paused on the menu;
-  // the persisted total is bumped on the backend by `playtime.rs` only on
-  // game_stopped, so without this clock the UI would freeze at the
-  // pre-session value for the entire session.
-  const [nowMs, setNowMs] = createSignal(Date.now());
-  createEffect(() => {
-    if (!state.gameRunning) return;
-    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
-    onCleanup(() => window.clearInterval(id));
-  });
-
-  /**
-   * Current session in seconds — zero when no game is running. Driven by the
-   * `nowMs` ticker so it updates live in the menu's playtime line.
-   */
-  const sessionPlaytimeSecs = createMemo(() => {
-    if (!state.gameRunning || gameStartedAt() === 0) return 0;
-    const sessionMs = Math.max(0, nowMs() - gameStartedAt());
-    return Math.floor(sessionMs / 1000);
-  });
-
-  /**
-   * Lifetime total in seconds: persisted total carried over from previous
-   * sessions PLUS the current session's elapsed time. Reads
-   * `state.playtimes`, which is refetched from the backend on game stop.
-   */
-  const totalPlaytimeSecs = createMemo(() => {
-    const target = runningGame() ?? state.launchingGame;
-    if (!target) return 0;
-    const persisted = state.playtimes[target.id] ?? 0;
-    return persisted + sessionPlaytimeSecs();
+  const { sessionPlaytimeSecs, totalPlaytimeSecs } = usePlaytime({
+    state,
+    gameStartedAt,
+    runningGame,
   });
 
   // Per-game help markdown. Falls back to the empty string (and the playing
@@ -519,208 +491,59 @@ function LauncherApp() {
       },
     );
 
-    const unlistenConnected = await listen<ControllerConnectionPayload>(
-      'controller_connected',
-      () => actions.adjustControllerCount(1),
-    );
+    const unlistenControllerCount = await useControllerCount({ actions });
 
-    const unlistenDisconnected = await listen<ControllerConnectionPayload>(
-      'controller_disconnected',
-      () => actions.adjustControllerCount(-1),
-    );
-
-    // Fetch the count after registering listeners so we don't miss events
-    // that fired before the listeners were ready.
-    invoke<number>('get_controller_count')
-      .then((n) => actions.setControllerCount(n))
-      .catch((err) => console.error('get_controller_count failed:', err));
-
-    const unlistenStarted = await listen<GameStartedPayload>(
-      'game_started',
-      ({ payload }) => {
-        actions.setLaunching(false);
-        actions.setGameRunning(true, payload.gameId);
-        // Start the post-launch grace clock — the in-game idle prompt is
-        // suppressed until `postLaunchGraceSecs` have elapsed.
-        setGameStartedAt(Date.now());
-      },
-    );
-
-    const unlistenStopped = await listen<GameStoppedPayload>(
-      'game_stopped',
-      ({ payload }) => {
-        actions.setGameRunning(false);
-        actions.setIngameMenuActive(false);
-        setPlayingMenuActive(false);
-        setPlayingSubView(null);
-        setCloseConfirmActive(false);
-        setInGameIdlePromptActive(false);
-        setIdleCountdownActive(false);
-        setIdlePromptOpenedOverMenu(false);
+    const unlistenLifecycle = await useGameLifecycle({
+      state,
+      actions,
+      setGameStartedAt,
+      setPlayingMenuActive,
+      setPlayingSubView,
+      setCloseConfirmActive,
+      setInGameIdlePromptActive,
+      setIdleCountdownActive,
+      setIdlePromptOpenedOverMenu,
+      setClosingGame,
+      closedByIdle,
+      setClosedByIdle,
+      bumpLastInput: () => setLastInputAt(Date.now()),
+      refetchPlaytimes,
+      clearCloseTimeout: () => {
         if (closeTimeout !== null) {
           clearTimeout(closeTimeout);
           closeTimeout = null;
         }
-        setClosingGame(false);
-        // Reset the session clock so the live playtime memo doesn't carry
-        // forward into a subsequent session before `game_started` re-arms it.
-        setGameStartedAt(0);
-        // Game session is over — the playing view is no longer meaningful.
-        // Switch back to the main carousel so the user can pick the next one.
-        if (state.view === 'playing') actions.setView('main');
-
-        const wasClosedByIdle = closedByIdle();
-        setClosedByIdle(false);
-        if (wasClosedByIdle) {
-          // The game was just auto-closed by the idle prompt. Skip the input
-          // bump (we want the slideshow back immediately) and arm it now —
-          // the idle interval would otherwise wait another 2 s tick.
-          if (
-            state.uiConfig.idleMode.idleTimeoutSecs > 0 &&
-            state.games.length > 0 &&
-            !state.locked
-          ) {
-            actions.setIdleActive(true);
-          }
-        } else {
-          // The user just returned from a game session — bump activity so
-          // the idle screensaver doesn't immediately swallow their next
-          // input.
-          setLastInputAt(Date.now());
-        }
-        refetchPlaytimes();
-        if (payload.exitCode !== 0 && payload.exitCode !== null) {
-          console.warn(
-            `Game '${payload.gameId}' exited with code ${payload.exitCode}`,
-          );
-        }
       },
-    );
+    });
 
-    const unlistenLock = await listen<LockChangedPayload>(
-      'lock_changed',
-      ({ payload }) => {
-        actions.setLocked(payload.locked);
-      },
-    );
+    const unlistenMqttState = await useMqttStateListeners({ actions });
 
-    const unlistenOnlyGame = await listen<OnlyGameChangedPayload>(
-      'only_game_changed',
-      ({ payload }) => {
-        actions.setOnlyGameId(payload.onlyGameId);
-        if (payload.onlyGameId !== null) actions.setSelectedGameIndex(0);
-      },
-    );
-
-    // Idle-mode timer: ticks every 2s and decides whether to trigger one of
-    // two idle behaviours, both gated by `idleTimeoutSecs`:
-    //
-    //   1. No game running → fade in the game slideshow (state.idleActive).
-    //   2. A game is running → bring the launcher back to the foreground and
-    //      show the auto-close prompt (inGameIdlePromptActive()).
-    //
-    // The same `lastInputAt` signal is used for both — the keyboard /
-    // controller listeners bump it before any gating, which means controller
-    // events that arrive during gameplay also reset the timer, so an active
-    // player never trips the prompt.
-    const idleInterval = window.setInterval(() => {
-      const cfg = state.uiConfig.idleMode;
-      if (cfg.idleTimeoutSecs <= 0) return;
-      if (state.locked) return;
-      const idleElapsed =
-        Date.now() - lastInputAt() > cfg.idleTimeoutSecs * 1000;
-      if (!idleElapsed) return;
-
-      // Branch 1: in-game idle prompt.
-      //
-      // Note: the in-game menu being open does NOT suppress the idle
-      // prompt — leaving the launcher idle on the menu is exactly the
-      // case where the auto-close is most useful (someone walked away
-      // from the cabinet mid-pause). The prompt simply layers on top of
-      // the menu; if the user picks "Return to Game" while the menu was
-      // already up, the resolution path keeps the game paused so they
-      // come back to the menu instead of being thrown into the game.
-      if (state.gameRunning) {
-        if (closeConfirmActive()) return;
-        if (closingGame()) return;
-
-        // Prompt already up. If the user paused the countdown by giving
-        // input and has now gone idle for another `idleTimeoutSecs`,
-        // re-arm the countdown from the configured total.
-        if (inGameIdlePromptActive()) {
-          if (!idleCountdownActive()) {
-            setIdleCountdownActive(true);
-            // Reset focus to "Return to Game" so the danger action isn't
-            // sitting on the default selection a second time around.
-            setInGameIdleFocusIndex(1);
-          }
-          return;
-        }
-
-        // Post-launch grace period: skip the prompt entirely while the game
-        // is in its loading-screen window.
-        const graceMs = cfg.postLaunchGraceSecs * 1000;
-        const startedAt = gameStartedAt();
-        if (startedAt > 0 && Date.now() - startedAt < graceMs) return;
-        // Remember whether the menu was already up when the prompt fired
-        // so the resolution path can decide whether to resume the game.
-        setIdlePromptOpenedOverMenu(state.ingameMenuActive);
-        // Pre-select Return to Game (right) so the danger action is never
-        // the default — user must explicitly nav_left to close.
-        setInGameIdleFocusIndex(1);
-        setIdleCountdownActive(true);
-        setInGameIdlePromptActive(true);
-        invoke('trigger_ingame_idle_prompt').catch(console.error);
-        return;
-      }
-
-      // Branch 2: slideshow. Disabled entirely in only_game mode — when the
-      // station is locked to a single game the screensaver would just show
-      // the same slide on repeat, which is worse than nothing.
-      if (state.onlyGameId !== null) return;
-      if (state.games.length === 0) return;
-      if (state.idleActive) return;
-      // The launching window (countdown finished, game not yet `started`)
-      // is the brief "we're spawning the process" period — slideshow has
-      // no business kicking in here, gameRunning is about to flip true.
-      if (state.launching) return;
-      // Stale flags from a finished session — defensive only; the
-      // game_stopped listener clears all of these. If they're still set
-      // when no game is running, the user can't recover via the carousel
-      // anyway, so we treat them as nothing-to-see.
-      if (closeConfirmActive()) return;
-      if (closingGame()) return;
-
-      // Auto-dismiss anything sitting on top of the main carousel view so
-      // the slideshow shows over a clean home screen. The user has been
-      // idle for `idleTimeoutSecs` — whatever modal or alternate view
-      // they left up, they're not coming back to it imminently.
-      if (state.launchingGame !== null) {
-        // Pre-launch countdown: cancel back to the carousel before idling.
-        actions.setLaunchingGame(null);
-        invoke('cancel_pre_launching').catch(console.error);
-      }
-      if (
-        state.view === 'settings' ||
-        state.view === 'media' ||
-        state.view === 'easter-egg'
-      ) {
-        actions.setView('main');
-      }
-
-      actions.setIdleActive(true);
-    }, 2000);
+    // Idle-mode timer: ticks every 2 s and decides whether to fire the
+    // slideshow (no game running) or the in-game "still there?" prompt
+    // (game running). Centralised in `useIdleController`; everything it
+    // touches is exposed via the args below.
+    const stopIdleInterval = useIdleController({
+      state,
+      actions,
+      lastInputAt,
+      closeConfirmActive,
+      closingGame,
+      inGameIdlePromptActive,
+      idleCountdownActive,
+      gameStartedAt,
+      setIdleCountdownActive,
+      setInGameIdleFocusIndex,
+      setIdlePromptOpenedOverMenu,
+      setInGameIdlePromptActive,
+    });
 
     onCleanup(() => {
       window.removeEventListener('keydown', handleKeyDown, { capture: true });
-      window.clearInterval(idleInterval);
+      stopIdleInterval();
       unlistenInput();
-      unlistenConnected();
-      unlistenDisconnected();
-      unlistenStarted();
-      unlistenStopped();
-      unlistenLock();
-      unlistenOnlyGame();
+      unlistenControllerCount();
+      unlistenLifecycle();
+      unlistenMqttState();
     });
   });
 
