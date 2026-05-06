@@ -28,13 +28,8 @@ import PlayingView, {
 import SettingsMenu from './components/SettingsMenu';
 import TopNotch from './components/TopNotch';
 import { t } from './i18n';
-import { dispatchMediaInput } from './mediaEvents';
-import { dispatchPanelInput } from './panelEvents';
-import { dispatchPlayingSubViewInput } from './playingViewEvents';
-import {
-  dispatchSettingsInput,
-  setSettingsInitialSubView,
-} from './settingsEvents';
+import { type DispatchContext, dispatchAction } from './lib/dispatchAction';
+import { setSettingsInitialSubView } from './settingsEvents';
 import { LauncherStoreProvider, useLauncherStore } from './store';
 import type {
   Category,
@@ -47,6 +42,7 @@ import type {
   LockChangedPayload,
   OnlyGameChangedPayload,
   PlayingPhase,
+  PlayingSubView,
   UiConfig,
 } from './types';
 
@@ -116,9 +112,8 @@ function LauncherApp() {
   const [playingMenuActive, setPlayingMenuActive] = createSignal(false);
   const [playingMenuIndex, setPlayingMenuIndex] = createSignal(0);
   // Sub-view inside the playing menu: 'help' / 'about-game' / null (root).
-  const [playingSubView, setPlayingSubView] = createSignal<
-    null | 'help' | 'about-game'
-  >(null);
+  const [playingSubView, setPlayingSubView] =
+    createSignal<PlayingSubView>(null);
   // Cached general help markdown (rendered once, reused for the
   // playing-view help fallback).
   const [generalHelpHtml, setGeneralHelpHtml] = createSignal('');
@@ -301,8 +296,6 @@ function LauncherApp() {
       return false;
     }
 
-    type InputSource = 'kb' | 'pad';
-
     function startLaunchOrCountdown(game: Game) {
       if (state.uiConfig.launchDelaySecs > 0) {
         actions.setLaunchingGame(game);
@@ -322,270 +315,50 @@ function LauncherApp() {
       invoke('cancel_pre_launching').catch(console.error);
     }
 
-    function dispatchAction(
-      action: ControllerAction,
-      source: InputSource,
-    ): void {
-      // Idle overlay always wins (after lock, which short-circuits earlier).
-      // Any input dismisses it and is otherwise swallowed. We also drop the
-      // user back on whichever game was being displayed.
-      if (state.idleActive) {
-        actions.setIdleActive(false);
-        setIdleDismissedAt(Date.now());
-        setLastInputAt(Date.now());
-        const gameId = idleCurrentGameId();
-        if (gameId) actions.selectGameById(gameId);
-        return;
-      }
+    // Build the dispatcher context once and reuse for every input event.
+    // The accessors close over the LauncherApp signals; the callbacks
+    // close over the in-onMount and module-level helpers above. Keeping
+    // the heavy dispatch logic in `lib/dispatchAction.ts` lets unit tests
+    // drive it with mock callbacks.
+    const dispatchCtx: DispatchContext = {
+      state,
+      actions,
+      closeConfirmActive,
+      closeConfirmFocusIndex,
+      inGameIdlePromptActive,
+      inGameIdleFocusIndex,
+      idleCountdownActive,
+      playingMenuActive,
+      playingMenuIndex,
+      playingSubView,
+      idleDismissedAt,
+      idleDismissCooldownMs: IDLE_DISMISS_COOLDOWN_MS,
+      idleCurrentGameId,
+      playingPhase,
+      currentGame,
+      playingMenuItems,
+      setIdleDismissedAt,
+      setLastInputAt,
+      setCloseConfirmActive,
+      setCloseConfirmFocusIndex,
+      setInGameIdlePromptActive,
+      setInGameIdleFocusIndex,
+      setIdleCountdownActive,
+      setPlayingMenuActive,
+      setPlayingMenuIndex,
+      setPlayingSubView,
+      startLaunchOrCountdown,
+      cancelPreLaunch,
+      doCloseGame,
+      resolveIngameIdlePrompt,
+      returnToGame,
+      handlePlayingMenuItem,
+      advanceKonami,
+      openSettingsAt: setSettingsInitialSubView,
+    };
 
-      // Post-dismiss cooldown: for IDLE_DISMISS_COOLDOWN_MS after the
-      // slideshow is dismissed, swallow all input so the wake press doesn't
-      // accidentally trigger a launcher action.
-      if (Date.now() - idleDismissedAt() < IDLE_DISMISS_COOLDOWN_MS) {
-        return;
-      }
-
-      // In-game idle prompt: nav_left/right cycle focus, A confirms, B always
-      // returns to the game (treats B like the pre-selected "Return to Game").
-      // ANY input here also pauses the auto-close countdown — once the user
-      // has signalled they're at the cabinet, we stop racing them and let
-      // them decide. The countdown only re-arms if they go idle again
-      // (handled by the idle interval above).
-      if (inGameIdlePromptActive()) {
-        if (idleCountdownActive()) setIdleCountdownActive(false);
-        switch (action) {
-          case 'nav_left':
-            setInGameIdleFocusIndex((inGameIdleFocusIndex() - 1 + 2) % 2);
-            break;
-          case 'nav_right':
-            setInGameIdleFocusIndex((inGameIdleFocusIndex() + 1) % 2);
-            break;
-          case 'a':
-            if (inGameIdleFocusIndex() === 0) {
-              // User explicitly picked Close Game on the idle prompt —
-              // leave `closedByIdle` false so the post-game flow treats
-              // this like any normal user-initiated close (the slideshow
-              // doesn't slam on, the input timestamp gets bumped).
-              setInGameIdlePromptActive(false);
-              doCloseGame();
-            } else {
-              setInGameIdlePromptActive(false);
-              resolveIngameIdlePrompt(false);
-            }
-            break;
-          case 'b':
-          case 'home':
-            setInGameIdlePromptActive(false);
-            resolveIngameIdlePrompt(false);
-            break;
-        }
-        return;
-      }
-
-      if (state.view === 'easter-egg') {
-        actions.setView('main');
-        return;
-      }
-
-      // Close-game confirmation dialog is the top-most modal (controller-only:
-      // the keyboard handler short-circuits via the gameRunning gate before reaching here).
-      if (closeConfirmActive()) {
-        switch (action) {
-          case 'nav_left':
-            setCloseConfirmFocusIndex((closeConfirmFocusIndex() - 1 + 2) % 2);
-            break;
-          case 'nav_right':
-            setCloseConfirmFocusIndex((closeConfirmFocusIndex() + 1) % 2);
-            break;
-          case 'a':
-            if (closeConfirmFocusIndex() === 0) {
-              setCloseConfirmActive(false);
-              doCloseGame();
-            } else {
-              setCloseConfirmActive(false);
-            }
-            break;
-          case 'b':
-            setCloseConfirmActive(false);
-            break;
-        }
-        return;
-      }
-
-      // Consolidated in-game menu: navigate / pick / sub-view nav. Scoped
-      // to the playing view so opening settings from the menu hands input
-      // to the SettingsMenu's own controller registration.
-      if (
-        state.view === 'playing' &&
-        state.ingameMenuActive &&
-        playingMenuActive()
-      ) {
-        // Sub-views (help / about-game): nav_up/nav_down scrolls the
-        // markdown body, B/Guide returns to the menu.
-        if (playingSubView() !== null) {
-          switch (action) {
-            case 'nav_up':
-              dispatchPlayingSubViewInput('scroll_up');
-              break;
-            case 'nav_down':
-              dispatchPlayingSubViewInput('scroll_down');
-              break;
-            case 'b':
-            case 'home':
-              setPlayingSubView(null);
-              break;
-          }
-          return;
-        }
-        const items = playingMenuItems();
-        switch (action) {
-          case 'nav_up':
-            setPlayingMenuIndex(
-              (playingMenuIndex() - 1 + items.length) % items.length,
-            );
-            break;
-          case 'nav_down':
-            setPlayingMenuIndex((playingMenuIndex() + 1) % items.length);
-            break;
-          case 'a': {
-            const item = items[playingMenuIndex()];
-            if (item) handlePlayingMenuItem(item.id);
-            break;
-          }
-          case 'b':
-          case 'home':
-            // B / Guide closes the menu and returns to the running game.
-            setPlayingMenuActive(false);
-            setPlayingSubView(null);
-            returnToGame();
-            break;
-        }
-        return;
-      }
-
-      // Konami advance. Source-aware to match legacy behaviour:
-      //  - keyboard: only nav_* actions advance konami here ('a' and 'b'
-      //    literal keys are handled by KB_KONAMI_ONLY before dispatch; Enter,
-      //    Space, Escape, Backspace, Tab historically did not advance konami).
-      //    Konami is checked even when a pre-launch countdown is active,
-      //    matching the original keyboard handler ordering.
-      //  - controller: every action advances konami, but only when no
-      //    pre-launch countdown is active (matches original ordering).
-      const isNavAction =
-        action === 'nav_up' ||
-        action === 'nav_down' ||
-        action === 'nav_left' ||
-        action === 'nav_right';
-      const konamiEligible =
-        source === 'kb'
-          ? isNavAction
-          : state.launchingGame === null || action === 'b';
-      if (konamiEligible && advanceKonami(action)) {
-        actions.setView('easter-egg');
-        return;
-      }
-
-      // Pre-launch countdown: keyboard cancels with Escape (mapped to 'y'),
-      // controller cancels with 'b'. All other actions are swallowed.
-      if (state.launchingGame !== null) {
-        const cancelAction: ControllerAction = source === 'kb' ? 'y' : 'b';
-        if (action === cancelAction) cancelPreLaunch();
-        return;
-      }
-
-      switch (action) {
-        case 'nav_left':
-          if (state.view === 'settings') dispatchSettingsInput('nav_left');
-          else if (state.view === 'media') actions.navigateScreenshot('up');
-          else actions.navigateCarousel('left');
-          break;
-        case 'nav_right':
-          if (state.view === 'settings') dispatchSettingsInput('nav_right');
-          else if (state.view === 'media') actions.navigateScreenshot('down');
-          else actions.navigateCarousel('right');
-          break;
-        case 'nav_up':
-          if (state.view === 'settings') dispatchSettingsInput('nav_up');
-          else if (state.view === 'main') dispatchPanelInput('scroll_up');
-          break;
-        case 'nav_down':
-          if (state.view === 'settings') dispatchSettingsInput('nav_down');
-          else if (state.view === 'main') dispatchPanelInput('scroll_down');
-          break;
-        case 'lb':
-          // Keyboard's existing Tab behaviour navigates categories in any view
-          // except settings; controller's lb/rb additionally excludes media.
-          if (
-            state.view !== 'settings' &&
-            (source === 'kb' || state.view !== 'media')
-          )
-            actions.navigateCategory('prev');
-          break;
-        case 'rb':
-          if (
-            state.view !== 'settings' &&
-            (source === 'kb' || state.view !== 'media')
-          )
-            actions.navigateCategory('next');
-          break;
-        case 'a':
-          if (state.view === 'settings') {
-            dispatchSettingsInput('a');
-            break;
-          }
-          if (state.view === 'media') {
-            dispatchMediaInput('play_pause');
-            break;
-          }
-          if (state.view === 'main') {
-            const game = currentGame();
-            if (game) startLaunchOrCountdown(game);
-          }
-          break;
-        case 'b':
-          // launchingGame branch above already handled 'b' for the controller.
-          if (state.view === 'settings') dispatchSettingsInput('b');
-          else if (state.view === 'media') actions.setView('main');
-          break;
-        case 'x':
-          if (state.view === 'settings') dispatchSettingsInput('x');
-          else if (state.view === 'media') actions.setView('main');
-          else if (state.view === 'main') {
-            const game = currentGame();
-            const hasMedia =
-              (game?.screenshotUrls.length ?? 0) > 0 ||
-              !!game?.trailerYoutubeId;
-            if (hasMedia) actions.setView('media');
-          }
-          break;
-        case 'y':
-          // Y is the help shortcut: from the main view it opens the menu
-          // straight into the help subview; from settings/media it closes
-          // back to main so the same button works as a quick "exit".
-          if (state.view === 'main') {
-            setSettingsInitialSubView('help');
-            actions.setView('settings');
-          } else if (state.view === 'settings') actions.setView('main');
-          else if (state.view === 'media') actions.setView('main');
-          break;
-        case 'home':
-          // Pause + window raise is handled by Rust (controller.rs) before this
-          // event is emitted, so we only need to update frontend state here.
-          // Only meaningful from the controller — keyboard never produces 'home'.
-          if (state.gameRunning && !state.ingameMenuActive && !closingGame()) {
-            actions.setIngameMenuActive(true);
-            setPlayingMenuActive(true);
-            setPlayingMenuIndex(0);
-            setPlayingSubView(null);
-          } else if (!state.gameRunning && state.view === 'main') {
-            // Start (and Guide on pads that report it) opens the menu when
-            // no game is running, mirroring the convention of Start opening
-            // a pause/options menu inside games.
-            actions.setView('settings');
-          }
-          break;
-      }
-    }
+    const dispatch = (action: ControllerAction, source: 'kb' | 'pad') =>
+      dispatchAction(action, source, dispatchCtx);
 
     // Keyboard → ControllerAction map. Tab is handled separately because key
     // maps can't represent the Shift modifier (Shift+Tab → lb, Tab → rb).
@@ -675,7 +448,7 @@ function LauncherApp() {
       if (e.code === 'Tab') {
         e.preventDefault();
         e.stopPropagation();
-        dispatchAction(e.shiftKey ? 'lb' : 'rb', 'kb');
+        dispatch(e.shiftKey ? 'lb' : 'rb', 'kb');
         return;
       }
 
@@ -683,7 +456,7 @@ function LauncherApp() {
       if (action === undefined) return;
 
       if (KB_PREVENT_DEFAULT.has(e.key)) e.preventDefault();
-      dispatchAction(action, 'kb');
+      dispatch(action, 'kb');
     };
     window.addEventListener('keydown', handleKeyDown, { capture: true });
 
@@ -742,7 +515,7 @@ function LauncherApp() {
         )
           return;
 
-        dispatchAction(payload.action, 'pad');
+        dispatch(payload.action, 'pad');
       },
     );
 

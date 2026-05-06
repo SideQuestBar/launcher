@@ -17,6 +17,7 @@ import {
 } from 'solid-js';
 import imgGuide from '@/assets/xbox_guide_outline.png';
 import { t } from '../i18n';
+import { subscribe } from '../lib/eventBus';
 import type { Game, PlayingPhase } from '../types';
 import ControlHint from './ControlHint';
 import s from './PlayingView.module.css';
@@ -361,22 +362,18 @@ const SubView: Component<SubViewProps> = (props) => {
     // Listen on `window` so App.tsx can bridge controller / keyboard input
     // here without needing a ref. The handler is registered for the entire
     // SubView lifetime; it tears down on unmount via onCleanup.
-    const handler = (e: Event) => {
+    const unsubscribe = subscribe('playing_subview_input', (action) => {
       if (!scrollRef) return;
-      const detail = (e as CustomEvent<{ action: string }>).detail;
-      if (detail.action === 'scroll_up') {
+      if (action === 'scroll_up') {
         scrollRef.scrollBy({
           top: -SUBVIEW_SCROLL_STEP_PX,
           behavior: 'smooth',
         });
-      } else if (detail.action === 'scroll_down') {
+      } else if (action === 'scroll_down') {
         scrollRef.scrollBy({ top: SUBVIEW_SCROLL_STEP_PX, behavior: 'smooth' });
       }
-    };
-    window.addEventListener('playing_subview_input', handler);
-    onCleanup(() =>
-      window.removeEventListener('playing_subview_input', handler),
-    );
+    });
+    onCleanup(unsubscribe);
   });
 
   return (

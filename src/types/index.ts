@@ -160,6 +160,12 @@ export type LauncherView =
  */
 export type PlayingPhase = 'launching' | 'playing' | 'exiting';
 
+/**
+ * Sub-view within the playing menu. `null` means the menu's root list is
+ * shown; the named values render the per-game help or about-game panels.
+ */
+export type PlayingSubView = null | 'help' | 'about-game';
+
 export interface LockChangedPayload {
   locked: boolean;
 }

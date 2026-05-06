@@ -234,7 +234,7 @@ pub(crate) fn focus_launcher(app_handle: &tauri::AppHandle) {
 /// (e.g. a Steam reaper whose actual game lives several levels deep in its tree).
 /// We scan the full descendant tree so we try every candidate.
 pub(crate) fn focus_process(root_pid: u32) {
-    let candidates = all_descendants(root_pid);
+    let candidates = crate::proc::all_descendants(&crate::proc::LinuxProcSource, root_pid);
     log::info!(
         "focus_process: root={} candidates={:?} compositor={}",
         root_pid,
@@ -276,42 +276,6 @@ pub(crate) fn focus_process(root_pid: u32) {
             }
         }
     }
-}
-
-/// Returns `root` plus every descendant PID by doing a single /proc scan and BFS.
-fn all_descendants(root: u32) -> Vec<u32> {
-    // Build a parent→children map with one pass through /proc.
-    let mut children_of: std::collections::HashMap<u32, Vec<u32>> =
-        std::collections::HashMap::new();
-    for entry in std::fs::read_dir("/proc").into_iter().flatten().flatten() {
-        let pid: u32 = match entry.file_name().to_str().and_then(|s| s.parse().ok()) {
-            Some(p) => p,
-            None => continue,
-        };
-        if let Ok(status) = std::fs::read_to_string(format!("/proc/{}/status", pid)) {
-            for line in status.lines() {
-                if let Some(val) = line.strip_prefix("PPid:") {
-                    if let Ok(ppid) = val.trim().parse::<u32>() {
-                        children_of.entry(ppid).or_default().push(pid);
-                    }
-                    break;
-                }
-            }
-        }
-    }
-
-    // BFS from root.
-    let mut result = vec![root];
-    let mut queue = std::collections::VecDeque::from([root]);
-    while let Some(pid) = queue.pop_front() {
-        if let Some(kids) = children_of.get(&pid) {
-            for &kid in kids {
-                result.push(kid);
-                queue.push_back(kid);
-            }
-        }
-    }
-    result
 }
 
 fn xdotool_focus(pid: u32, sync: bool) {

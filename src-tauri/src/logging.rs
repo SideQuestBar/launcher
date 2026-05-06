@@ -50,8 +50,7 @@ pub fn parse_cli() -> CliOptions {
                 opts.log_level = Some(other.trim_start_matches("--log-level=").to_string());
             }
             other if other.starts_with("--log-file=") => {
-                opts.log_file =
-                    Some(PathBuf::from(other.trim_start_matches("--log-file=")));
+                opts.log_file = Some(PathBuf::from(other.trim_start_matches("--log-file=")));
             }
             _ => {}
         }
@@ -69,11 +68,7 @@ fn resolve_level(cli: &CliOptions, config_level: &str) -> LevelFilter {
     LevelFilter::from_str(raw.trim()).unwrap_or(LevelFilter::Info)
 }
 
-fn resolve_log_file(
-    cli: &CliOptions,
-    config_file: Option<&str>,
-    app_data_dir: &Path,
-) -> PathBuf {
+fn resolve_log_file(cli: &CliOptions, config_file: Option<&str>, app_data_dir: &Path) -> PathBuf {
     if let Some(p) = &cli.log_file {
         return p.clone();
     }
@@ -86,12 +81,7 @@ fn resolve_log_file(
 
 /// Initialise logging. Safe to call exactly once. Subsequent calls log a
 /// warning and are no-ops.
-pub fn init(
-    cli: &CliOptions,
-    config_level: &str,
-    config_file: Option<&str>,
-    app_data_dir: &Path,
-) {
+pub fn init(cli: &CliOptions, config_level: &str, config_file: Option<&str>, app_data_dir: &Path) {
     let level = resolve_level(cli, config_level);
     let log_path = resolve_log_file(cli, config_file, app_data_dir);
 

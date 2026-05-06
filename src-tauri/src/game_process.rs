@@ -173,7 +173,9 @@ impl GameProcessManager {
             // Wait for Steam to launch the reaper process (up to 15s, 500ms intervals)
             let mut reaper_pid: Option<u32> = None;
             for _ in 0..30 {
-                if let Some(pid) = find_steam_reaper(&needle) {
+                if let Some(pid) =
+                    crate::proc::find_steam_reaper(&crate::proc::LinuxProcSource, &needle)
+                {
                     reaper_pid = Some(pid);
                     break;
                 }
@@ -183,7 +185,7 @@ impl GameProcessManager {
             if let Some(pid) = reaper_pid {
                 log::info!("Steam reaper found for '{}': pid={}", gid, pid);
                 *reaper_arc.lock().unwrap() = Some(pid);
-                while process_exists(pid) {
+                while crate::proc::process_exists(&crate::proc::LinuxProcSource, pid) {
                     std::thread::sleep(std::time::Duration::from_secs(1));
                 }
                 log::info!("Steam reaper for '{}' (pid={}) exited", gid, pid);
@@ -290,7 +292,9 @@ impl GameProcessManager {
             // Wait for a PCSX2 process with the ISO path in its cmdline (up to 15s, 500ms intervals).
             let mut pcsx2_pid: Option<u32> = None;
             for _ in 0..30 {
-                if let Some(pid) = find_process_by_cmdline(&needle) {
+                if let Some(pid) =
+                    crate::proc::find_process_by_cmdline(&crate::proc::LinuxProcSource, &needle)
+                {
                     pcsx2_pid = Some(pid);
                     break;
                 }
@@ -300,7 +304,7 @@ impl GameProcessManager {
             if let Some(pid) = pcsx2_pid {
                 log::info!("Emulator process found for '{}': pid={}", gid, pid);
                 *watched_arc.lock().unwrap() = Some(pid);
-                while process_exists(pid) {
+                while crate::proc::process_exists(&crate::proc::LinuxProcSource, pid) {
                     std::thread::sleep(std::time::Duration::from_secs(1));
                 }
                 log::info!("Emulator process for '{}' (pid={}) exited", gid, pid);
@@ -656,86 +660,11 @@ impl GameProcessManager {
 
 /// Recursively kills a process and all of its descendants via PPid scanning.
 fn kill_process_tree(root_pid: u32) {
-    for child in find_children(root_pid) {
+    for child in crate::proc::find_children(&crate::proc::LinuxProcSource, root_pid) {
         kill_process_tree(child);
     }
     let _ = std::process::Command::new("kill")
         .args(["-9", &root_pid.to_string()])
         .output();
     log::debug!("kill -9 {}", root_pid);
-}
-
-/// Returns all direct children of `ppid` by scanning /proc/*/status.
-fn find_children(ppid: u32) -> Vec<u32> {
-    let mut children = vec![];
-    for entry in std::fs::read_dir("/proc").into_iter().flatten().flatten() {
-        let pid: u32 = match entry.file_name().to_str().and_then(|s| s.parse().ok()) {
-            Some(p) => p,
-            None => continue,
-        };
-        if let Ok(status) = std::fs::read_to_string(format!("/proc/{}/status", pid)) {
-            for line in status.lines() {
-                if let Some(val) = line.strip_prefix("PPid:") {
-                    if val.trim().parse::<u32>().ok() == Some(ppid) {
-                        children.push(pid);
-                    }
-                    break;
-                }
-            }
-        }
-    }
-    children
-}
-
-/// Scans /proc for any process whose cmdline contains `needle` as a substring.
-fn find_process_by_cmdline(needle: &str) -> Option<u32> {
-    let needle_bytes = needle.as_bytes();
-    for entry in std::fs::read_dir("/proc").ok()?.flatten() {
-        let fname = entry.file_name();
-        let pid: u32 = match fname.to_str().and_then(|s| s.parse().ok()) {
-            Some(p) => p,
-            None => continue,
-        };
-        if let Ok(cmdline) = std::fs::read(format!("/proc/{}/cmdline", pid)) {
-            if cmdline
-                .windows(needle_bytes.len())
-                .any(|w| w == needle_bytes)
-            {
-                return Some(pid);
-            }
-        }
-    }
-    None
-}
-
-/// Scans /proc for the Steam reaper process matching the given AppId needle.
-/// The needle should be "AppId=NNNN" — the equals sign is part of the cmdline arg.
-fn find_steam_reaper(needle: &str) -> Option<u32> {
-    let needle_bytes = needle.as_bytes();
-    for entry in std::fs::read_dir("/proc").ok()?.flatten() {
-        let fname = entry.file_name();
-        let pid: u32 = match fname.to_str().and_then(|s| s.parse().ok()) {
-            Some(p) => p,
-            None => continue, // skip non-numeric /proc entries (net, sys, tty, …)
-        };
-        if let Ok(cmdline) = std::fs::read(format!("/proc/{}/cmdline", pid)) {
-            if cmdline.windows(6).any(|w| w == b"reaper")
-                && cmdline
-                    .windows(needle_bytes.len())
-                    .any(|w| w == needle_bytes)
-            {
-                log::info!(
-                    "Steam reaper matched: pid={} cmdline={}",
-                    pid,
-                    String::from_utf8_lossy(&cmdline).replace('\0', " ").trim()
-                );
-                return Some(pid);
-            }
-        }
-    }
-    None
-}
-
-fn process_exists(pid: u32) -> bool {
-    std::path::Path::new(&format!("/proc/{}", pid)).exists()
 }

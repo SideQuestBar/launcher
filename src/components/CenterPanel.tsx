@@ -2,6 +2,7 @@ import { QrCode } from '@ark-ui/solid/qr-code';
 import { CalendarCheck, Clock, Earth, UsersRound } from 'lucide-solid';
 import { createMemo, For, onCleanup, onMount, Show } from 'solid-js';
 import { t, tDynamic } from '../i18n';
+import { subscribe } from '../lib/eventBus';
 import { useLauncherStore } from '../store';
 import s from './CenterPanel.module.css';
 
@@ -48,16 +49,14 @@ export default function CenterPanel() {
   let scrollRef: HTMLDivElement | undefined;
 
   onMount(() => {
-    const handler = (e: Event) => {
+    const unsubscribe = subscribe('panel_input', (action) => {
       if (!scrollRef) return;
-      const { action } = (e as CustomEvent<{ action: string }>).detail;
       if (action === 'scroll_up')
         scrollRef.scrollBy({ top: -SCROLL_STEP, behavior: 'smooth' });
       else if (action === 'scroll_down')
         scrollRef.scrollBy({ top: SCROLL_STEP, behavior: 'smooth' });
-    };
-    window.addEventListener('panel_input', handler);
-    onCleanup(() => window.removeEventListener('panel_input', handler));
+    });
+    onCleanup(unsubscribe);
   });
 
   const filteredGames = createMemo(() => {

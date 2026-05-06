@@ -5,6 +5,7 @@ import { createMemo, For, onCleanup, onMount, Show } from 'solid-js';
 import '@videojs/html/background';
 import '@videojs/html/background/skin.css';
 import { t } from '../i18n';
+import { subscribe } from '../lib/eventBus';
 import {
   type ClassifiedMedia,
   classifyMedia,
@@ -69,16 +70,14 @@ export default function MediaOverlay() {
   }
 
   onMount(() => {
-    const handler = (e: Event) => {
-      const { action } = (e as CustomEvent).detail as { action: string };
+    const unsubscribe = subscribe('media_input', (action) => {
       if (action !== 'play_pause') return;
       const v = getNativeVideo();
       if (!v) return;
       if (v.paused) v.play().catch(() => {});
       else v.pause();
-    };
-    window.addEventListener('media_input', handler);
-    onCleanup(() => window.removeEventListener('media_input', handler));
+    });
+    onCleanup(unsubscribe);
   });
 
   return (

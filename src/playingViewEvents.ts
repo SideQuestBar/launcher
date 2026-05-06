@@ -1,20 +1,16 @@
 /**
- * Custom-event bridge between App.tsx's input dispatcher and the in-game
- * Help / About-game sub-view. Mirrors the pattern in `panelEvents.ts` (used
- * by the carousel info panel): the dispatcher fires a `playing_subview_input`
- * CustomEvent on `window`; the SubView component subscribes inside an
- * onMount + onCleanup so listener lifetimes track the component's lifetime.
+ * Thin compatibility shim — see `src/lib/eventBus.ts` for the actual impl.
  *
- * Using a window event instead of threading a ref or a store signal keeps
- * App.tsx unaware of any DOM details — it just emits "scroll up / scroll
- * down" and the subview decides which container to scroll.
+ * The PlayingView's Help / About-game sub-view subscribes to the
+ * `playing_subview_input` channel inside `onMount` so the dispatcher in
+ * App.tsx stays oblivious to which DOM element is being scrolled.
  */
-export type PlayingSubViewAction = 'scroll_up' | 'scroll_down';
+import { dispatch, type PlayingSubViewAction } from './lib/eventBus';
 
-export function dispatchPlayingSubViewInput(action: PlayingSubViewAction) {
-  window.dispatchEvent(
-    new CustomEvent<{ action: PlayingSubViewAction }>('playing_subview_input', {
-      detail: { action },
-    }),
-  );
+export type { PlayingSubViewAction };
+
+export function dispatchPlayingSubViewInput(
+  action: PlayingSubViewAction,
+): void {
+  dispatch('playing_subview_input', action);
 }

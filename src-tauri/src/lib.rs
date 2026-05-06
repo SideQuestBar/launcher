@@ -1,11 +1,13 @@
 mod commands;
 mod config;
 mod controller;
+mod effects;
 mod game_process;
 mod logging;
 mod mqtt;
 mod mqtt_state;
 mod playtime;
+mod proc;
 mod types;
 mod window_utils;
 
@@ -116,14 +118,9 @@ pub fn run() {
 
             // Pre-read the config-level log level so we can honour
             // `logging.level` without having to parse the full file twice.
-            let pre_config_level = config::read_log_level(&config_path)
-                .unwrap_or_else(|| "info".to_string());
-            logging::init(
-                &cli_opts,
-                &pre_config_level,
-                None,
-                &app_data_dir,
-            );
+            let pre_config_level =
+                config::read_log_level(&config_path).unwrap_or_else(|| "info".to_string());
+            logging::init(&cli_opts, &pre_config_level, None, &app_data_dir);
 
             log::info!("App data directory: {}", app_data_dir.display());
             log::info!("Loading config from {}", config_path.display());
@@ -166,6 +163,8 @@ pub fn run() {
             );
 
             if let Some(mqtt_cfg) = mqtt_config {
+                let effects: Arc<dyn effects::ActionEffects> =
+                    Arc::new(effects::RealActionEffects::new(app_handle.clone()));
                 mqtt::spawn_mqtt_thread(
                     mqtt_cfg,
                     Arc::clone(&app_state.shared),
@@ -174,6 +173,7 @@ pub fn run() {
                     Arc::clone(&app_state.game_process),
                     publish_rx,
                     runners_for_mqtt,
+                    effects,
                 );
             }
 

@@ -1,5 +1,8 @@
-export type PanelAction = 'scroll_up' | 'scroll_down';
+// Thin compatibility shim — see `src/lib/eventBus.ts` for the actual impl.
+import { dispatch, type PanelAction } from './lib/eventBus';
 
-export function dispatchPanelInput(action: PanelAction) {
-  window.dispatchEvent(new CustomEvent('panel_input', { detail: { action } }));
+export type { PanelAction };
+
+export function dispatchPanelInput(action: PanelAction): void {
+  dispatch('panel_input', action);
 }

@@ -2,7 +2,7 @@ import { createContext, type JSX, useContext } from 'solid-js';
 import { createStore, produce, type SetStoreFunction } from 'solid-js/store';
 import type { Category, Game, LauncherView, UiConfig } from '../types';
 
-interface LauncherState {
+export interface LauncherState {
   view: LauncherView;
   games: Game[];
   categories: Category[];
@@ -22,7 +22,7 @@ interface LauncherState {
   idleActive: boolean;
 }
 
-interface LauncherActions {
+export interface LauncherActions {
   setView: (view: LauncherView) => void;
   setData: (games: Game[], categories: Category[]) => void;
   setUiConfig: (cfg: UiConfig) => void;

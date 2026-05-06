@@ -1,5 +1,8 @@
-export type MediaAction = 'play_pause';
+// Thin compatibility shim — see `src/lib/eventBus.ts` for the actual impl.
+import { dispatch, type MediaAction } from './lib/eventBus';
 
-export function dispatchMediaInput(action: MediaAction) {
-  window.dispatchEvent(new CustomEvent('media_input', { detail: { action } }));
+export type { MediaAction };
+
+export function dispatchMediaInput(action: MediaAction): void {
+  dispatch('media_input', action);
 }

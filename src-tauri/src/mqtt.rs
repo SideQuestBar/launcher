@@ -1,4 +1,5 @@
 use crate::config::{MqttConfig, RunnersConfig};
+use crate::effects::ActionEffects;
 use crate::game_process::GameProcessManager;
 use crate::mqtt_state::SharedLauncherState;
 use crate::types::{Game, LauncherStatus, LockChangedPayload, OnlyGameChangedPayload};
@@ -151,6 +152,7 @@ fn dispatch_action(
     cfg: &MqttConfig,
     client: &Client,
     topics: &Topics,
+    effects: &dyn ActionEffects,
 ) {
     log::info!("MQTT action: {}", action);
 
@@ -179,7 +181,7 @@ fn dispatch_action(
                 return;
             }
             publish_result(action, true, "restarting launcher");
-            app_handle.restart();
+            effects.restart_launcher();
         }
         "reboot" => {
             if !cfg.allow_system_actions {
@@ -187,9 +189,7 @@ fn dispatch_action(
                 publish_result(action, false, "blocked: allow_system_actions=false");
                 return;
             }
-            let _ = std::process::Command::new("systemctl")
-                .arg("reboot")
-                .spawn();
+            effects.reboot_system();
             publish_result(action, true, "system reboot requested");
         }
         "shutdown" => {
@@ -198,9 +198,7 @@ fn dispatch_action(
                 publish_result(action, false, "blocked: allow_system_actions=false");
                 return;
             }
-            let _ = std::process::Command::new("systemctl")
-                .arg("poweroff")
-                .spawn();
+            effects.shutdown_system();
             publish_result(action, true, "system shutdown requested");
         }
         "lock" | "lock_toggle" => {
@@ -211,11 +209,7 @@ fn dispatch_action(
             };
             shared.trigger_publish();
             let _ = app_handle.emit("lock_changed", LockChangedPayload { locked: new_locked });
-            publish_result(
-                "lock",
-                true,
-                if new_locked { "locked" } else { "unlocked" },
-            );
+            publish_result("lock", true, if new_locked { "locked" } else { "unlocked" });
         }
         "lock_set" => {
             let want = parsed
@@ -237,11 +231,7 @@ fn dispatch_action(
                     }
                     shared.trigger_publish();
                     let _ = app_handle.emit("lock_changed", LockChangedPayload { locked: target });
-                    publish_result(
-                        "lock_set",
-                        true,
-                        if target { "locked" } else { "unlocked" },
-                    );
+                    publish_result("lock_set", true, if target { "locked" } else { "unlocked" });
                 }
                 None => publish_result("lock_set", false, "missing/invalid payload"),
             }
@@ -309,10 +299,7 @@ fn dispatch_action(
             publish_result(
                 action,
                 true,
-                &format!(
-                    "only_game={}",
-                    new_only.as_deref().unwrap_or("(cleared)")
-                ),
+                &format!("only_game={}", new_only.as_deref().unwrap_or("(cleared)")),
             );
         }
         _ => {
@@ -336,6 +323,7 @@ fn handle_message(
     cfg: &MqttConfig,
     client: &Client,
     topics: &Topics,
+    effects: &dyn ActionEffects,
 ) {
     let parsed: Option<Value> = serde_json::from_slice(payload).ok();
 
@@ -371,6 +359,7 @@ fn handle_message(
         cfg,
         client,
         topics,
+        effects,
     );
 }
 
@@ -396,9 +385,18 @@ fn build_discovery_messages(
     // Helper to emit one (topic, payload) entry.
     let mut push = |component: &str, object: &str, mut cfg_obj: serde_json::Map<String, Value>| {
         cfg_obj.insert("device".to_string(), device.clone());
-        cfg_obj.insert("availability_topic".to_string(), Value::String(topics.availability.clone()));
-        cfg_obj.insert("payload_available".to_string(), Value::String(AVAILABILITY_ONLINE.to_string()));
-        cfg_obj.insert("payload_not_available".to_string(), Value::String(AVAILABILITY_OFFLINE.to_string()));
+        cfg_obj.insert(
+            "availability_topic".to_string(),
+            Value::String(topics.availability.clone()),
+        );
+        cfg_obj.insert(
+            "payload_available".to_string(),
+            Value::String(AVAILABILITY_ONLINE.to_string()),
+        );
+        cfg_obj.insert(
+            "payload_not_available".to_string(),
+            Value::String(AVAILABILITY_OFFLINE.to_string()),
+        );
         cfg_obj.insert(
             "unique_id".to_string(),
             Value::String(format!("{}_{}", node, object)),
@@ -456,7 +454,10 @@ fn build_discovery_messages(
         let mut o = serde_json::Map::new();
         o.insert("name".into(), json!("Last input"));
         o.insert("state_topic".into(), json!(topics.state));
-        o.insert("value_template".into(), json!("{{ value_json.last_input }}"));
+        o.insert(
+            "value_template".into(),
+            json!("{{ value_json.last_input }}"),
+        );
         o.insert("device_class".into(), json!("timestamp"));
         o.insert("icon".into(), json!("mdi:gesture-tap-button"));
         push("sensor", "last_input", o);
@@ -476,10 +477,7 @@ fn build_discovery_messages(
         o.insert("state_topic".into(), json!(topics.state));
         o.insert(
             "value_template".into(),
-            json!(format!(
-                "{{{{ 'ON' if value_json.{} else 'OFF' }}}}",
-                attr
-            )),
+            json!(format!("{{{{ 'ON' if value_json.{} else 'OFF' }}}}", attr)),
         );
         o.insert("payload_on".into(), json!("ON"));
         o.insert("payload_off".into(), json!("OFF"));
@@ -576,12 +574,18 @@ fn publish_state(
 
     // Individual leaves — useful for naive subscribers that don't parse JSON.
     let leaves: [(String, String); 7] = [
-        (format!("{}state", topics.state_prefix), payload.state.clone()),
+        (
+            format!("{}state", topics.state_prefix),
+            payload.state.clone(),
+        ),
         (
             format!("{}game", topics.state_prefix),
             payload.game.clone().unwrap_or_default(),
         ),
-        (format!("{}last_input", topics.state_prefix), payload.last_input.clone()),
+        (
+            format!("{}last_input", topics.state_prefix),
+            payload.last_input.clone(),
+        ),
         (
             format!("{}locked", topics.state_prefix),
             if payload.locked { "ON" } else { "OFF" }.into(),
@@ -619,6 +623,7 @@ pub fn spawn_mqtt_thread(
     game_process: Arc<GameProcessManager>,
     publish_rx: std::sync::mpsc::Receiver<()>,
     runners: Arc<RunnersConfig>,
+    effects: Arc<dyn ActionEffects>,
 ) {
     std::thread::spawn(move || {
         // Resolve machine ID (config value, else system hostname).
@@ -648,12 +653,12 @@ pub fn spawn_mqtt_thread(
 
         // Warn on half-configured credentials so users notice silent drops.
         match (&config.username, &config.password) {
-            (Some(_), None) => log::warn!(
-                "MQTT: username set without password — credentials will not be sent"
-            ),
-            (None, Some(_)) => log::warn!(
-                "MQTT: password set without username — credentials will not be sent"
-            ),
+            (Some(_), None) => {
+                log::warn!("MQTT: username set without password — credentials will not be sent")
+            }
+            (None, Some(_)) => {
+                log::warn!("MQTT: password set without username — credentials will not be sent")
+            }
             _ => {}
         }
 
@@ -683,6 +688,7 @@ pub fn spawn_mqtt_thread(
         let runners_net = Arc::clone(&runners);
         let machine_id_net = machine_id.clone();
         let client_net = client.clone();
+        let effects_net = Arc::clone(&effects);
 
         std::thread::spawn(move || {
             let mut consecutive_errors: u32 = 0;
@@ -748,6 +754,7 @@ pub fn spawn_mqtt_thread(
                             &cfg_net,
                             &client_net,
                             &topics_net,
+                            effects_net.as_ref(),
                         );
                     }
                     Err(e) => {
