@@ -35,9 +35,7 @@ export default function LaunchCountdown(props: Props) {
   return (
     <div class={s.overlay}>
       <div class={s.content}>
-        <div class={s.title}>
-          {t('game.launching', { title: props.game.title })}
-        </div>
+        <div class={s.title}>{t('game.launching', { title: props.game.title })}</div>
 
         <div class={s.dots}>
           <span />

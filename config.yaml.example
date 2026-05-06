@@ -42,6 +42,9 @@ runners:
 #   deadzone: 0.2          # 0.0 - 0.99. Inputs within ±deadzone of stick rest are
 #                          # ignored. Bump higher (e.g. 0.35) to silence stick drift
 #                          # on worn pads. Also applied to analog trigger axes.
+#   vibration: true        # Brief rumble pulse on every navigation event.
+#                          # Users can flip this at runtime in Settings; the
+#                          # localStorage choice overrides this default.
 
 # ---------------------------------------------------------------------------
 # Logging (optional — defaults shown commented out)

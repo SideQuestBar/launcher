@@ -8,8 +8,7 @@ export default function GameCarousel() {
   const [state, actions] = useLauncherStore();
 
   const filteredGames = createMemo(() => {
-    if (state.onlyGameId !== null)
-      return state.games.filter((g) => g.id === state.onlyGameId);
+    if (state.onlyGameId !== null) return state.games.filter((g) => g.id === state.onlyGameId);
     return state.games.filter((g) => g.categoryId === state.selectedCategoryId);
   });
 
@@ -43,10 +42,7 @@ export default function GameCarousel() {
 
         {/* Carousel */}
         <div class={s.carouselViewport}>
-          <div
-            class={s.carouselTrack}
-            style={{ transform: `translateX(${translateX()})` }}
-          >
+          <div class={s.carouselTrack} style={{ transform: `translateX(${translateX()})` }}>
             <For each={filteredGames()}>
               {(game, i) => (
                 <button

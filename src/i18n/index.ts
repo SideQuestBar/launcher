@@ -14,9 +14,7 @@ const savedLocale = (localStorage.getItem('lang') as Locale | null) ?? 'en';
 export const [locale, setLocale] = createSignal<Locale>(savedLocale);
 
 // createMemo inside createRoot so SolidJS doesn't warn about orphaned computations.
-const flatDict = createRoot(() =>
-  createMemo(() => flatten(dicts[locale()] as typeof en)),
-);
+const flatDict = createRoot(() => createMemo(() => flatten(dicts[locale()] as typeof en)));
 
 export const t = translator(flatDict, resolveTemplate);
 

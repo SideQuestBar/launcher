@@ -10,8 +10,6 @@ import { dispatch, type PlayingSubViewAction } from './lib/eventBus';
 
 export type { PlayingSubViewAction };
 
-export function dispatchPlayingSubViewInput(
-  action: PlayingSubViewAction,
-): void {
+export function dispatchPlayingSubViewInput(action: PlayingSubViewAction): void {
   dispatch('playing_subview_input', action);
 }

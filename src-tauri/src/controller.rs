@@ -2,14 +2,98 @@
 use crate::mqtt_state::SharedLauncherState;
 use crate::types::{ControllerConnectionPayload, ControllerInputPayload, LauncherStatus};
 use crate::AppState;
-use gilrs::{Axis, Button, EventType, Gilrs, MappingSource};
+use gilrs::ff::{BaseEffect, BaseEffectType, Effect, EffectBuilder, Repeat, Replay, Ticks};
+use gilrs::{Axis, Button, EventType, GamepadId, Gilrs, MappingSource};
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 use tauri::{Emitter, Manager};
 
 const REPEAT_INITIAL_DELAY_MS: u128 = 400;
 const REPEAT_INTERVAL_MS: u128 = 100;
+
+/// Strength of the high-frequency (heavy) rumble motor for nav feedback
+/// (0..=u16::MAX). Tuned to "punchy click" — high enough that it's clearly
+/// felt through the grip but not so high that holding the stick to
+/// auto-repeat is unpleasant.
+const RUMBLE_STRONG_MAGNITUDE: u16 = 0;
+/// Strength of the low-frequency (light) rumble motor. Driving both motors
+/// at once gives a sharper, more impactful pulse than `Strong` alone — most
+/// pads (Xbox, DualShock) expose two motors at different frequencies.
+const RUMBLE_WEAK_MAGNITUDE: u16 = 20_000;
+/// Duration in ms of the navigation-feedback rumble. Short enough that
+/// holding the stick to auto-repeat doesn't turn the pad into a sustained
+/// vibrator.
+const RUMBLE_DURATION_MS: u32 = 20;
+
+/// Build a single nav-feedback rumble effect bound to one gamepad.
+///
+/// gilrs auto-stops a played effect when its `Effect` handle is dropped,
+/// so the caller MUST keep the returned effect alive for as long as it
+/// wants to fire rumble on that pad. Returns `None` for pads whose
+/// driver / firmware doesn't expose force-feedback (most third-party
+/// knockoffs, virtual pads, keyboards-mapped-as-pads); the controller
+/// thread silently skips rumble on those.
+///
+/// Note on `repeat()` — `EffectBuilder::new()` defaults `Repeat::Infinitely`,
+/// which combined with the long-lived cached `Effect` would buzz the pad
+/// forever after the first nav. Explicitly bound the repeat to the same
+/// duration as `play_for` so each `play()` call fires exactly one pulse.
+fn build_rumble_effect(gilrs: &mut Gilrs, gamepad_id: GamepadId) -> Option<Effect> {
+    let scheduling = Replay {
+        play_for: Ticks::from_ms(RUMBLE_DURATION_MS),
+        ..Default::default()
+    };
+    EffectBuilder::new()
+        .add_effect(BaseEffect {
+            kind: BaseEffectType::Strong {
+                magnitude: RUMBLE_STRONG_MAGNITUDE,
+            },
+            scheduling,
+            envelope: Default::default(),
+        })
+        .add_effect(BaseEffect {
+            kind: BaseEffectType::Weak {
+                magnitude: RUMBLE_WEAK_MAGNITUDE,
+            },
+            scheduling,
+            envelope: Default::default(),
+        })
+        .repeat(Repeat::For(Ticks::from_ms(RUMBLE_DURATION_MS)))
+        .gamepads(&[gamepad_id])
+        .finish(gilrs)
+        .map_err(|e| {
+            log::info!(
+                "Rumble unavailable for gamepad {:?}: {} — vibration silently disabled for this pad",
+                gamepad_id,
+                e
+            );
+            e
+        })
+        .ok()
+}
+
+/// Fire one rumble pulse on a previously-built effect. The effect's
+/// `play_for` value drives how long the rumble lasts; `play()` just
+/// triggers the start. Errors are logged at debug only — gilrs returns
+/// `Err` on transient queue-full conditions which we don't care about.
+fn play_rumble(effect: &Effect, gamepad_id: GamepadId) {
+    if let Err(e) = effect.play() {
+        log::debug!("rumble play failed (gamepad {:?}): {}", gamepad_id, e);
+    }
+}
+
+/// Whether an emitted action should trigger nav-feedback rumble. Limited
+/// to the navigation buttons — `a`/`b`/`x`/`y`/`home` are deliberate
+/// menu-action presses where rumble would feel like the pad acknowledging
+/// a launch or a confirmation, which is misleading.
+fn is_nav_action(action: &str) -> bool {
+    matches!(
+        action,
+        "nav_left" | "nav_right" | "nav_up" | "nav_down" | "lb" | "rb"
+    )
+}
 
 fn is_repeatable(action: &str) -> bool {
     matches!(
@@ -22,6 +106,7 @@ pub fn spawn_controller_thread(
     app_handle: tauri::AppHandle,
     shared: Arc<SharedLauncherState>,
     deadzone: f32,
+    vibration_enabled: Arc<AtomicBool>,
 ) {
     // Clamp into a sane range — a deadzone of 1.0 would silence the stick
     // entirely (axis values are in [-1.0, 1.0]); 0.0 means "no deadzone"
@@ -71,6 +156,32 @@ pub fn spawn_controller_thread(
         // (gamepad_id, action) -> (first_pressed, last_emitted) for auto-repeat
         let mut held_actions: HashMap<(usize, String), (Instant, Instant)> = HashMap::new();
 
+        // One persistent rumble effect per connected gamepad. gilrs auto-stops
+        // an Effect when its handle drops, so the cache is what keeps the
+        // rumble alive long enough for the kernel to actually buzz the pad.
+        // Built lazily on first emit (some devices don't enumerate FF caps
+        // until after the first input event) and torn down on disconnect.
+        let mut rumble_effects: HashMap<usize, Effect> = HashMap::new();
+
+        // Eagerly try to build a rumble effect for every gamepad already
+        // connected at launch. Pads that don't support FF return None and
+        // get skipped — `play_rumble` is only called when the cache hits.
+        for id in connected_ids.iter().copied() {
+            // gilrs identifies gamepads via GamepadId, which is opaque but
+            // round-trips through usize via From/Into. We need the
+            // GamepadId to build the effect.
+            let gid: GamepadId = match gilrs.gamepads().find(|(g, _)| {
+                let n: usize = (*g).into();
+                n == id
+            }) {
+                Some((g, _)) => g,
+                None => continue,
+            };
+            if let Some(eff) = build_rumble_effect(&mut gilrs, gid) {
+                rumble_effects.insert(id, eff);
+            }
+        }
+
         loop {
             let now = Instant::now();
 
@@ -113,6 +224,19 @@ pub fn spawn_controller_thread(
                                     },
                                 );
                             }
+
+                            // Build the rumble effect for this pad. Built
+                            // even when vibration is currently disabled so
+                            // toggling on at runtime works without a
+                            // reconnect — the per-event flag check still
+                            // gates whether `play_rumble` actually fires.
+                            if !rumble_effects.contains_key(&gamepad_id) {
+                                if let Some(eff) =
+                                    build_rumble_effect(&mut gilrs, event.id)
+                                {
+                                    rumble_effects.insert(gamepad_id, eff);
+                                }
+                            }
                         }
                     }
 
@@ -122,6 +246,10 @@ pub fn spawn_controller_thread(
 
                         held_actions.retain(|(gp, _), _| *gp != gamepad_id);
                         connected_ids.remove(&gamepad_id);
+                        // Drop the cached Effect — gilrs releases the
+                        // kernel FF slot on drop, freeing it for the next
+                        // pad that occupies the same gilrs id.
+                        rumble_effects.remove(&gamepad_id);
                         if let Some(state) = app_handle.try_state::<AppState>() {
                             if let Ok(mut count) = state.controller_count.lock() {
                                 *count = connected_ids.len();
@@ -178,6 +306,11 @@ pub fn spawn_controller_thread(
                             );
                             *shared.last_input.lock().unwrap() = chrono::Utc::now();
                             shared.trigger_publish();
+                            if is_nav_action(action) && vibration_enabled.load(Ordering::Relaxed) {
+                                if let Some(eff) = rumble_effects.get(&gamepad_id) {
+                                    play_rumble(eff, event.id);
+                                }
+                            }
                             if is_repeatable(action) {
                                 held_actions.insert((gamepad_id, action.to_string()), (now, now));
                             }
@@ -228,6 +361,12 @@ pub fn spawn_controller_thread(
                                 );
                                 *shared.last_input.lock().unwrap() = chrono::Utc::now();
                                 shared.trigger_publish();
+                                // Stick direction-change always counts as a nav.
+                                if vibration_enabled.load(Ordering::Relaxed) {
+                                    if let Some(eff) = rumble_effects.get(&gamepad_id) {
+                                        play_rumble(eff, event.id);
+                                    }
+                                }
                             }
                         }
                     }

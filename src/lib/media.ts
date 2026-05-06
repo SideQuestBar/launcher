@@ -33,8 +33,7 @@ export function inferVideoMime(url: string): string {
 export function classifyMedia(url: string): ClassifiedMedia {
   const ytId = extractYoutubeId(url);
   if (ytId) return { kind: 'youtube', id: ytId };
-  if (VIDEO_EXT_RE.test(url))
-    return { kind: 'video', url, mime: inferVideoMime(url) };
+  if (VIDEO_EXT_RE.test(url)) return { kind: 'video', url, mime: inferVideoMime(url) };
   return { kind: 'image', url };
 }
 
@@ -51,10 +50,7 @@ interface YoutubeEmbedOpts {
   captionsLang?: string;
 }
 
-export function youtubeEmbedUrl(
-  id: string,
-  opts: YoutubeEmbedOpts = {},
-): string {
+export function youtubeEmbedUrl(id: string, opts: YoutubeEmbedOpts = {}): string {
   const {
     autoplay = true,
     mute = true,
@@ -82,10 +78,7 @@ export function youtubeEmbedUrl(
   return `${YT_ORIGIN}/embed/${id}?${params}`;
 }
 
-export function youtubeThumbnail(
-  id: string,
-  quality: 'default' | 'hq' = 'hq',
-): string {
+export function youtubeThumbnail(id: string, quality: 'default' | 'hq' = 'hq'): string {
   const file = quality === 'hq' ? 'hqdefault' : 'default';
   return `https://img.youtube.com/vi/${id}/${file}.jpg`;
 }

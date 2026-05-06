@@ -25,14 +25,11 @@ export interface UseControllerCountArgs {
  * Registers the listeners and primes the count. Returns a single combined
  * cleanup that unregisters both listeners.
  */
-export async function useControllerCount(
-  args: UseControllerCountArgs,
-): Promise<() => void> {
+export async function useControllerCount(args: UseControllerCountArgs): Promise<() => void> {
   const { actions } = args;
 
-  const unlistenConnected = await listen<ControllerConnectionPayload>(
-    'controller_connected',
-    () => actions.adjustControllerCount(1),
+  const unlistenConnected = await listen<ControllerConnectionPayload>('controller_connected', () =>
+    actions.adjustControllerCount(1),
   );
 
   const unlistenDisconnected = await listen<ControllerConnectionPayload>(

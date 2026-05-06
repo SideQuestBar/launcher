@@ -54,8 +54,7 @@
 .bgFallback {
   background:
     radial-gradient(circle at 30% 30%, rgba(235, 94, 65, 0.25), transparent 60%),
-    radial-gradient(circle at 80% 70%, rgba(40, 60, 100, 0.4), transparent 65%),
-    #000;
+    radial-gradient(circle at 80% 70%, rgba(40, 60, 100, 0.4), transparent 65%), #000;
 }
 
 .scrim {
@@ -68,12 +67,7 @@
       rgba(0, 0, 0, 0.55) 60%,
       rgba(0, 0, 0, 0.85) 100%
     ),
-    linear-gradient(
-      90deg,
-      rgba(0, 0, 0, 0.7) 0%,
-      rgba(0, 0, 0, 0.35) 45%,
-      rgba(0, 0, 0, 0) 70%
-    );
+    linear-gradient(90deg, rgba(0, 0, 0, 0.7) 0%, rgba(0, 0, 0, 0.35) 45%, rgba(0, 0, 0, 0) 70%);
   pointer-events: none;
 }
 

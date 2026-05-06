@@ -39,15 +39,12 @@ export default function MediaOverlay() {
     const game = currentGame();
     if (!game) return [];
     const items: ClassifiedMedia[] = [];
-    if (game.trailerYoutubeId)
-      items.push({ kind: 'youtube', id: game.trailerYoutubeId });
+    if (game.trailerYoutubeId) items.push({ kind: 'youtube', id: game.trailerYoutubeId });
     for (const url of game.screenshotUrls) items.push(classifyMedia(url));
     return items;
   });
 
-  const currentItem = createMemo(
-    () => allMedia()[state.selectedScreenshotIndex] ?? null,
-  );
+  const currentItem = createMemo(() => allMedia()[state.selectedScreenshotIndex] ?? null);
 
   const youtubeItem = createMemo(() => {
     const item = currentItem();
@@ -64,10 +61,7 @@ export default function MediaOverlay() {
 
   function getNativeVideo(): HTMLVideoElement | null {
     // <background-video> exposes `target: HTMLVideoElement | null`.
-    return (
-      (videoEl as unknown as { target: HTMLVideoElement | null } | undefined)
-        ?.target ?? null
-    );
+    return (videoEl as unknown as { target: HTMLVideoElement | null } | undefined)?.target ?? null;
   }
 
   onMount(() => {
@@ -124,14 +118,7 @@ export default function MediaOverlay() {
             )}
           </Show>
           <Show when={imageItem()}>
-            {(item) => (
-              <img
-                src={item().url}
-                class={s.mediaImage}
-                alt=""
-                draggable={false}
-              />
-            )}
+            {(item) => <img src={item().url} class={s.mediaImage} alt="" draggable={false} />}
           </Show>
         </div>
 

@@ -1,21 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import {
-  HelpCircle,
-  Info,
-  LogOut,
-  Play,
-  Settings as SettingsIcon,
-} from 'lucide-solid';
+import { HelpCircle, Info, LogOut, Play, Settings as SettingsIcon } from 'lucide-solid';
 import { marked } from 'marked';
-import {
-  type Component,
-  createMemo,
-  For,
-  type JSX,
-  onCleanup,
-  onMount,
-  Show,
-} from 'solid-js';
+import { type Component, createMemo, For, type JSX, onCleanup, onMount, Show } from 'solid-js';
 import imgGuide from '@/assets/xbox_guide_outline.png';
 import { t } from '../i18n';
 import { subscribe } from '../lib/eventBus';
@@ -103,9 +89,7 @@ function formatDuration(seconds: number): string {
  * "Restart launcher" are intentionally not exposed here — they are
  * launcher-wide concerns and live in the main Settings menu.
  */
-export function buildMenuItems(
-  visibility: PlayingMenuVisibility,
-): PlayingMenuItem[] {
+export function buildMenuItems(visibility: PlayingMenuVisibility): PlayingMenuItem[] {
   const items: PlayingMenuItem[] = [
     {
       id: 'resume',
@@ -184,9 +168,7 @@ export default function PlayingView(props: Props) {
       <Show when={props.phase === 'launching'}>
         <div class={s.phaseContent}>
           <Title game={props.game} />
-          <div class={s.phaseLine}>
-            {t('game.launching', { title: titleText() })}
-          </div>
+          <div class={s.phaseLine}>{t('game.launching', { title: titleText() })}</div>
           <div class={s.dots}>
             <span />
             <span />
@@ -198,9 +180,7 @@ export default function PlayingView(props: Props) {
       {/* Exiting display */}
       <Show when={props.phase === 'exiting'}>
         <div class={s.phaseContent}>
-          <div class={s.phaseLine}>
-            {t('game.closing', { title: titleText() })}
-          </div>
+          <div class={s.phaseLine}>{t('game.closing', { title: titleText() })}</div>
           <div class={s.dots}>
             <span />
             <span />
@@ -229,17 +209,12 @@ export default function PlayingView(props: Props) {
             />
           }
         >
-          <div
-            class={s.island}
-            classList={{ [s.islandExpanded]: props.menuActive }}
-          >
+          <div class={s.island} classList={{ [s.islandExpanded]: props.menuActive }}>
             <div class={s.label}>{t('game.currentlyPlaying')}</div>
             <Title game={props.game} large />
 
             <div class={s.playtimeBlock}>
-              <Show when={totalLabel()}>
-                {(label) => <div class={s.playtime}>{label()}</div>}
-              </Show>
+              <Show when={totalLabel()}>{(label) => <div class={s.playtime}>{label()}</div>}</Show>
               <Show when={sessionLabel()}>
                 {(label) => <div class={s.playtimeSession}>{label()}</div>}
               </Show>
@@ -275,8 +250,7 @@ export default function PlayingView(props: Props) {
                         tabIndex={props.menuActive ? 0 : -1}
                         class={s.menuItem}
                         classList={{
-                          [s.menuItemFocused]:
-                            props.selectedMenuIndex === idx(),
+                          [s.menuItemFocused]: props.selectedMenuIndex === idx(),
                           [s.menuItemDanger]: item.danger,
                         }}
                         // String form rather than the object form because
@@ -296,10 +270,7 @@ export default function PlayingView(props: Props) {
                 </div>
 
                 <div class={s.hints}>
-                  <ControlHint
-                    controls={['ls-v', 'dpad-v']}
-                    label={t('hints.navigate')}
-                  />
+                  <ControlHint controls={['ls-v', 'dpad-v']} label={t('hints.navigate')} />
                   <ControlHint controls="a" label={t('hints.select')} />
                   <ControlHint controls="b" label={t('hints.returnToGame')} />
                 </div>
@@ -320,9 +291,7 @@ interface TitleProps {
 const Title: Component<TitleProps> = (props) => (
   <div class={s.titleBlock}>
     <Show when={props.game?.logoUrl}>
-      {(logo) => (
-        <img class={s.logo} src={logo()} alt={props.game?.title ?? ''} />
-      )}
+      {(logo) => <img class={s.logo} src={logo()} alt={props.game?.title ?? ''} />}
     </Show>
     <div class={s.title} classList={{ [s.titleLarge]: props.large }}>
       {t('playing.playingTitle', {
@@ -391,11 +360,7 @@ const SubView: Component<SubViewProps> = (props) => {
       </div>
 
       <Show when={props.kind === 'help'}>
-        <div
-          ref={setScrollRef}
-          class={s.markdownBody}
-          innerHTML={helpHtmlToShow()}
-        />
+        <div ref={setScrollRef} class={s.markdownBody} innerHTML={helpHtmlToShow()} />
       </Show>
 
       <Show when={props.kind === 'about-game' && props.game}>
@@ -453,13 +418,9 @@ const AboutGame: Component<AboutGameProps> = (props) => {
       </p>
       <Show when={props.totalLabel || props.sessionLabel}>
         <p>
-          <Show when={props.totalLabel}>
-            {(label) => <strong>{label()}</strong>}
-          </Show>
+          <Show when={props.totalLabel}>{(label) => <strong>{label()}</strong>}</Show>
           <Show when={props.totalLabel && props.sessionLabel}>{' · '}</Show>
-          <Show when={props.sessionLabel}>
-            {(label) => <span>{label()}</span>}
-          </Show>
+          <Show when={props.sessionLabel}>{(label) => <span>{label()}</span>}</Show>
         </p>
       </Show>
       <Show when={props.game.description.length > 0}>

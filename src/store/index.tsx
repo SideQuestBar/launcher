@@ -103,9 +103,7 @@ export function LauncherStoreProvider(props: { children: JSX.Element }) {
     ? rawSetState
     : (((...args: Parameters<typeof rawSetState>) => {
         const prev = JSON.parse(JSON.stringify(state)) as LauncherState;
-        (rawSetState as (...a: Parameters<typeof rawSetState>) => void)(
-          ...args,
-        );
+        (rawSetState as (...a: Parameters<typeof rawSetState>) => void)(...args);
         const next = JSON.parse(JSON.stringify(state)) as LauncherState;
         const changed = (Object.keys(next) as (keyof LauncherState)[]).filter(
           (k) => JSON.stringify(prev[k]) !== JSON.stringify(next[k]),
@@ -174,9 +172,7 @@ export function LauncherStoreProvider(props: { children: JSX.Element }) {
           if (game.categoryId !== s.selectedCategoryId) {
             s.selectedCategoryId = game.categoryId;
           }
-          const filtered = s.games.filter(
-            (g) => g.categoryId === s.selectedCategoryId,
-          );
+          const filtered = s.games.filter((g) => g.categoryId === s.selectedCategoryId);
           const idx = filtered.findIndex((g) => g.id === id);
           if (idx >= 0) s.selectedGameIndex = idx;
           s.selectedScreenshotIndex = 0;
@@ -188,13 +184,10 @@ export function LauncherStoreProvider(props: { children: JSX.Element }) {
       setState(
         produce((s) => {
           if (s.onlyGameId !== null) return;
-          const total = s.games.filter(
-            (g) => g.categoryId === s.selectedCategoryId,
-          ).length;
+          const total = s.games.filter((g) => g.categoryId === s.selectedCategoryId).length;
           if (total === 0) return;
           const delta = dir === 'right' ? 1 : -1;
-          s.selectedGameIndex =
-            (((s.selectedGameIndex + delta) % total) + total) % total;
+          s.selectedGameIndex = (((s.selectedGameIndex + delta) % total) + total) % total;
           s.selectedScreenshotIndex = 0;
         }),
       );
@@ -206,12 +199,8 @@ export function LauncherStoreProvider(props: { children: JSX.Element }) {
           const game =
             s.onlyGameId !== null
               ? s.games.find((g) => g.id === s.onlyGameId)
-              : s.games.filter((g) => g.categoryId === s.selectedCategoryId)[
-                  s.selectedGameIndex
-                ];
-          const total =
-            (game?.trailerYoutubeId ? 1 : 0) +
-            (game?.screenshotUrls.length ?? 0);
+              : s.games.filter((g) => g.categoryId === s.selectedCategoryId)[s.selectedGameIndex];
+          const total = (game?.trailerYoutubeId ? 1 : 0) + (game?.screenshotUrls.length ?? 0);
           if (total === 0) return;
           const delta = dir === 'down' ? 1 : -1;
           s.selectedScreenshotIndex =
@@ -226,9 +215,7 @@ export function LauncherStoreProvider(props: { children: JSX.Element }) {
           if (s.onlyGameId !== null) return;
           const total = s.categories.length;
           if (total === 0) return;
-          const currentIdx = s.categories.findIndex(
-            (c) => c.id === s.selectedCategoryId,
-          );
+          const currentIdx = s.categories.findIndex((c) => c.id === s.selectedCategoryId);
           const delta = dir === 'next' ? 1 : -1;
           const nextIdx = (((currentIdx + delta) % total) + total) % total;
           s.selectedCategoryId = s.categories[nextIdx].id;
@@ -294,17 +281,12 @@ export function LauncherStoreProvider(props: { children: JSX.Element }) {
   };
 
   return (
-    <LauncherContext.Provider value={[state, actions]}>
-      {props.children}
-    </LauncherContext.Provider>
+    <LauncherContext.Provider value={[state, actions]}>{props.children}</LauncherContext.Provider>
   );
 }
 
 export function useLauncherStore(): LauncherStore {
   const ctx = useContext(LauncherContext);
-  if (!ctx)
-    throw new Error(
-      'useLauncherStore must be used within LauncherStoreProvider',
-    );
+  if (!ctx) throw new Error('useLauncherStore must be used within LauncherStoreProvider');
   return ctx;
 }

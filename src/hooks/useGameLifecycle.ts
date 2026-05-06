@@ -19,11 +19,7 @@
  */
 import { listen } from '@tauri-apps/api/event';
 import type { LauncherActions, LauncherState } from '../store';
-import type {
-  GameStartedPayload,
-  GameStoppedPayload,
-  PlayingSubView,
-} from '../types';
+import type { GameStartedPayload, GameStoppedPayload, PlayingSubView } from '../types';
 
 export interface UseGameLifecycleArgs {
   state: LauncherState;
@@ -71,9 +67,7 @@ export interface UseGameLifecycleArgs {
  * Registers both `game_started` and `game_stopped` listeners and returns a
  * cleanup that unregisters them.
  */
-export async function useGameLifecycle(
-  args: UseGameLifecycleArgs,
-): Promise<() => void> {
+export async function useGameLifecycle(args: UseGameLifecycleArgs): Promise<() => void> {
   const {
     state,
     actions,
@@ -92,64 +86,52 @@ export async function useGameLifecycle(
     clearCloseTimeout,
   } = args;
 
-  const unlistenStarted = await listen<GameStartedPayload>(
-    'game_started',
-    ({ payload }) => {
-      actions.setLaunching(false);
-      actions.setGameRunning(true, payload.gameId);
-      // Start the post-launch grace clock — the in-game idle prompt is
-      // suppressed until `postLaunchGraceSecs` have elapsed.
-      setGameStartedAt(Date.now());
-    },
-  );
+  const unlistenStarted = await listen<GameStartedPayload>('game_started', ({ payload }) => {
+    actions.setLaunching(false);
+    actions.setGameRunning(true, payload.gameId);
+    // Start the post-launch grace clock — the in-game idle prompt is
+    // suppressed until `postLaunchGraceSecs` have elapsed.
+    setGameStartedAt(Date.now());
+  });
 
-  const unlistenStopped = await listen<GameStoppedPayload>(
-    'game_stopped',
-    ({ payload }) => {
-      actions.setGameRunning(false);
-      actions.setIngameMenuActive(false);
-      setPlayingMenuActive(false);
-      setPlayingSubView(null);
-      setCloseConfirmActive(false);
-      setInGameIdlePromptActive(false);
-      setIdleCountdownActive(false);
-      setIdlePromptOpenedOverMenu(false);
-      clearCloseTimeout();
-      setClosingGame(false);
-      // Reset the session clock so the live playtime memo doesn't carry
-      // forward into a subsequent session before `game_started` re-arms it.
-      setGameStartedAt(0);
-      // Game session is over — the playing view is no longer meaningful.
-      // Switch back to the main carousel so the user can pick the next one.
-      if (state.view === 'playing') actions.setView('main');
+  const unlistenStopped = await listen<GameStoppedPayload>('game_stopped', ({ payload }) => {
+    actions.setGameRunning(false);
+    actions.setIngameMenuActive(false);
+    setPlayingMenuActive(false);
+    setPlayingSubView(null);
+    setCloseConfirmActive(false);
+    setInGameIdlePromptActive(false);
+    setIdleCountdownActive(false);
+    setIdlePromptOpenedOverMenu(false);
+    clearCloseTimeout();
+    setClosingGame(false);
+    // Reset the session clock so the live playtime memo doesn't carry
+    // forward into a subsequent session before `game_started` re-arms it.
+    setGameStartedAt(0);
+    // Game session is over — the playing view is no longer meaningful.
+    // Switch back to the main carousel so the user can pick the next one.
+    if (state.view === 'playing') actions.setView('main');
 
-      const wasClosedByIdle = closedByIdle();
-      setClosedByIdle(false);
-      if (wasClosedByIdle) {
-        // The game was just auto-closed by the idle prompt. Skip the input
-        // bump (we want the slideshow back immediately) and arm it now —
-        // the idle interval would otherwise wait another 2 s tick.
-        if (
-          state.uiConfig.idleMode.idleTimeoutSecs > 0 &&
-          state.games.length > 0 &&
-          !state.locked
-        ) {
-          actions.setIdleActive(true);
-        }
-      } else {
-        // The user just returned from a game session — bump activity so
-        // the idle screensaver doesn't immediately swallow their next
-        // input.
-        bumpLastInput();
+    const wasClosedByIdle = closedByIdle();
+    setClosedByIdle(false);
+    if (wasClosedByIdle) {
+      // The game was just auto-closed by the idle prompt. Skip the input
+      // bump (we want the slideshow back immediately) and arm it now —
+      // the idle interval would otherwise wait another 2 s tick.
+      if (state.uiConfig.idleMode.idleTimeoutSecs > 0 && state.games.length > 0 && !state.locked) {
+        actions.setIdleActive(true);
       }
-      refetchPlaytimes();
-      if (payload.exitCode !== 0 && payload.exitCode !== null) {
-        console.warn(
-          `Game '${payload.gameId}' exited with code ${payload.exitCode}`,
-        );
-      }
-    },
-  );
+    } else {
+      // The user just returned from a game session — bump activity so
+      // the idle screensaver doesn't immediately swallow their next
+      // input.
+      bumpLastInput();
+    }
+    refetchPlaytimes();
+    if (payload.exitCode !== 0 && payload.exitCode !== null) {
+      console.warn(`Game '${payload.gameId}' exited with code ${payload.exitCode}`);
+    }
+  });
 
   return () => {
     unlistenStarted();

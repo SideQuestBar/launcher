@@ -29,8 +29,7 @@ const fr = {
     version: 'Version {{ version }}',
     description: `Un lanceur de jeux personnalisable et compatible manette pour bornes d'arcade, environnements kiosque et salons.`,
     credit: 'Créé par Rafael Keramidas pour SideQuest Bar, Budapest.',
-    licenseText:
-      'Distribué sous la GNU General Public License v3.0 (GPL-3.0) sur GitHub :',
+    licenseText: 'Distribué sous la GNU General Public License v3.0 (GPL-3.0) sur GitHub :',
     licenses: 'Licences',
   },
   help: {
@@ -41,6 +40,9 @@ const fr = {
     language: 'Langue',
     volume: 'Volume',
     volumeValue: '{{ value }}%',
+    vibration: 'Vibration',
+    on: 'Activée',
+    off: 'Désactivée',
   },
   confirm: {
     shutdownTitle: "Confirmer l'extinction",
@@ -72,8 +74,7 @@ const fr = {
   game: {
     currentlyPlaying: 'En train de jouer',
     pressGuideToOpenMenu: 'Appuyez sur le bouton Guide pour ouvrir ce menu',
-    pressGuideToExit:
-      'Appuyez sur le bouton Guide à tout moment pour quitter le jeu',
+    pressGuideToExit: 'Appuyez sur le bouton Guide à tout moment pour quitter le jeu',
     launching: 'Lancement de {{ title }}…',
     closing: 'Fermeture de {{ title }}…',
     unsavedWarning: 'La progression non sauvegardée sera perdue.',
@@ -82,8 +83,7 @@ const fr = {
     trailerTitle: 'Bande-annonce de {{ title }}',
     trailer: 'Bande-annonce',
     developedBy: 'Développé par {{ developer }}',
-    developedByPublished:
-      'Développé par {{ developer }}, publié par {{ publisher }}',
+    developedByPublished: 'Développé par {{ developer }}, publié par {{ publisher }}',
     playtimeMinutesShort: 'Moins d’1 min jouée',
     playtimeMinutes: '{{ minutes }} min jouées',
     playtimeHoursMinutes: '{{ hours }} h {{ minutes }} min jouées',

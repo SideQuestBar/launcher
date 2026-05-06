@@ -79,11 +79,13 @@ Optional. Tunes how the launcher reads gamepad input.
 ```yaml
 controller:
   deadzone: 0.2          # 0.0 – 0.99
+  vibration: true        # brief rumble on every nav event
 ```
 
 | Field | Type | Default | Description |
 |---|---|---|---|
 | `deadzone` | float | `0.2` | Stick / trigger deadzone. Analog inputs whose absolute value is below this threshold are ignored. Worn pads with a "stick drift" — where the joystick no longer returns cleanly to the centre — will generate spurious nav events with a low deadzone; bump the value (e.g. `0.35`, `0.5`) until the cabinet stops twitching. The default `0.2` is generous enough to ignore most stick wobble while still feeling responsive on a healthy pad. |
+| `vibration` | bool | `true` | Whether the controller emits a brief rumble pulse on every navigation event (`nav_*`, `lb`, `rb`). The launcher reads this on startup; users can toggle it at runtime via Settings → Vibration, and that choice persists across launches in localStorage (overriding the value here). Pads without force-feedback support are silently no-ops. |
 
 The deadzone is applied to the analog stick axes (`LeftStickX`, `LeftStickY`). The launcher currently reads the **digital** LB/RB shoulder buttons via `Button::LeftTrigger` / `RightTrigger` for category navigation, so the analog triggers (`LeftZ` / `RightZ`) don't pass through this filter at the moment — but the same configured value will apply automatically if those axes are ever wired up.
 

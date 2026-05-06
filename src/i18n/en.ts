@@ -32,8 +32,7 @@ const en = {
     description:
       'A customisable, controller-friendly game launcher for arcade cabinets, kiosk environments, and living room setups.',
     credit: 'Made by Rafael Keramidas for SideQuest Bar, Budapest.',
-    licenseText:
-      'Distributed under the GNU General Public License v3.0 (GPL-3.0) on GitHub:',
+    licenseText: 'Distributed under the GNU General Public License v3.0 (GPL-3.0) on GitHub:',
     licenses: 'Licenses',
   },
   help: {
@@ -44,6 +43,9 @@ const en = {
     language: 'Language',
     volume: 'Volume',
     volumeValue: '{{ value }}%',
+    vibration: 'Vibration',
+    on: 'On',
+    off: 'Off',
   },
   confirm: {
     shutdownTitle: 'Confirm Shutdown',
@@ -84,8 +86,7 @@ const en = {
     trailerTitle: '{{ title }} trailer',
     trailer: 'Trailer',
     developedBy: 'Developed by {{ developer }}',
-    developedByPublished:
-      'Developed by {{ developer }}, published by {{ publisher }}',
+    developedByPublished: 'Developed by {{ developer }}, published by {{ publisher }}',
     playtimeMinutesShort: '<1m played',
     playtimeMinutes: '{{ minutes }}m played',
     playtimeHoursMinutes: '{{ hours }}h {{ minutes }}m played',

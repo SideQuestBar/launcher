@@ -68,9 +68,7 @@ interface Props {
 }
 
 export default function ExitGameDialog(props: Props) {
-  const [remaining, setRemaining] = createSignal(
-    Math.max(0, props.countdownSecs ?? 0),
-  );
+  const [remaining, setRemaining] = createSignal(Math.max(0, props.countdownSecs ?? 0));
 
   const isIdle = () => props.variant === 'idle';
 
@@ -123,8 +121,7 @@ export default function ExitGameDialog(props: Props) {
     onCleanup(() => clearInterval(id));
   });
 
-  const headingText = () =>
-    isIdle() ? t('idle.stillThere') : t('playing.exitTitle');
+  const headingText = () => (isIdle() ? t('idle.stillThere') : t('playing.exitTitle'));
 
   return (
     <div class={s.overlay}>

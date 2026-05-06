@@ -34,13 +34,8 @@ export interface EventMap {
  * `{ action }` to match every existing consumer's `event.detail.action`
  * unwrap pattern.
  */
-export function dispatch<K extends keyof EventMap>(
-  name: K,
-  action: EventMap[K],
-): void {
-  window.dispatchEvent(
-    new CustomEvent<{ action: EventMap[K] }>(name, { detail: { action } }),
-  );
+export function dispatch<K extends keyof EventMap>(name: K, action: EventMap[K]): void {
+  window.dispatchEvent(new CustomEvent<{ action: EventMap[K] }>(name, { detail: { action } }));
 }
 
 /**

@@ -311,8 +311,7 @@
     background 120ms ease,
     color 120ms ease,
     border-color 120ms ease,
-    transform 320ms cubic-bezier(0.22, 1, 0.36, 1)
-    calc(120ms + var(--menu-item-index, 0) * 40ms),
+    transform 320ms cubic-bezier(0.22, 1, 0.36, 1) calc(120ms + var(--menu-item-index, 0) * 40ms),
     opacity 240ms ease calc(120ms + var(--menu-item-index, 0) * 40ms);
 }
 

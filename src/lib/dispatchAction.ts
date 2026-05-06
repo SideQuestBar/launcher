@@ -20,12 +20,7 @@ import { dispatchPanelInput } from '../panelEvents';
 import { dispatchPlayingSubViewInput } from '../playingViewEvents';
 import { dispatchSettingsInput } from '../settingsEvents';
 import type { LauncherActions, LauncherState } from '../store';
-import type {
-  ControllerAction,
-  Game,
-  PlayingPhase,
-  PlayingSubView,
-} from '../types';
+import type { ControllerAction, Game, PlayingPhase, PlayingSubView } from '../types';
 
 /**
  * Where the action originated.
@@ -196,9 +191,7 @@ export function dispatchAction(
   if (ctx.closeConfirmActive()) {
     switch (action) {
       case 'nav_left':
-        ctx.setCloseConfirmFocusIndex(
-          (ctx.closeConfirmFocusIndex() - 1 + 2) % 2,
-        );
+        ctx.setCloseConfirmFocusIndex((ctx.closeConfirmFocusIndex() - 1 + 2) % 2);
         break;
       case 'nav_right':
         ctx.setCloseConfirmFocusIndex((ctx.closeConfirmFocusIndex() + 1) % 2);
@@ -221,11 +214,7 @@ export function dispatchAction(
   // Consolidated in-game menu: navigate / pick / sub-view nav. Scoped
   // to the playing view so opening settings from the menu hands input
   // to the SettingsMenu's own controller registration.
-  if (
-    state.view === 'playing' &&
-    state.ingameMenuActive &&
-    ctx.playingMenuActive()
-  ) {
+  if (state.view === 'playing' && state.ingameMenuActive && ctx.playingMenuActive()) {
     // Sub-views (help / about-game): nav_up/nav_down scrolls the
     // markdown body, B/Guide returns to the menu.
     if (ctx.playingSubView() !== null) {
@@ -246,9 +235,7 @@ export function dispatchAction(
     const items = ctx.playingMenuItems();
     switch (action) {
       case 'nav_up':
-        ctx.setPlayingMenuIndex(
-          (ctx.playingMenuIndex() - 1 + items.length) % items.length,
-        );
+        ctx.setPlayingMenuIndex((ctx.playingMenuIndex() - 1 + items.length) % items.length);
         break;
       case 'nav_down':
         ctx.setPlayingMenuIndex((ctx.playingMenuIndex() + 1) % items.length);
@@ -278,14 +265,9 @@ export function dispatchAction(
   //  - controller: every action advances konami, but only when no
   //    pre-launch countdown is active (matches original ordering).
   const isNavAction =
-    action === 'nav_up' ||
-    action === 'nav_down' ||
-    action === 'nav_left' ||
-    action === 'nav_right';
+    action === 'nav_up' || action === 'nav_down' || action === 'nav_left' || action === 'nav_right';
   const konamiEligible =
-    source === 'kb'
-      ? isNavAction
-      : state.launchingGame === null || action === 'b';
+    source === 'kb' ? isNavAction : state.launchingGame === null || action === 'b';
   if (konamiEligible && ctx.advanceKonami(action)) {
     actions.setView('easter-egg');
     return;
@@ -321,17 +303,11 @@ export function dispatchAction(
     case 'lb':
       // Keyboard's existing Tab behaviour navigates categories in any view
       // except settings; controller's lb/rb additionally excludes media.
-      if (
-        state.view !== 'settings' &&
-        (source === 'kb' || state.view !== 'media')
-      )
+      if (state.view !== 'settings' && (source === 'kb' || state.view !== 'media'))
         actions.navigateCategory('prev');
       break;
     case 'rb':
-      if (
-        state.view !== 'settings' &&
-        (source === 'kb' || state.view !== 'media')
-      )
+      if (state.view !== 'settings' && (source === 'kb' || state.view !== 'media'))
         actions.navigateCategory('next');
       break;
     case 'a':
@@ -358,8 +334,7 @@ export function dispatchAction(
       else if (state.view === 'media') actions.setView('main');
       else if (state.view === 'main') {
         const game = ctx.currentGame();
-        const hasMedia =
-          (game?.screenshotUrls.length ?? 0) > 0 || !!game?.trailerYoutubeId;
+        const hasMedia = (game?.screenshotUrls.length ?? 0) > 0 || !!game?.trailerYoutubeId;
         if (hasMedia) actions.setView('media');
       }
       break;
@@ -377,11 +352,7 @@ export function dispatchAction(
       // Pause + window raise is handled by Rust (controller.rs) before this
       // event is emitted, so we only need to update frontend state here.
       // Only meaningful from the controller — keyboard never produces 'home'.
-      if (
-        state.gameRunning &&
-        !state.ingameMenuActive &&
-        ctx.playingPhase() !== 'exiting'
-      ) {
+      if (state.gameRunning && !state.ingameMenuActive && ctx.playingPhase() !== 'exiting') {
         actions.setIngameMenuActive(true);
         ctx.setPlayingMenuActive(true);
         ctx.setPlayingMenuIndex(0);

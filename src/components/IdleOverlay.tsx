@@ -1,14 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { CalendarCheck, Earth, UsersRound } from 'lucide-solid';
-import {
-  createEffect,
-  createMemo,
-  createSignal,
-  For,
-  onCleanup,
-  onMount,
-  Show,
-} from 'solid-js';
+import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from 'solid-js';
 import { t, tDynamic } from '../i18n';
 import { classifyMedia } from '../lib/media';
 import type { Category, Game } from '../types';
@@ -114,11 +106,7 @@ export default function IdleOverlay(props: Props) {
     // would just show the gradient placeholder forever.
     const eligible = props.games.filter(hasScreenshots);
     const next = shuffled(eligible);
-    if (
-      prev.length > 0 &&
-      next.length > 1 &&
-      prev[prev.length - 1].id === next[0].id
-    ) {
+    if (prev.length > 0 && next.length > 1 && prev[prev.length - 1].id === next[0].id) {
       [next[0], next[1]] = [next[1], next[0]];
     }
     return next;
@@ -157,10 +145,7 @@ export default function IdleOverlay(props: Props) {
   });
 
   function categoryLabelFor(game: Game): string {
-    return (
-      props.categories.find((c) => c.id === game.categoryId)?.label ??
-      game.categoryId
-    );
+    return props.categories.find((c) => c.id === game.categoryId)?.label ?? game.categoryId;
   }
 
   function dismiss() {
@@ -202,22 +187,15 @@ export default function IdleOverlay(props: Props) {
           return (
             <div class={s.slide}>
               <Show when={image} fallback={<div class={s.bgFallback} />}>
-                {(u) => (
-                  <img class={s.bg} src={u()} alt="" aria-hidden="true" />
-                )}
+                {(u) => <img class={s.bg} src={u()} alt="" aria-hidden="true" />}
               </Show>
               <div class={s.scrim} aria-hidden="true" />
 
               <div class={s.content}>
                 <div class={s.category}>{categoryLabelFor(game)}</div>
 
-                <Show
-                  when={game.logoUrl}
-                  fallback={<h1 class={s.title}>{game.title}</h1>}
-                >
-                  {(logo) => (
-                    <img class={s.logo} src={logo()} alt={game.title} />
-                  )}
+                <Show when={game.logoUrl} fallback={<h1 class={s.title}>{game.title}</h1>}>
+                  {(logo) => <img class={s.logo} src={logo()} alt={game.title} />}
                 </Show>
 
                 <div class={s.credit}>{credit}</div>
@@ -239,9 +217,7 @@ export default function IdleOverlay(props: Props) {
 
                 <Show when={(game.tags?.length ?? 0) > 0}>
                   <div class={s.tagList}>
-                    <For each={game.tags}>
-                      {(tag) => <span class={s.tag}>{tag}</span>}
-                    </For>
+                    <For each={game.tags}>{(tag) => <span class={s.tag}>{tag}</span>}</For>
                   </div>
                 </Show>
 

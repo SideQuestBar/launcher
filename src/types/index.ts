@@ -143,13 +143,7 @@ export interface GameStoppedPayload {
   exitCode: number | null;
 }
 
-export type LauncherView =
-  | 'loading'
-  | 'main'
-  | 'settings'
-  | 'media'
-  | 'playing'
-  | 'easter-egg';
+export type LauncherView = 'loading' | 'main' | 'settings' | 'media' | 'playing' | 'easter-egg';
 
 /**
  * Sub-phase displayed inside the `playing` view.

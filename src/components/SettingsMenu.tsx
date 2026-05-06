@@ -21,10 +21,7 @@ import {
   Show,
 } from 'solid-js';
 import { type Locale, setLocale, t } from '../i18n';
-import {
-  consumeSettingsInitialSubView,
-  registerSettingsInputHandler,
-} from '../settingsEvents';
+import { consumeSettingsInitialSubView, registerSettingsInputHandler } from '../settingsEvents';
 import { useLauncherStore } from '../store';
 import type { UiConfig } from '../types';
 import ControlHint from './ControlHint';
@@ -77,12 +74,12 @@ export default function SettingsMenu() {
   const openedDirectly = initialSubView !== null;
   const [subView, setSubView] = createSignal<SubView>(initialSubView);
   const [menuIndex, setMenuIndex] = createSignal(0);
-  const [confirmTarget, setConfirmTarget] =
-    createSignal<ConfirmTarget>('shutdown');
+  const [confirmTarget, setConfirmTarget] = createSignal<ConfirmTarget>('shutdown');
   const [confirmYes, setConfirmYes] = createSignal(false);
   const [prefsIndex, setPrefsIndex] = createSignal(0);
   const [volume, setVolume] = createSignal(50);
   const [langIndex, setLangIndex] = createSignal(0);
+  const [vibrationOn, setVibrationOn] = createSignal(true);
   const [helpHtml, setHelpHtml] = createSignal('');
   const [licensesHtml, setLicensesHtml] = createSignal('');
   const [version, setVersion] = createSignal('');
@@ -230,31 +227,51 @@ export default function SettingsMenu() {
     menuItems()[menuIndex()]?.action();
   }
 
+  /**
+   * The Preferences pane is one row per setting. The list is dynamic
+   * because some entries are hidden by config (`allowVolumeControl`); the
+   * navigate / adjust functions index into the resolved list rather than a
+   * hardcoded layout, so adding a new setting is one extra entry here plus
+   * its branch in `adjustPref`.
+   */
+  type PrefKey = 'lang' | 'volume' | 'vibration';
+  const prefsList = createMemo<PrefKey[]>(() => {
+    const items: PrefKey[] = ['lang'];
+    if (uiConfig().allowVolumeControl) items.push('volume');
+    items.push('vibration');
+    return items;
+  });
+
   function navigatePrefs(delta: number) {
-    const total = uiConfig().allowVolumeControl ? 2 : 1;
+    const total = prefsList().length;
+    if (total === 0) return;
     setPrefsIndex((i) => (((i + delta) % total) + total) % total);
   }
 
   function adjustPref(delta: number) {
-    const idx = prefsIndex();
-    if (idx === 0) {
+    const key = prefsList()[prefsIndex()];
+    if (key === 'lang') {
       const langs = availableLangs();
       if (langs.length === 0) return;
-      const newI =
-        (((langIndex() + delta) % langs.length) + langs.length) % langs.length;
+      const newI = (((langIndex() + delta) % langs.length) + langs.length) % langs.length;
       setLangIndex(newI);
       const lang = langs[newI];
       if (lang) {
         localStorage.setItem('lang', lang.code);
         setLocale(lang.code as Locale);
       }
-    } else {
-      const newVol = Math.max(
-        0,
-        Math.min(100, volume() + delta * VOLUME_STEP_PCT),
-      );
+    } else if (key === 'volume') {
+      const newVol = Math.max(0, Math.min(100, volume() + delta * VOLUME_STEP_PCT));
       setVolume(newVol);
       invoke('set_volume', { level: newVol }).catch(console.error);
+    } else if (key === 'vibration') {
+      // Vibration is binary — left/right both toggle. Persist locally so
+      // the choice survives a launcher restart, then push to the backend
+      // so the controller thread picks it up immediately.
+      const next = !vibrationOn();
+      setVibrationOn(next);
+      localStorage.setItem('vibration', next ? '1' : '0');
+      invoke('set_vibration_enabled', { enabled: next }).catch(console.error);
     }
   }
 
@@ -499,12 +516,13 @@ export default function SettingsMenu() {
     };
 
     void (async () => {
-      const [cfg, helpContent, licensesContent, vol, ver] = await Promise.all([
+      const [cfg, helpContent, licensesContent, vol, ver, backendVibration] = await Promise.all([
         invoke<UiConfig>('get_ui_config').catch(() => defaultConfig),
         invoke<string>('get_help_content').catch(() => ''),
         invoke<string>('get_licenses_content').catch(() => ''),
         invoke<number>('get_volume').catch(() => 50),
         getVersion().catch(() => ''),
+        invoke<boolean>('get_vibration_enabled').catch(() => true),
       ]);
 
       setUiConfig(cfg);
@@ -519,6 +537,17 @@ export default function SettingsMenu() {
         : ALL_LANGUAGES;
       const savedIdx = langs.findIndex((l) => l.code === savedLang);
       if (savedIdx >= 0) setLangIndex(savedIdx);
+
+      // Vibration: localStorage takes precedence over the backend's
+      // config-derived default so the user's runtime choice survives a
+      // launcher restart. If localStorage and the backend disagree, sync
+      // the backend to localStorage.
+      const savedVibration = localStorage.getItem('vibration');
+      const wantVibration = savedVibration === null ? backendVibration : savedVibration === '1';
+      setVibrationOn(wantVibration);
+      if (wantVibration !== backendVibration) {
+        invoke('set_vibration_enabled', { enabled: wantVibration }).catch(console.error);
+      }
 
       window.addEventListener('keydown', handleKey, { capture: true });
     })();
@@ -548,6 +577,7 @@ export default function SettingsMenu() {
             html={helpHtml()}
             scrollRef={setScrollRef}
             onBack={backFromSubView}
+            openedDirectly={openedDirectly}
           />
         </Show>
 
@@ -557,16 +587,18 @@ export default function SettingsMenu() {
             html={licensesHtml()}
             scrollRef={setScrollRef}
             onBack={() => setSubView('about')}
+            openedDirectly={false}
           />
         </Show>
 
         <Show when={subView() === 'preferences'}>
           <PreferencesView
+            prefsList={prefsList()}
             prefsIndex={prefsIndex()}
             availableLangs={availableLangs()}
             langIndex={langIndex()}
             volume={volume()}
-            showVolume={uiConfig().allowVolumeControl}
+            vibrationOn={vibrationOn()}
             onAdjustPref={adjustPref}
             onBack={backFromSubView}
           />
@@ -650,11 +682,7 @@ const AboutView: Component<AboutViewProps> = (props) => (
       <p>{t('about.credit')}</p>
       <p>
         {t('about.licenseText')}{' '}
-        <a
-          href="https://github.com/Side-Quest-Bar/launcher"
-          target="_blank"
-          rel="noreferrer"
-        >
+        <a href="https://github.com/Side-Quest-Bar/launcher" target="_blank" rel="noreferrer">
           github.com/Side-Quest-Bar/launcher
         </a>
         .
@@ -673,22 +701,30 @@ interface HelpOrLicensesViewProps {
   html: string;
   scrollRef: (el: HTMLDivElement) => void;
   onBack: () => void;
+  /**
+   * When `true`, this view was opened as a shortcut (e.g. Y → help) rather
+   * than navigated into via the main settings list. In that mode the back
+   * action closes the menu entirely, the on-screen back arrow is hidden,
+   * and the B button reads "close" to match — there's nothing to go back
+   * to.
+   */
+  openedDirectly: boolean;
 }
 
 const HelpOrLicensesView: Component<HelpOrLicensesViewProps> = (props) => (
   <>
     <div class={s.subHeader}>
-      <button type="button" class={s.backBtn} onClick={props.onBack}>
-        ←
-      </button>
-      <span class={s.title}>
-        {props.kind === 'help' ? t('help.title') : t('about.licenses')}
-      </span>
+      <Show when={!props.openedDirectly}>
+        <button type="button" class={s.backBtn} onClick={props.onBack}>
+          ←
+        </button>
+      </Show>
+      <span class={s.title}>{props.kind === 'help' ? t('help.title') : t('about.licenses')}</span>
     </div>
     <div ref={props.scrollRef} class={s.markdownBody} innerHTML={props.html} />
     <div class={s.hints}>
       <ControlHint controls="dpad-v" label={t('hints.scroll')} />
-      <ControlHint controls="b" label={t('hints.back')} />
+      <ControlHint controls="b" label={props.openedDirectly ? t('hints.close') : t('hints.back')} />
       <Show when={props.kind === 'help'}>
         <ControlHint controls="y" label={t('hints.close')} />
       </Show>
@@ -696,14 +732,45 @@ const HelpOrLicensesView: Component<HelpOrLicensesViewProps> = (props) => (
   </>
 );
 
+type PrefKey = 'lang' | 'volume' | 'vibration';
+
 interface PreferencesViewProps {
+  /** Resolved list of preference rows in the order they're rendered. */
+  prefsList: PrefKey[];
   prefsIndex: number;
   availableLangs: Language[];
   langIndex: number;
   volume: number;
-  showVolume: boolean;
+  vibrationOn: boolean;
   onAdjustPref: (delta: number) => void;
   onBack: () => void;
+}
+
+function prefLabelKey(
+  key: PrefKey,
+): 'settings.language' | 'settings.volume' | 'settings.vibration' {
+  switch (key) {
+    case 'lang':
+      return 'settings.language';
+    case 'volume':
+      return 'settings.volume';
+    case 'vibration':
+      return 'settings.vibration';
+  }
+}
+
+function prefValueText(
+  key: PrefKey,
+  props: Pick<PreferencesViewProps, 'availableLangs' | 'langIndex' | 'volume' | 'vibrationOn'>,
+): string {
+  switch (key) {
+    case 'lang':
+      return props.availableLangs[props.langIndex]?.name ?? '—';
+    case 'volume':
+      return t('settings.volumeValue', { value: String(props.volume) });
+    case 'vibration':
+      return props.vibrationOn ? t('settings.on') : t('settings.off');
+  }
 }
 
 const PreferencesView: Component<PreferencesViewProps> = (props) => (
@@ -716,55 +783,20 @@ const PreferencesView: Component<PreferencesViewProps> = (props) => (
     </div>
 
     <div class={s.prefList}>
-      <div
-        class={s.prefRow}
-        classList={{ [s.prefRowFocused]: props.prefsIndex === 0 }}
-      >
-        <span class={s.prefLabel}>{t('settings.language')}</span>
-        <button
-          type="button"
-          class={s.arrowBtn}
-          onClick={() => props.onAdjustPref(-1)}
-        >
-          ‹
-        </button>
-        <span class={s.prefValue}>
-          {props.availableLangs[props.langIndex]?.name ?? '—'}
-        </span>
-        <button
-          type="button"
-          class={s.arrowBtn}
-          onClick={() => props.onAdjustPref(1)}
-        >
-          ›
-        </button>
-      </div>
-
-      <Show when={props.showVolume}>
-        <div
-          class={s.prefRow}
-          classList={{ [s.prefRowFocused]: props.prefsIndex === 1 }}
-        >
-          <span class={s.prefLabel}>{t('settings.volume')}</span>
-          <button
-            type="button"
-            class={s.arrowBtn}
-            onClick={() => props.onAdjustPref(-1)}
-          >
-            ‹
-          </button>
-          <span class={s.prefValue}>
-            {t('settings.volumeValue', { value: String(props.volume) })}
-          </span>
-          <button
-            type="button"
-            class={s.arrowBtn}
-            onClick={() => props.onAdjustPref(1)}
-          >
-            ›
-          </button>
-        </div>
-      </Show>
+      <For each={props.prefsList}>
+        {(key, idx) => (
+          <div class={s.prefRow} classList={{ [s.prefRowFocused]: props.prefsIndex === idx() }}>
+            <span class={s.prefLabel}>{t(prefLabelKey(key))}</span>
+            <button type="button" class={s.arrowBtn} onClick={() => props.onAdjustPref(-1)}>
+              ‹
+            </button>
+            <span class={s.prefValue}>{prefValueText(key, props)}</span>
+            <button type="button" class={s.arrowBtn} onClick={() => props.onAdjustPref(1)}>
+              ›
+            </button>
+          </div>
+        )}
+      </For>
     </div>
 
     <div class={s.hints}>
@@ -786,10 +818,7 @@ interface ConfirmViewProps {
 
 function confirmTitleKey(
   target: ConfirmTarget,
-):
-  | 'confirm.shutdownTitle'
-  | 'confirm.restartTitle'
-  | 'confirm.restartLauncherTitle' {
+): 'confirm.shutdownTitle' | 'confirm.restartTitle' | 'confirm.restartLauncherTitle' {
   switch (target) {
     case 'shutdown':
       return 'confirm.shutdownTitle';
@@ -802,10 +831,7 @@ function confirmTitleKey(
 
 function confirmQuestionKey(
   target: ConfirmTarget,
-):
-  | 'confirm.shutdownQuestion'
-  | 'confirm.restartQuestion'
-  | 'confirm.restartLauncherQuestion' {
+): 'confirm.shutdownQuestion' | 'confirm.restartQuestion' | 'confirm.restartLauncherQuestion' {
   switch (target) {
     case 'shutdown':
       return 'confirm.shutdownQuestion';

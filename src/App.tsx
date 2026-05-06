@@ -3,14 +3,7 @@ import './App.css';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { marked } from 'marked';
-import {
-  createEffect,
-  createMemo,
-  createSignal,
-  onCleanup,
-  onMount,
-  Show,
-} from 'solid-js';
+import { createEffect, createMemo, createSignal, onCleanup, onMount, Show } from 'solid-js';
 import Background from './components/Background';
 import BottomBar from './components/BottomBar';
 import CenterPanel from './components/CenterPanel';
@@ -22,10 +15,7 @@ import LaunchCountdown from './components/LaunchCountdown';
 import LoadingScreen from './components/LoadingScreen';
 import LockOverlay from './components/LockOverlay';
 import MediaOverlay from './components/MediaOverlay';
-import PlayingView, {
-  buildMenuItems,
-  type PlayingMenuItem,
-} from './components/PlayingView';
+import PlayingView, { buildMenuItems, type PlayingMenuItem } from './components/PlayingView';
 import SettingsMenu from './components/SettingsMenu';
 import TopNotch from './components/TopNotch';
 import { useControllerCount } from './hooks/useControllerCount';
@@ -69,9 +59,7 @@ const FORCE_CLOSE_TIMEOUT_MS = 30_000;
 
 function preloadImages(games: Game[]): Promise<unknown> {
   const urls = games.flatMap((g) =>
-    [g.coverUrl, g.logoUrl, g.backgroundUrl, ...g.screenshotUrls].filter(
-      (u): u is string => !!u,
-    ),
+    [g.coverUrl, g.logoUrl, g.backgroundUrl, ...g.screenshotUrls].filter((u): u is string => !!u),
   );
   return Promise.all(
     urls.map(
@@ -100,16 +88,14 @@ function LauncherApp() {
   // In-game idle prompt: shown when no input is received for `idleTimeoutSecs`
   // while a game is running. The prompt brings the launcher back to the
   // foreground and runs an auto-close countdown (`autoCloseCountdownSecs`).
-  const [inGameIdlePromptActive, setInGameIdlePromptActive] =
-    createSignal(false);
+  const [inGameIdlePromptActive, setInGameIdlePromptActive] = createSignal(false);
   // 0 = Close Game (danger), 1 = Return to Game (pre-selected)
   const [inGameIdleFocusIndex, setInGameIdleFocusIndex] = createSignal(1);
   // Latched at the moment the in-game idle prompt fires: was the in-game
   // menu already on screen? If so, resolving "Return to Game" must NOT
   // resume the game (the user wants to stay on the paused menu, not be
   // thrown back into gameplay).
-  const [idlePromptOpenedOverMenu, setIdlePromptOpenedOverMenu] =
-    createSignal(false);
+  const [idlePromptOpenedOverMenu, setIdlePromptOpenedOverMenu] = createSignal(false);
   // Whether the auto-close countdown is currently ticking. The prompt
   // mounts with this `true`; any user input on the prompt flips it to
   // `false` (the dialog stays up but converts to the static unsaved-
@@ -132,8 +118,7 @@ function LauncherApp() {
   const [playingMenuActive, setPlayingMenuActive] = createSignal(false);
   const [playingMenuIndex, setPlayingMenuIndex] = createSignal(0);
   // Sub-view inside the playing menu: 'help' / 'about-game' / null (root).
-  const [playingSubView, setPlayingSubView] =
-    createSignal<PlayingSubView>(null);
+  const [playingSubView, setPlayingSubView] = createSignal<PlayingSubView>(null);
   // Cached general help markdown (rendered once, reused for the
   // playing-view help fallback).
   const [generalHelpHtml, setGeneralHelpHtml] = createSignal('');
@@ -141,28 +126,21 @@ function LauncherApp() {
   // on every slide change; consumed when the slideshow is dismissed by
   // keyboard or controller input (the direct-click path also passes the id
   // through `onDismiss` for free).
-  const [idleCurrentGameId, setIdleCurrentGameId] = createSignal<string | null>(
-    null,
-  );
+  const [idleCurrentGameId, setIdleCurrentGameId] = createSignal<string | null>(null);
   let closeTimeout: ReturnType<typeof setTimeout> | null = null;
 
   const filteredGames = createMemo(() => {
-    if (state.onlyGameId !== null)
-      return state.games.filter((g) => g.id === state.onlyGameId);
+    if (state.onlyGameId !== null) return state.games.filter((g) => g.id === state.onlyGameId);
     return state.games.filter((g) => g.categoryId === state.selectedCategoryId);
   });
 
-  const currentGame = createMemo(
-    () => filteredGames()[state.selectedGameIndex],
-  );
+  const currentGame = createMemo(() => filteredGames()[state.selectedGameIndex]);
 
   const runningGame = createMemo(
     () => state.games.find((g) => g.id === state.runningGameId) ?? null,
   );
 
-  const runningGameTitle = createMemo(
-    () => runningGame()?.title ?? t('game.fallbackTitle'),
-  );
+  const runningGameTitle = createMemo(() => runningGame()?.title ?? t('game.fallbackTitle'));
 
   const playingPhase = createMemo<PlayingPhase>(() => {
     if (closingGame()) return 'exiting';
@@ -202,12 +180,7 @@ function LauncherApp() {
   // on top of the playing session (settings, easter-egg, media) are
   // exempted so the user can navigate into them without the effect snapping
   // them straight back to `playing`.
-  const VIEW_EXEMPT_FROM_PROMOTE = new Set([
-    'playing',
-    'settings',
-    'easter-egg',
-    'media',
-  ]);
+  const VIEW_EXEMPT_FROM_PROMOTE = new Set(['playing', 'settings', 'easter-egg', 'media']);
   createEffect(() => {
     const inGame = state.gameRunning || state.launching || closingGame();
     if (inGame && !VIEW_EXEMPT_FROM_PROMOTE.has(state.view)) {
@@ -291,9 +264,7 @@ function LauncherApp() {
     function startLaunchOrCountdown(game: Game) {
       if (state.uiConfig.launchDelaySecs > 0) {
         actions.setLaunchingGame(game);
-        invoke('notify_pre_launching', { gameId: game.id }).catch(
-          console.error,
-        );
+        invoke('notify_pre_launching', { gameId: game.id }).catch(console.error);
       } else {
         actions.setLaunching(true);
         invoke('launch_game', { id: game.id }).catch((err) =>
@@ -386,13 +357,23 @@ function LauncherApp() {
     ]);
 
     const handleKeyDown = (e: KeyboardEvent) => {
+      // Lock is the most-restrictive gate: when the launcher is locked
+      // we want absolutely no input to be observable — not idle dismiss,
+      // not easter-egg dismiss, not the lastInputAt bump (which could
+      // mask "lock fired while user happened to be pressing keys" as a
+      // valid wake event). Just drop the event entirely.
+      if (state.locked) {
+        e.preventDefault();
+        return;
+      }
+
       // Bump activity timestamp BEFORE any gating, so even ignored inputs
       // count for the idle-mode timer (matches screensaver behaviour).
       setLastInputAt(Date.now());
 
       // Idle overlay dismissal: any key dismisses it and is then swallowed.
-      // This sits above the easter-egg / lock gates so the screensaver wakes
-      // the launcher reliably regardless of what view we left it on. We also
+      // This sits above the easter-egg gate so the screensaver wakes the
+      // launcher reliably regardless of what view we left it on. We also
       // start the post-dismiss cooldown so the next keys are ignored, and
       // hand the user the game that was on screen at the moment of dismissal.
       if (state.idleActive) {
@@ -416,7 +397,6 @@ function LauncherApp() {
         return;
       }
 
-      if (state.locked) return;
       // During gameplay the launcher has no OS focus — but the in-game idle
       // prompt and the in-game menu overlay both re-focus it, so allow
       // keyboard input through specifically for those overlays.
@@ -456,6 +436,13 @@ function LauncherApp() {
     const unlistenInput = await listen<ControllerInputPayload>(
       'controller_input',
       ({ payload }) => {
+        // Lock is the most-restrictive gate — when the launcher is
+        // locked, swallow every controller event silently. We also skip
+        // the lastInputAt bump so the locked window doesn't accidentally
+        // count as activity for the idle timer (which is gated by lock
+        // anyway, but symmetry helps).
+        if (state.locked) return;
+
         // Bump activity timestamp BEFORE any gating, so even ignored controller
         // inputs reset the idle timer.
         setLastInputAt(Date.now());
@@ -490,7 +477,6 @@ function LauncherApp() {
         });
 
         if (!document.hasFocus() && !state.gameRunning) return;
-        if (state.locked) return;
         if (state.launching) return;
         if (closingGame()) return;
 
@@ -590,9 +576,7 @@ function LauncherApp() {
    */
   function resolveIngameIdlePrompt(closeGame: boolean) {
     const resume = closeGame ? false : !idlePromptOpenedOverMenu();
-    invoke('resolve_ingame_idle_prompt', { closeGame, resume }).catch(
-      console.error,
-    );
+    invoke('resolve_ingame_idle_prompt', { closeGame, resume }).catch(console.error);
     setIdlePromptOpenedOverMenu(false);
   }
 
@@ -650,9 +634,7 @@ function LauncherApp() {
   }
 
   function doLaunch(gameId: string) {
-    invoke('launch_game', { id: gameId }).catch((err) =>
-      console.error('launch_game failed:', err),
-    );
+    invoke('launch_game', { id: gameId }).catch((err) => console.error('launch_game failed:', err));
   }
 
   return (
@@ -684,10 +666,7 @@ function LauncherApp() {
         <GameCarousel />
         <BottomBar />
         <Show when={state.uiConfig.notch?.image || state.uiConfig.notch?.text}>
-          <TopNotch
-            image={state.uiConfig.notch?.image}
-            text={state.uiConfig.notch?.text}
-          />
+          <TopNotch image={state.uiConfig.notch?.image} text={state.uiConfig.notch?.text} />
         </Show>
       </Show>
 
@@ -728,12 +707,7 @@ function LauncherApp() {
         gameRunning is flipped.
       */}
       <Show
-        when={
-          state.gameRunning ||
-          state.launching ||
-          closingGame() ||
-          state.view === 'playing'
-        }
+        when={state.gameRunning || state.launching || closingGame() || state.view === 'playing'}
       >
         <PlayingView
           phase={playingPhase()}
@@ -791,9 +765,7 @@ function LauncherApp() {
            * match what actually happens when the user picks it.
            */
           cancelLabel={
-            idlePromptOpenedOverMenu()
-              ? t('playing.returnToMenu')
-              : t('idle.returnToGame')
+            idlePromptOpenedOverMenu() ? t('playing.returnToMenu') : t('idle.returnToGame')
           }
           /*
            * User-initiated Close Game (mouse click on the danger button OR

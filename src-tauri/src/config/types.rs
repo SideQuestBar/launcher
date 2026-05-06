@@ -352,23 +352,27 @@ impl Default for IdleModeConfig {
     }
 }
 
-/// Gamepad / controller-input tuning. The single configurable knob is
-/// `deadzone`, applied to the analog stick axes in `controller.rs`. Values
-/// inside ±deadzone of rest are treated as no input, which prevents
-/// worn-out sticks (the kind that no longer return cleanly to centre)
-/// from generating spurious nav events.
-///
-/// The value is also written to the analog-trigger axes if the launcher
-/// ever starts using them (it currently uses the digital LB/RB shoulder
-/// buttons via `Button::LeftTrigger` / `RightTrigger`, which do not pass
-/// through this filter).
+/// Gamepad / controller-input tuning. Two knobs: `deadzone` for stick
+/// drift filtering, and `vibration` for the small haptic feedback pulse
+/// fired on every navigation event. Both can be overridden at runtime —
+/// the deadzone via a config-edit-and-restart, the vibration via the
+/// Settings menu (which calls `set_vibration_enabled` and persists the
+/// choice in localStorage).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ControllerConfig {
     /// Stick / trigger deadzone (0.0 – 0.99). Inputs whose absolute value
-    /// is below this threshold are ignored. Default: 0.2.
+    /// is below this threshold are ignored — prevents worn-out sticks
+    /// (the kind that no longer return cleanly to centre) from generating
+    /// spurious nav events. Default: 0.2.
     #[serde(default = "default_controller_deadzone")]
     pub deadzone: f32,
+    /// Whether the controller vibrates briefly on every navigation event
+    /// (`nav_*`, `lb`, `rb`). Set the default for fresh installs here;
+    /// users can flip it at runtime in the Settings menu and that choice
+    /// persists across launches via localStorage. Default: true.
+    #[serde(default = "default_true")]
+    pub vibration: bool,
 }
 
 fn default_controller_deadzone() -> f32 {
@@ -379,6 +383,7 @@ impl Default for ControllerConfig {
     fn default() -> Self {
         Self {
             deadzone: default_controller_deadzone(),
+            vibration: true,
         }
     }
 }

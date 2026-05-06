@@ -20,10 +20,7 @@ export default function BottomBar() {
   const [time, setTime] = createSignal(formatTime(new Date(), locale()));
 
   onMount(() => {
-    const id = setInterval(
-      () => setTime(formatTime(new Date(), locale())),
-      1000,
-    );
+    const id = setInterval(() => setTime(formatTime(new Date(), locale())), 1000);
     onCleanup(() => clearInterval(id));
   });
 
@@ -45,11 +42,7 @@ export default function BottomBar() {
         <ControlHint controls="b" label={t('hints.close')} />
       </Show>
       <Show
-        when={
-          state.view !== 'easter-egg' &&
-          !state.gameRunning &&
-          state.launchingGame === null
-        }
+        when={state.view !== 'easter-egg' && !state.gameRunning && state.launchingGame === null}
       >
         <Show when={state.view !== 'media'}>
           <ControlHint controls="a" label={t('hints.launch')} />
@@ -60,22 +53,13 @@ export default function BottomBar() {
               (the carousel is hidden and category cycling is disabled). */}
           <Show when={state.onlyGameId === null}>
             <ControlHint controls={['lb', 'rb']} label={t('hints.category')} />
-            <ControlHint
-              controls={['ls-h', 'dpad-h']}
-              label={t('hints.navigate')}
-            />
+            <ControlHint controls={['ls-h', 'dpad-h']} label={t('hints.navigate')} />
           </Show>
-          <ControlHint
-            controls={['ls-v', 'dpad-v']}
-            label={t('hints.scroll')}
-          />
+          <ControlHint controls={['ls-v', 'dpad-v']} label={t('hints.scroll')} />
         </Show>
         <Show when={state.view === 'media'}>
           <ControlHint controls={['b', 'x']} label={t('hints.close')} />
-          <ControlHint
-            controls={['ls-h', 'dpad-h']}
-            label={t('hints.navigate')}
-          />
+          <ControlHint controls={['ls-h', 'dpad-h']} label={t('hints.navigate')} />
         </Show>
       </Show>
       <Show when={state.uiConfig.showClock}>

@@ -49,8 +49,7 @@ interface Props {
 }
 
 export default function ControlHint(props: Props) {
-  const badges = () =>
-    Array.isArray(props.controls) ? props.controls : [props.controls];
+  const badges = () => (Array.isArray(props.controls) ? props.controls : [props.controls]);
 
   return (
     <span class={s.hint}>

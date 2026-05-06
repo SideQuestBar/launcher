@@ -30,8 +30,7 @@ const de = {
     description:
       'Ein anpassbarer, Controller-freundlicher Spielstarter für Arcade-Automaten, Kiosk-Umgebungen und Wohnzimmer-Setups.',
     credit: 'Erstellt von Rafael Keramidas für SideQuest Bar, Budapest.',
-    licenseText:
-      'Veröffentlicht unter der GNU General Public License v3.0 (GPL-3.0) auf GitHub:',
+    licenseText: 'Veröffentlicht unter der GNU General Public License v3.0 (GPL-3.0) auf GitHub:',
     licenses: 'Lizenzen',
   },
   help: {
@@ -42,6 +41,9 @@ const de = {
     language: 'Sprache',
     volume: 'Lautstärke',
     volumeValue: '{{ value }}%',
+    vibration: 'Vibration',
+    on: 'An',
+    off: 'Aus',
   },
   confirm: {
     shutdownTitle: 'Herunterfahren bestätigen',
@@ -82,8 +84,7 @@ const de = {
     trailerTitle: '{{ title }}-Trailer',
     trailer: 'Trailer',
     developedBy: 'Entwickelt von {{ developer }}',
-    developedByPublished:
-      'Entwickelt von {{ developer }}, veröffentlicht von {{ publisher }}',
+    developedByPublished: 'Entwickelt von {{ developer }}, veröffentlicht von {{ publisher }}',
     playtimeMinutesShort: 'unter 1 Min. gespielt',
     playtimeMinutes: '{{ minutes }} Min. gespielt',
     playtimeHoursMinutes: '{{ hours }} Std. {{ minutes }} Min. gespielt',

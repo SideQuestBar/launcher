@@ -22,9 +22,7 @@ export type SettingsInitialSubView = 'help' | 'preferences';
 // menu — e.g. via Start — lands on the main list as usual.
 let pendingInitialSubView: SettingsInitialSubView | null = null;
 
-export function setSettingsInitialSubView(
-  subView: SettingsInitialSubView | null,
-): void {
+export function setSettingsInitialSubView(subView: SettingsInitialSubView | null): void {
   pendingInitialSubView = subView;
 }
 

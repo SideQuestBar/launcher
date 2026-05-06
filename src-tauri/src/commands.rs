@@ -3,6 +3,7 @@ use crate::config::UiConfig;
 use crate::types::{Category, Game, LauncherError, LauncherStatus};
 use crate::AppState;
 use std::collections::HashMap;
+use std::sync::atomic::Ordering;
 use tauri::State;
 
 const DEFAULT_HELP_MD: &str = include_str!("../help.md");
@@ -280,6 +281,72 @@ pub async fn get_playtimes(
     state: State<'_, AppState>,
 ) -> Result<HashMap<String, u64>, LauncherError> {
     Ok(state.playtime.all())
+}
+
+/// Returns the current runtime value of the vibration-enabled flag.
+///
+/// The flag is initialised from `controller.vibration` in `config.yaml`
+/// at startup; the frontend overrides on mount with the user's
+/// localStorage-persisted choice via `set_vibration_enabled`.
+#[tauri::command]
+pub async fn get_vibration_enabled(state: State<'_, AppState>) -> Result<bool, LauncherError> {
+    Ok(state.vibration_enabled.load(Ordering::Relaxed))
+}
+
+/// Toggle the controller-vibration flag at runtime. Read by the
+/// controller thread on every nav event before issuing a rumble.
+#[tauri::command]
+pub async fn set_vibration_enabled(
+    enabled: bool,
+    state: State<'_, AppState>,
+) -> Result<(), LauncherError> {
+    state.vibration_enabled.store(enabled, Ordering::Relaxed);
+    log::info!("Vibration {}", if enabled { "enabled" } else { "disabled" });
+    Ok(())
+}
+
+/// Apply lock-state side effects on the backend.
+///
+/// On `locked = true`: if a game is running, send SIGSTOP to freeze it,
+/// raise the launcher window above whatever is on screen, and flip the
+/// launcher status to `Overlay` so the MQTT state reflects "launcher is
+/// in front of a paused game". On `locked = false`: SIGCONT the game and
+/// hand focus back to its window.
+///
+/// Idempotent — calling with the same value the launcher already has
+/// returns `Ok(())` without doing extra work. The frontend mirrors the
+/// flag into the store via `setLocked` either way; this command is only
+/// concerned with the OS-level side effects.
+#[tauri::command]
+pub async fn apply_lock(
+    locked: bool,
+    app_handle: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<(), LauncherError> {
+    if !state.game_process.is_running() {
+        // No game to pause. The frontend's LockOverlay still covers the
+        // screen; nothing else to do.
+        return Ok(());
+    }
+
+    if locked {
+        // Pause the game (idempotent — pause() checks the existing flag).
+        if !state.game_process.is_paused() {
+            state.game_process.pause()?;
+        }
+        state.shared.set_status(LauncherStatus::Overlay);
+        crate::window_utils::focus_launcher(&app_handle);
+    } else {
+        // Resume only if we paused it as part of the lock. If the user
+        // had the in-game menu up at the moment lock fired, the game is
+        // still paused for that reason and we leave it that way — the
+        // menu's own resume path will SIGCONT.
+        if state.game_process.is_paused() {
+            state.shared.set_status(LauncherStatus::Playing);
+            state.game_process.resume()?;
+        }
+    }
+    Ok(())
 }
 
 #[cfg(target_os = "linux")]

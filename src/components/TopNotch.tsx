@@ -11,13 +11,9 @@ export default function TopNotch(props: Props) {
   return (
     <div class={styles.notch}>
       <Show when={props.image}>
-        {(src) => (
-          <img class={styles.image} src={src()} alt="" aria-hidden="true" />
-        )}
+        {(src) => <img class={styles.image} src={src()} alt="" aria-hidden="true" />}
       </Show>
-      <Show when={props.text}>
-        {(label) => <span class={styles.text}>{label()}</span>}
-      </Show>
+      <Show when={props.text}>{(label) => <span class={styles.text}>{label()}</span>}</Show>
     </div>
   );
 }

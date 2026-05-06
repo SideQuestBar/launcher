@@ -31,6 +31,7 @@ mod window_utils;
 use game_process::GameProcessManager;
 use playtime::PlaytimeStore;
 use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use tauri::Manager;
 use types::{Category, Game};
@@ -45,6 +46,11 @@ pub struct AppState {
     pub app_data_dir: PathBuf,
     pub ui_config: config::UiConfig,
     pub playtime: Arc<PlaytimeStore>,
+    /// Runtime flag toggled by the Settings menu (`set_vibration_enabled`
+    /// command) and read by the controller thread on every nav event.
+    /// Initialised from `controller.vibration` in the config; the frontend
+    /// overrides on startup with the localStorage-persisted user choice.
+    pub vibration_enabled: Arc<AtomicBool>,
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -118,6 +124,9 @@ pub fn run() {
             commands::trigger_ingame_idle_prompt,
             commands::resolve_ingame_idle_prompt,
             commands::get_playtimes,
+            commands::apply_lock,
+            commands::get_vibration_enabled,
+            commands::set_vibration_enabled,
         ])
         .setup(move |app| {
             let app_data_dir = app.path().app_data_dir()?;
@@ -153,6 +162,7 @@ pub fn run() {
             let games_for_mqtt = launcher_config.games.clone();
             let runners_for_mqtt = Arc::new(launcher_config.runners.clone());
             let controller_deadzone = launcher_config.controller.deadzone;
+            let vibration_enabled = Arc::new(AtomicBool::new(launcher_config.controller.vibration));
 
             let playtime = Arc::new(PlaytimeStore::load(app_data_dir.join("playtime.json")));
 
@@ -166,6 +176,7 @@ pub fn run() {
                 app_data_dir: app_data_dir.clone(),
                 ui_config: launcher_config.ui,
                 playtime,
+                vibration_enabled: Arc::clone(&vibration_enabled),
             };
 
             app.manage(state);
@@ -177,6 +188,7 @@ pub fn run() {
                 app_handle.clone(),
                 Arc::clone(&app_state.shared),
                 controller_deadzone,
+                Arc::clone(&vibration_enabled),
             );
 
             if let Some(mqtt_cfg) = mqtt_config {

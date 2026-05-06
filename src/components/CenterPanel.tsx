@@ -52,8 +52,7 @@ export default function CenterPanel() {
   onMount(() => {
     const unsubscribe = subscribe('panel_input', (action) => {
       if (!scrollRef) return;
-      if (action === 'scroll_up')
-        scrollRef.scrollBy({ top: -SCROLL_STEP, behavior: 'smooth' });
+      if (action === 'scroll_up') scrollRef.scrollBy({ top: -SCROLL_STEP, behavior: 'smooth' });
       else if (action === 'scroll_down')
         scrollRef.scrollBy({ top: SCROLL_STEP, behavior: 'smooth' });
     });
@@ -61,14 +60,11 @@ export default function CenterPanel() {
   });
 
   const filteredGames = createMemo(() => {
-    if (state.onlyGameId !== null)
-      return state.games.filter((g) => g.id === state.onlyGameId);
+    if (state.onlyGameId !== null) return state.games.filter((g) => g.id === state.onlyGameId);
     return state.games.filter((g) => g.categoryId === state.selectedCategoryId);
   });
 
-  const currentGame = createMemo(
-    () => filteredGames()[state.selectedGameIndex],
-  );
+  const currentGame = createMemo(() => filteredGames()[state.selectedGameIndex]);
 
   const playtimeLabel = createMemo(() => {
     if (!state.uiConfig.enablePlaytimeTracking) return null;
@@ -87,10 +83,7 @@ export default function CenterPanel() {
               <div class={s.panelBg} />
 
               {/* Logo if available, otherwise title text */}
-              <Show
-                when={game().logoUrl}
-                fallback={<div class={s.gameTitle}>{game().title}</div>}
-              >
+              <Show when={game().logoUrl} fallback={<div class={s.gameTitle}>{game().title}</div>}>
                 <div class={s.logoWrap}>
                   <img class={s.logo} src={game().logoUrl} alt={game().title} />
                 </div>
@@ -126,9 +119,7 @@ export default function CenterPanel() {
               {/* Tag badges */}
               <Show when={(game().tags?.length ?? 0) > 0}>
                 <div class={s.tagList}>
-                  <For each={game().tags}>
-                    {(tag) => <span class={s.tag}>{tag}</span>}
-                  </For>
+                  <For each={game().tags}>{(tag) => <span class={s.tag}>{tag}</span>}</For>
                 </div>
               </Show>
 
