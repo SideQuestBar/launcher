@@ -20,10 +20,12 @@ Built with [Tauri](https://tauri.app), [SolidJS](https://solidjs.com), and Rust.
 - **MQTT integration** — publish launcher state and receive remote commands (lock, launch, shutdown…)
 - **Customisable help page** — edit `help.md` in the config directory
 - **Lock mode** — disable all user input remotely via MQTT
-- **In-game overlay** — "Currently playing" banner while a game runs
-- **In-game menu** — press Guide/Home to pause and quit or resume without leaving the keyboard
-- **Per-game playtime tracking** — optional, persisted across sessions, shown in the info panel
-- **Idle screensaver** — optional, kiosk-style looping playlist of YouTube and local/HTTP videos
+- **Consolidated in-game view** — a single full-screen "Playing" view drives the launching, playing, and exiting phases of a game session, including the in-game menu (Settings, Help, About game, optional Restart launcher, Exit game)
+- **Per-game playtime tracking** — optional, persisted across sessions, shown in the info panel and inside the in-game menu
+- **Idle screensaver** — optional, kiosk-style game slideshow that fades in after a configurable inactivity timeout, cycling through your library with a random screenshot, logo/title, metadata and a customisable bottom call-to-action label. Exiting the slideshow drops the user back on the carousel pointing at whichever game was on screen.
+- **Auto-close on idle** — when a game has been left running with no controller activity, the launcher pops to the foreground with the same "Exit game" dialogue that the menu shows, plus an `Auto closing in XXX…` countdown before terminating the game
+- **Single-game (`only_game`) mode** — when MQTT-restricted to a single game, the carousel and category strip are hidden, the slideshow is suppressed, and the bottom-bar navigation hint disappears
+- **File logging** — every session writes to `~/.local/share/sidequest-launcher/sidequest-launcher.log` (configurable). Log level is set in `config.yaml`, via the `RUST_LOG` env var, or with the `--log-level <LEVEL>` CLI flag
 
 ---
 
@@ -62,7 +64,7 @@ sudo dnf install webkit2gtk4.1 gstreamer1-plugins-base gstreamer1-plugins-good \
   gstreamer1-plugins-bad-free gstreamer1-plugin-libav pulseaudio-libs
 ```
 
-> **GStreamer note:** Without `gst-plugins-good` video playback (trailers, idle screensaver) will fail with `autoaudiosink not found`.
+> **GStreamer note:** Without `gst-plugins-good` video playback (trailers in the media viewer) will fail with `autoaudiosink not found`. The idle slideshow is image-only and does not need GStreamer.
 
 ### Optional runtime dependencies
 
@@ -127,41 +129,53 @@ See [docs/configuration.md](docs/configuration.md) for the full reference, inclu
 | LB / RB or Tab | Switch category |
 | A or Enter | Launch selected game |
 | X or Space | Open the trailer / screenshot viewer |
-| Y or Escape | Open settings menu |
+| Y or Escape | Open the help window (shortcut — also available from the menu) |
+| Start | Open the menu (settings, help, about, restart, shutdown) |
 | B | Back / close |
-| Guide / Start | Open in-game menu while a game is running |
+| Guide / Start | Open the in-game menu while a game is running. Inside the menu: D-pad up/down to highlight an item, A to select, B / Guide to return to the game. The menu offers Settings, Help (per-game if defined, otherwise general), About game, Restart launcher (if enabled), and Exit game. |
 
 ---
 
 ## MQTT Remote Control
 
-When MQTT is configured, the launcher publishes its state and listens for commands.
+When MQTT is configured, the launcher publishes retained state, advertises availability via Last Will & Testament, and listens for remote commands. Field names use `snake_case`. Topics are namespaced under `<topic_prefix>/<machine_id>/…` (default prefix: `gamestation`).
 
-**State topic:** `gamestation/<machine-id>/state`
+**Availability:** `gamestation/<machine_id>/availability` — `online` / `offline` (LWT-driven)
+
+**State topic:** `gamestation/<machine_id>/state` (retained JSON)
 
 ```json
 {
   "state": "idle | menu | pre-launching | launching | playing | overlay | exiting",
   "game": "game-id or null",
-  "lastInput": "2026-05-03T14:30:45.123Z",
+  "last_input": "2026-05-03T14:30:45.123Z",
   "locked": false,
-  "onlyGame": "game-id or null"
+  "only_game": "game-id or null",
+  "slideshow": false,
+  "in_game_idle_prompt_active": false
 }
 ```
 
-**Action topic:** `gamestation/<machine-id>/action`
+`slideshow` is true while the idle game slideshow is on screen (implies `state == "idle"`). `in_game_idle_prompt_active` is true while the in-game "Still there?" auto-close prompt is shown over a paused game (implies `state == "overlay"`). Each field is also published individually under `state/<field>` for naive subscribers.
 
-| Action | Payload | Description |
+**Commands:**
+
+| Per-command topic (recommended) | Payload | Description |
 |---|---|---|
-| `lock` | — | Toggle UI lock on/off |
-| `launch_game` | `{ "gameId": "..." }` | Launch a specific game |
-| `close_game` | — | Stop the running game |
-| `only_game` | `{ "gameId": "..." }` | Restrict launcher to one game (toggle) |
-| `restart` | — | Restart the launcher |
-| `reboot` | — | Reboot the machine |
-| `shutdown` | — | Power off the machine |
+| `gamestation/<machine_id>/cmd/lock` | (ignored) | Toggle UI lock |
+| `gamestation/<machine_id>/locked/set` | `ON` / `OFF` | Set UI lock to a specific state (HA switch) |
+| `gamestation/<machine_id>/cmd/launch_game` | `<game_id>` | Launch a specific game |
+| `gamestation/<machine_id>/cmd/close_game` | (ignored) | Stop the running game |
+| `gamestation/<machine_id>/cmd/only_game` | `<game_id>` or empty | Restrict launcher to one game (toggle) |
+| `gamestation/<machine_id>/cmd/restart` | (ignored) | Restart the launcher process |
+| `gamestation/<machine_id>/cmd/reboot` | (ignored) | Reboot the machine |
+| `gamestation/<machine_id>/cmd/shutdown` | (ignored) | Power off the machine |
 
-See [docs/mqtt.md](docs/mqtt.md) for the full state machine and payload reference.
+The legacy combined-action topic `gamestation/<machine_id>/action` (JSON `{"action":"…","gameId":"…"}`) is also still accepted. Every command produces an acknowledgement on `gamestation/<machine_id>/cmd_result`. Destructive system actions are gated by `mqtt.allow_system_actions` in the config (default: `true`).
+
+**Home Assistant auto-discovery:** set `mqtt.discovery: true` in the config and the launcher will self-register a single device with sensors, binary sensors, a switch, buttons, and a "Launch game" select on connect — no HA YAML required.
+
+See [docs/mqtt.md](docs/mqtt.md) for the full state machine, discovery topics, manual HA configuration example, and reconnect/backoff behaviour.
 
 ---
 

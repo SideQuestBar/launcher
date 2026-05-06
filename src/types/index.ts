@@ -31,6 +31,11 @@ export interface Game {
   /** Each string is one paragraph of the description. */
   description: string[];
   tags?: string[];
+  /**
+   * Optional per-game help text in Markdown. Shown in the in-game menu →
+   * Help when set; falls back to the general launcher help otherwise.
+   */
+  helpMd?: string;
 }
 
 export interface Category {
@@ -60,27 +65,60 @@ export interface NotchConfig {
 }
 
 export interface IdleModeConfig {
-  enabled: boolean;
-  timeoutSecs: number;
   /**
-   * Plain media URLs played in order then looped. YouTube links are
-   * auto-detected (youtube.com/watch?v=ID, youtu.be/ID, embed/ID, shorts/ID)
-   * and rendered with the YouTube IFrame API; everything else (HTTP(S),
-   * game-asset://) is played through Video.JS.
+   * Seconds of inactivity before idle handling kicks in (slideshow when no
+   * game is running, "still there?" prompt while a game is running). `0`
+   * disables idle handling entirely.
    */
-  playlist: string[];
+  idleTimeoutSecs: number;
+  /**
+   * Slideshow only — extra seconds the very first slide stays on screen
+   * before the normal per-slide rotation kicks in.
+   */
+  startDelaySecs: number;
+  /** Slideshow only — seconds each slide stays on screen before advancing. */
+  slideDurationSecs: number;
+  /**
+   * Slideshow only — constant text rendered at the bottom of every slide.
+   * Empty string hides the label.
+   */
+  bottomLabel: string;
+  /**
+   * In-game prompt only — seconds the "still there?" countdown waits for
+   * input before auto-closing the running game.
+   */
+  autoCloseCountdownSecs: number;
+  /**
+   * In-game prompt only — grace period in seconds after a game is launched
+   * during which the prompt is suppressed. Prevents the auto-close from
+   * firing while the game is still on its loading / splash screens.
+   */
+  postLaunchGraceSecs: number;
+}
+
+/**
+ * Per-section toggles for the in-game menu (the menu shown when the user
+ * presses Guide on a running game). Each entry defaults to visible; setting
+ * the flag to `false` hides that item from the menu list.
+ */
+export interface InGameMenuConfig {
+  showSettings: boolean;
+  showHelp: boolean;
+  showAboutGame: boolean;
 }
 
 export interface UiConfig {
   languages: string[] | null;
   allowVolumeControl: boolean;
   allowRestart: boolean;
+  allowRestartLauncher: boolean;
   allowShutdown: boolean;
   enableProfiles: boolean;
   showClock: boolean;
   launchDelaySecs: number;
   enablePlaytimeTracking: boolean;
   idleMode: IdleModeConfig;
+  inGameMenu: InGameMenuConfig;
   notch: NotchConfig | null;
 }
 
@@ -109,7 +147,18 @@ export type LauncherView =
   | 'main'
   | 'settings'
   | 'media'
+  | 'playing'
   | 'easter-egg';
+
+/**
+ * Sub-phase displayed inside the `playing` view.
+ *  - `launching`: the game has been launched but isn't reporting "started" yet
+ *    (loading screens, splash, etc.). The view shows a launching spinner.
+ *  - `playing`: the game is up and running; the in-game menu is available.
+ *  - `exiting`: a stop has been requested and we're waiting for the process to
+ *    actually exit. The view shows a closing spinner.
+ */
+export type PlayingPhase = 'launching' | 'playing' | 'exiting';
 
 export interface LockChangedPayload {
   locked: boolean;

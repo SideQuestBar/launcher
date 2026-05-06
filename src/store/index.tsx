@@ -28,6 +28,12 @@ interface LauncherActions {
   setUiConfig: (cfg: UiConfig) => void;
   setSelectedCategory: (id: string) => void;
   setSelectedGameIndex: (idx: number) => void;
+  /**
+   * Select a game by id. If the game lives in a different category than the
+   * currently selected one, the category is switched too. No-op if the game
+   * isn't found in the loaded list.
+   */
+  selectGameById: (id: string) => void;
   navigateCarousel: (dir: 'left' | 'right') => void;
   navigateCategory: (dir: 'prev' | 'next') => void;
   navigateScreenshot: (dir: 'up' | 'down') => void;
@@ -64,12 +70,25 @@ export function LauncherStoreProvider(props: { children: JSX.Element }) {
       languages: null,
       allowVolumeControl: true,
       allowRestart: true,
+      allowRestartLauncher: true,
       allowShutdown: true,
       enableProfiles: false,
       showClock: false,
       launchDelaySecs: 5,
       enablePlaytimeTracking: false,
-      idleMode: { enabled: false, timeoutSecs: 120, playlist: [] },
+      idleMode: {
+        idleTimeoutSecs: 0,
+        startDelaySecs: 0,
+        slideDurationSecs: 30,
+        bottomLabel: '',
+        autoCloseCountdownSecs: 120,
+        postLaunchGraceSecs: 300,
+      },
+      inGameMenu: {
+        showSettings: true,
+        showHelp: true,
+        showAboutGame: true,
+      },
       notch: null,
     },
     launchingGame: null,
@@ -134,6 +153,31 @@ export function LauncherStoreProvider(props: { children: JSX.Element }) {
       setState(
         produce((s) => {
           s.selectedGameIndex = idx;
+          s.selectedScreenshotIndex = 0;
+        }),
+      );
+    },
+
+    selectGameById(id) {
+      setState(
+        produce((s) => {
+          // In only-game mode there's only one game in the carousel and the
+          // category concept doesn't apply, so just reset the screenshot and
+          // bail.
+          if (s.onlyGameId !== null) {
+            s.selectedScreenshotIndex = 0;
+            return;
+          }
+          const game = s.games.find((g) => g.id === id);
+          if (!game) return;
+          if (game.categoryId !== s.selectedCategoryId) {
+            s.selectedCategoryId = game.categoryId;
+          }
+          const filtered = s.games.filter(
+            (g) => g.categoryId === s.selectedCategoryId,
+          );
+          const idx = filtered.findIndex((g) => g.id === id);
+          if (idx >= 0) s.selectedGameIndex = idx;
           s.selectedScreenshotIndex = 0;
         }),
       );

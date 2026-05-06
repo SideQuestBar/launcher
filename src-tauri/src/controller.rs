@@ -17,7 +17,16 @@ fn is_repeatable(action: &str) -> bool {
     )
 }
 
-pub fn spawn_controller_thread(app_handle: tauri::AppHandle, shared: Arc<SharedLauncherState>) {
+pub fn spawn_controller_thread(
+    app_handle: tauri::AppHandle,
+    shared: Arc<SharedLauncherState>,
+    deadzone: f32,
+) {
+    // Clamp into a sane range — a deadzone of 1.0 would silence the stick
+    // entirely (axis values are in [-1.0, 1.0]); 0.0 means "no deadzone"
+    // which is fine in principle but rarely what a user wants to type.
+    let deadzone = deadzone.clamp(0.0, 0.99);
+    log::info!("Controller stick deadzone: ±{:.2}", deadzone);
     std::thread::spawn(move || {
         let mut gilrs = match Gilrs::new() {
             Ok(g) => g,
@@ -181,15 +190,22 @@ pub fn spawn_controller_thread(app_handle: tauri::AppHandle, shared: Arc<SharedL
                     }
 
                     EventType::AxisChanged(axis, value, _) => {
+                        // On the controllers we test against (Xbox One/Series
+                        // pads via xpadneo and DualShock 4 via hid-sony) gilrs
+                        // 0.11 reports LeftStickY with positive = stick pushed
+                        // *up* and negative = pushed *down*, so the on-screen
+                        // selection moved opposite to the user's hand. Map
+                        // negative → nav_down and positive → nav_up so the
+                        // motion matches the physical stick direction.
                         let (axis_key, neg_action, pos_action) = match axis {
                             Axis::LeftStickX => ("x", "nav_left", "nav_right"),
                             Axis::LeftStickY => ("y", "nav_down", "nav_up"),
                             _ => continue,
                         };
 
-                        let new_dir = if value < -0.5 {
+                        let new_dir = if value < -deadzone {
                             Some(neg_action)
-                        } else if value > 0.5 {
+                        } else if value > deadzone {
                             Some(pos_action)
                         } else {
                             None

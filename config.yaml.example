@@ -1,10 +1,15 @@
 # MQTT configuration (optional — remove this section to disable MQTT)
 mqtt:
   host: "127.0.0.1"
-  port: 1883            # optional, default 1883
-#   username: "user"    # optional
-#   password: "pass"    # optional
-#   machine_id: "cab-01" # optional, falls back to hostname
+  port: 1883                   # optional, default 1883
+#   username: "user"          # optional
+#   password: "pass"          # optional
+#   machine_id: "cab-01"      # optional, falls back to system hostname
+  topic_prefix: "gamestation"  # optional, base prefix; default "gamestation"
+  qos: 1                       # optional, default 1 (one of 0/1/2)
+  discovery: false             # optional, publish Home Assistant MQTT-Discovery
+  discovery_prefix: "homeassistant"  # optional, only used when discovery: true
+  allow_system_actions: true   # optional, set to false to ignore restart/reboot/shutdown
 
 # ---------------------------------------------------------------------------
 # Runners — global emulator / compatibility layer configuration
@@ -31,27 +36,57 @@ runners:
       - "-fullscreen"
 
 # ---------------------------------------------------------------------------
+# Controller (optional — defaults shown commented out)
+# ---------------------------------------------------------------------------
+# controller:
+#   deadzone: 0.2          # 0.0 - 0.99. Inputs within ±deadzone of stick rest are
+#                          # ignored. Bump higher (e.g. 0.35) to silence stick drift
+#                          # on worn pads. Also applied to analog trigger axes.
+
+# ---------------------------------------------------------------------------
+# Logging (optional — defaults shown commented out)
+# ---------------------------------------------------------------------------
+# logging:
+#   level: info                # one of: error / warn / info / debug / trace
+#                              # also overridable via --log-level <LEVEL> CLI flag,
+#                              # SIDELAUNCHER_LOG_LEVEL env var, or RUST_LOG env var
+#   file: ~/sidequest.log      # absolute path or `~/...`. Defaults to
+#                              # <appDataDir>/sidequest-launcher.log when unset.
+
+# ---------------------------------------------------------------------------
 # UI feature flags (optional — all default to the values shown)
 # ---------------------------------------------------------------------------
 # ui:
 #   languages: [en, de, fr]       # restrict available languages (default: all)
 #   allowVolumeControl: true       # show volume slider in Settings
-#   allowRestart: true             # show Restart option in menu
-#   allowShutdown: true            # show Shutdown option in menu
+#   allowRestart: true             # show system Restart in main Settings menu
+#   allowRestartLauncher: true     # show "Restart launcher" in main Settings menu (never shown in-game)
+#   allowShutdown: true            # show system Shutdown in main Settings menu
 #   enableProfiles: false          # show avatar + sign-in/profile/log-out options
 #   showClock: false               # show a clock in the bottom-right corner
 #   launchDelaySecs: 5             # countdown before launch in seconds (0 to disable)
 #   enablePlaytimeTracking: false  # show per-game total playtime in the info panel
+#   inGameMenu:                    # per-section toggles for the in-game (Guide-button) menu
+#     showSettings: true             # show the "Settings" entry (default true)
+#     showHelp: true                 # show the "Help" entry (default true)
+#     showAboutGame: true            # show the "About game" entry (default true)
 #   notch:                         # optional branding pill anchored to the top of the screen
 #     image: game-asset://logo.png # image/logo shown in the notch (supports game-asset://)
 #     text: "My Arcade"            # short text label shown in the notch
-#   idleMode:                      # screensaver-style idle video playlist
-#     enabled: false               # fade in a video after `timeoutSecs` of inactivity; any input dismisses it
-#     timeoutSecs: 120             # idle threshold in seconds
-#     playlist:                    # plain URLs — YouTube auto-detected, others played via Video.JS
-#       - https://www.youtube.com/watch?v=dQw4w9WgXcQ   # YouTube link (also accepts youtu.be/ID and shorts/ID)
-#       - https://example.com/clip.mp4                  # any HTTP(S) video file
-#       - game-asset://idle/clip.mp4                    # local file under <app-data>/games/idle/clip.mp4
+#   idleMode:                       # screensaver + in-game idle handling, both gated by idleTimeoutSecs
+#     idleTimeoutSecs: 0            # seconds of inactivity before idle handling kicks in; 0 disables it entirely
+#     startDelaySecs: 0             # slideshow only: extra seconds the very first slide stays on screen
+#     slideDurationSecs: 30         # slideshow only: seconds per slide before advancing
+#     bottomLabel: ""               # slideshow only: constant text rendered at the bottom; "" hides it
+#     autoCloseCountdownSecs: 120   # in-game prompt only: seconds before the game is auto-closed
+#     postLaunchGraceSecs: 300      # in-game prompt only: seconds after launch during which the prompt is suppressed (loading-screen grace)
+#     # When no game is running and idleTimeoutSecs elapses, a slideshow of all configured
+#     # games fades in (random screenshot, logo/title, developer, year, country, players,
+#     # tags and first description paragraph). Any controller or keyboard input dismisses it.
+#     # When a game IS running and idleTimeoutSecs elapses with no controller input, the
+#     # launcher is brought back to the foreground and a "Still there?" prompt is shown
+#     # with an "Auto closing in XXX…" countdown before auto-closing the game. The user
+#     # can pick "Return to Game" (right, pre-selected) or "Close Game" (left).
 
 categories:
   - id: platformer
@@ -102,6 +137,15 @@ games:
       - "Created by the team behind TowerFall, this is a game about overcoming
         self-doubt. Features hundreds of hand-crafted challenges and a deeply
         personal story about mental health."
+    # Optional per-game help text (Markdown). Shown when the user opens the
+    # in-game menu → Help; falls back to the general help when omitted.
+    helpMd: |
+      ## Celeste — Controls
+
+      - **A** — Jump
+      - **B** — Dash (any direction)
+      - **X** — Climb / grab walls
+      - **Start** — Pause
 
   - id: hollow-knight
     title: Hollow Knight

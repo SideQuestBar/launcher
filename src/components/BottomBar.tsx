@@ -53,12 +53,17 @@ export default function BottomBar() {
         <Show when={state.view !== 'media'}>
           <ControlHint controls="a" label={t('hints.launch')} />
           <ControlHint controls="x" label={t('hints.videoScreenshots')} />
-          <ControlHint controls="y" label={t('menu.title')} />
-          <ControlHint controls={['lb', 'rb']} label={t('hints.category')} />
-          <ControlHint
-            controls={['ls-h', 'dpad-h']}
-            label={t('hints.navigate')}
-          />
+          <ControlHint controls="y" label={t('hints.help')} />
+          <ControlHint controls="start" label={t('menu.title')} />
+          {/* Category + carousel-nav hints are meaningless in only-game mode
+              (the carousel is hidden and category cycling is disabled). */}
+          <Show when={state.onlyGameId === null}>
+            <ControlHint controls={['lb', 'rb']} label={t('hints.category')} />
+            <ControlHint
+              controls={['ls-h', 'dpad-h']}
+              label={t('hints.navigate')}
+            />
+          </Show>
           <ControlHint
             controls={['ls-v', 'dpad-v']}
             label={t('hints.scroll')}

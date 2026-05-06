@@ -59,7 +59,7 @@ cargo clippy --all-targets -- -D warnings  # lint Rust (no warnings)
 | `src/store/index.tsx` | Single reactive state store (`LauncherState`); all UI state lives here |
 | `src/types/index.ts` | TypeScript types (mirrors Rust types in `src-tauri/src/types.rs`) |
 | `src/components/` | One component + one CSS Module per file |
-| `src/lib/media.ts` | Shared media URL classification (YouTube vs video file vs image), Video.JS embed helpers, YouTube embed-URL builder. Used by `MediaOverlay` and `IdleOverlay`. |
+| `src/lib/media.ts` | Shared media URL classification (YouTube vs video file vs image), Video.JS embed helpers, YouTube embed-URL builder. Used by `MediaOverlay` (the in-launcher trailer/screenshot viewer). The idle slideshow is image-only and does not use these helpers. |
 | `src/settingsEvents.ts` | Custom event dispatcher for the settings menu input routing |
 | `src/App.css` | CSS custom properties: colours, z-indices, heights, transitions |
 
@@ -70,6 +70,7 @@ cargo clippy --all-targets -- -D warnings  # lint Rust (no warnings)
 | `lib.rs` | App setup, `AppState` init, thread spawning |
 | `commands.rs` | All `#[tauri::command]` handlers (called from frontend via `invoke()`) |
 | `config.rs` | Load `config.yaml`, `game-asset://` URI scheme handler |
+| `logging.rs` | CLI parsing (`--log-level`, `--log-file`) and dual stderr/file logger setup via `fern` |
 | `types.rs` | Rust structs and Tauri event payload types |
 | `game_process.rs` | Game launch, stdout/stderr capture, process monitoring, stop/pause/resume |
 | `controller.rs` | gilrs gamepad polling loop (8ms), button/axis mapping, event emit |

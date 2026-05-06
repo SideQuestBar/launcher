@@ -1,8 +1,10 @@
-// Shared media URL classification helpers used by IdleOverlay and MediaOverlay.
+// Shared media URL classification helpers used by MediaOverlay (and by
+// IdleOverlay to skip non-image entries when picking a slideshow background).
 //
-// Anywhere the launcher accepts a media URL from config (idle playlist,
-// per-game `screenshotUrls`, etc.) we run it through `classifyMedia()` to
-// decide whether to render a YouTube iframe or a Video.JS player.
+// Anywhere the launcher accepts a media URL from config (per-game
+// `screenshotUrls`, trailer YouTube IDs, etc.) we run it through
+// `classifyMedia()` to decide whether to render a YouTube iframe, a Video.JS
+// player, or a plain `<img>`.
 
 const YT_URL_RE =
   /(?:youtube\.com\/(?:watch\?(?:.*&)?v=|embed\/|shorts\/)|youtu\.be\/)([\w-]{11})/i;

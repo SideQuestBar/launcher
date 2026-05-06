@@ -2,6 +2,7 @@ mod commands;
 mod config;
 mod controller;
 mod game_process;
+mod logging;
 mod mqtt;
 mod mqtt_state;
 mod playtime;
@@ -34,7 +35,11 @@ pub fn run() {
         std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
     }
 
-    env_logger::init();
+    // CLI args are parsed up-front so `--log-level` is honoured even if
+    // anything that follows panics. Actual logger initialisation is deferred
+    // until inside `setup()` because we want the log file to live alongside
+    // the rest of the app data — and that path isn't known until then.
+    let cli_opts = logging::parse_cli();
 
     tauri::Builder::default()
         .register_uri_scheme_protocol("game-asset", |app, request| {
@@ -85,20 +90,42 @@ pub fn run() {
             commands::set_volume,
             commands::system_shutdown,
             commands::system_restart,
+            commands::restart_launcher,
             commands::open_ingame_menu,
             commands::close_ingame_menu,
             commands::notify_pre_launching,
             commands::cancel_pre_launching,
+            commands::notify_slideshow_active,
+            commands::trigger_ingame_idle_prompt,
+            commands::resolve_ingame_idle_prompt,
             commands::get_playtimes,
         ])
-        .setup(|app| {
+        .setup(move |app| {
             let app_data_dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&app_data_dir)?;
             std::fs::create_dir_all(app_data_dir.join("games"))?;
 
-            log::info!("App data directory: {}", app_data_dir.display());
-
+            // Bring up logging as early as possible so config loading itself
+            // is logged. The level comes from the loaded config when
+            // available, but we have a chicken/egg problem: the file lives
+            // in app_data_dir, which is only known here. We do a "first
+            // pass" init using compiled defaults + CLI/env, then re-run
+            // after config load is intentionally not supported (logger is
+            // one-shot). The CLI flag and `RUST_LOG` env var still win.
             let config_path = config::ensure_config(&app_data_dir);
+
+            // Pre-read the config-level log level so we can honour
+            // `logging.level` without having to parse the full file twice.
+            let pre_config_level = config::read_log_level(&config_path)
+                .unwrap_or_else(|| "info".to_string());
+            logging::init(
+                &cli_opts,
+                &pre_config_level,
+                None,
+                &app_data_dir,
+            );
+
+            log::info!("App data directory: {}", app_data_dir.display());
             log::info!("Loading config from {}", config_path.display());
 
             let launcher_config = config::load_config(&config_path).unwrap_or_else(|e| {
@@ -111,6 +138,7 @@ pub fn run() {
             let mqtt_config = launcher_config.mqtt.clone();
             let games_for_mqtt = launcher_config.games.clone();
             let runners_for_mqtt = Arc::new(launcher_config.runners.clone());
+            let controller_deadzone = launcher_config.controller.deadzone;
 
             let playtime = Arc::new(PlaytimeStore::load(app_data_dir.join("playtime.json")));
 
@@ -131,7 +159,11 @@ pub fn run() {
             let app_handle = app.handle().clone();
             let app_state = app.state::<AppState>();
 
-            controller::spawn_controller_thread(app_handle.clone(), Arc::clone(&app_state.shared));
+            controller::spawn_controller_thread(
+                app_handle.clone(),
+                Arc::clone(&app_state.shared),
+                controller_deadzone,
+            );
 
             if let Some(mqtt_cfg) = mqtt_config {
                 mqtt::spawn_mqtt_thread(

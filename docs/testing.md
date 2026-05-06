@@ -152,13 +152,13 @@ fn build_state_payload_serializes_each_status() {
         assert_eq!(json["state"], expected_str);
         assert_eq!(json["game"], "celeste");
         assert_eq!(json["locked"], false);
-        assert!(json["lastInput"].is_string());
-        assert!(json["onlyGame"].is_null());
+        assert!(json["last_input"].is_string());
+        assert!(json["only_game"].is_null());
     }
 }
 
 #[test]
-fn build_state_payload_field_names_are_camel_case() {
+fn build_state_payload_field_names_are_snake_case() {
     // Snapshot the exact key set so a serde rename regression is caught immediately.
     let shared = mock_shared(LauncherStatus::Menu, None, true, Some("celeste".into()));
     let json: serde_json::Value =
@@ -166,7 +166,15 @@ fn build_state_payload_field_names_are_camel_case() {
     let keys: std::collections::BTreeSet<_> = json.as_object().unwrap().keys().cloned().collect();
     assert_eq!(
         keys,
-        ["game", "lastInput", "locked", "onlyGame", "state"]
+        [
+            "game",
+            "in_game_idle_prompt_active",
+            "last_input",
+            "locked",
+            "only_game",
+            "slideshow",
+            "state",
+        ]
             .iter().map(|s| s.to_string()).collect()
     );
 }
@@ -415,10 +423,13 @@ describe('dispatchAction', () => {
   it('nav_right does nothing when view=settings', () => {/* settings has its own dispatcher */});
   it('a launches the selected game when view=carousel and not locked', () => {});
   it('a does nothing when locked', () => {});
-  it('y opens settings from the carousel', () => {});
+  it('y opens the menu directly into the Help subview from the carousel', () => {
+    // Asserts setSettingsInitialSubView('help') was called and view became 'settings'.
+  });
+  it('y closes settings back to the carousel when view=settings', () => {});
   it('b closes settings when view=settings', () => {});
   it('home opens ingame menu when gameRunning is true', () => {});
-  it('home is a no-op when no game is running', () => {});
+  it('home opens the settings menu (main list) when no game is running', () => {});
   it('lb cycles to previous category', () => {});
   it('rb cycles to next category', () => {});
   // ...one case per (action, view) pair we actually handle
@@ -476,7 +487,12 @@ This is a single afternoon's work and prevents the drip of missing translations 
 
 ```ts
 it('opens to the main panel by default', () => {});
-it('navigates main -> preferences -> back to main', () => {/* press y, press b */});
+it('navigates main -> preferences -> back to main', () => {/* press a on Settings item, press b */});
+it('opens directly into the Help subview when the initial-subview hint is set', () => {
+  // setSettingsInitialSubView('help'); render <SettingsMenu />; assert subView === 'help'.
+});
+it('back from Help in shortcut mode closes the menu (does not return to the main list)', () => {});
+it('back from Help when entered via the menu item returns to the main list', () => {});
 it('confirm dialog focuses Cancel by default', () => {/* danger-by-default policy */});
 it('confirm dialog Close Game button calls the close handler', () => {});
 ```
@@ -536,14 +552,16 @@ it('left-arrow at index 0 wraps to the last game', () => {});
 it('Tab cycles category', () => {});
 
 // settings.spec.ts
-it('y opens settings, b returns to carousel', () => {});
-it('navigates to Help and renders the bundled help.md', () => {});
+it('Start opens the menu, b returns to carousel', () => {});
+it('y opens the Help subview directly from the carousel', () => {});
+it('b from the Y-Help shortcut returns straight to the carousel', () => {});
+it('Start → Help menu item renders the bundled help.md', () => {});
 it('language switcher updates header text immediately', () => {});
 
 // lock.spec.ts (uses MQTT fixture)
 it('sending {action: lock} via MQTT shows the LockOverlay', () => {});
 it('sending lock again removes the overlay', () => {});
-it('input is ignored while locked', () => {/* press y, settings does NOT open */});
+it('input is ignored while locked', () => {/* press y and Start; help shortcut and menu both stay closed */});
 ```
 
 We acknowledge upfront that the e2e suite covers UI behaviour, not real game launches. Steam, Proton, and emulator integration are manual.

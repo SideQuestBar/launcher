@@ -15,6 +15,10 @@ pub struct SharedLauncherState {
     pub locked: Arc<Mutex<bool>>,
     /// When Some(id), the carousel is restricted to that game only.
     pub only_game_id: Arc<Mutex<Option<String>>>,
+    /// True while the idle screensaver / game slideshow is on screen.
+    pub slideshow_active: Arc<Mutex<bool>>,
+    /// True while the in-game "still there?" auto-close prompt is visible.
+    pub in_game_idle_prompt_active: Arc<Mutex<bool>>,
     /// Sending () here signals the MQTT thread to publish the current state immediately.
     pub publish_tx: std::sync::mpsc::Sender<()>,
 }
@@ -27,6 +31,8 @@ impl SharedLauncherState {
             last_input: Arc::new(Mutex::new(Utc::now())),
             locked: Arc::new(Mutex::new(false)),
             only_game_id: Arc::new(Mutex::new(None)),
+            slideshow_active: Arc::new(Mutex::new(false)),
+            in_game_idle_prompt_active: Arc::new(Mutex::new(false)),
             publish_tx,
         })
     }
@@ -64,5 +70,35 @@ impl SharedLauncherState {
             *g = game_id;
         }
         self.trigger_publish();
+    }
+
+    /// Toggle the slideshow flag (no-op if value unchanged) and trigger a publish.
+    pub fn set_slideshow_active(&self, active: bool) {
+        let changed = match self.slideshow_active.lock() {
+            Ok(mut s) => {
+                let prev = *s;
+                *s = active;
+                prev != active
+            }
+            Err(_) => false,
+        };
+        if changed {
+            self.trigger_publish();
+        }
+    }
+
+    /// Toggle the in-game idle prompt flag and trigger a publish.
+    pub fn set_in_game_idle_prompt_active(&self, active: bool) {
+        let changed = match self.in_game_idle_prompt_active.lock() {
+            Ok(mut s) => {
+                let prev = *s;
+                *s = active;
+                prev != active
+            }
+            Err(_) => false,
+        };
+        if changed {
+            self.trigger_publish();
+        }
     }
 }

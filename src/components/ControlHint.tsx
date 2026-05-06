@@ -1,6 +1,7 @@
 import { For, Show } from 'solid-js';
 import imgA from '@/assets/xbox_button_a_outline.png';
 import imgB from '@/assets/xbox_button_b_outline.png';
+import imgStart from '@/assets/xbox_button_start_outline.png';
 import imgX from '@/assets/xbox_button_x_outline.png';
 import imgY from '@/assets/xbox_button_y_outline.png';
 import imgDpadH from '@/assets/xbox_dpad_horizontal_outline.png';
@@ -23,7 +24,8 @@ export type Control =
   | 'dpad-v'
   | 'ls-h'
   | 'ls-v'
-  | 'guide';
+  | 'guide'
+  | 'start';
 
 const ICONS: Record<Control, { src: string; alt: string }> = {
   a: { src: imgA, alt: 'A' },
@@ -37,6 +39,7 @@ const ICONS: Record<Control, { src: string; alt: string }> = {
   'ls-h': { src: imgLsH, alt: 'Left stick left/right' },
   'ls-v': { src: imgLsV, alt: 'Left stick up/down' },
   guide: { src: imgGuide, alt: 'Guide' },
+  start: { src: imgStart, alt: 'Start' },
 };
 
 interface Props {

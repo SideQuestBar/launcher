@@ -91,16 +91,17 @@ Key state fields:
 
 | Field | Type | Purpose |
 |---|---|---|
-| `view` | `'loading' \| 'main' \| 'settings' \| 'youtube'` | Which screen is shown |
+| `view` | `'loading' \| 'main' \| 'settings' \| 'media' \| 'playing' \| 'easter-egg'` | Which top-level view is shown. `playing` is the consolidated in-game view (covers launching / playing / exiting). |
 | `games` | `Game[]` | Full game list loaded from config |
 | `categories` | `Category[]` | Category list, sorted by `sortOrder` |
 | `selectedCategoryId` | `string` | Active category tab |
 | `selectedGameIndex` | `number` | Cursor within the filtered game list |
 | `gameRunning` | `boolean` | Whether a game process is active |
-| `onlyGameId` | `string \| null` | Kiosk single-game restriction |
+| `onlyGameId` | `string \| null` | Kiosk single-game restriction. When set, the carousel and category strip are hidden and the slideshow is disabled. |
 | `locked` | `boolean` | Input lock (set via MQTT) |
-| `launchingGame` | `Game \| null` | Game currently in the countdown |
-| `ingameMenuActive` | `boolean` | Guide-button overlay is open |
+| `launchingGame` | `Game \| null` | Game currently in the pre-launch countdown |
+| `launching` | `boolean` | True between countdown completion and `game_started` (drives the launching display inside the playing view) |
+| `ingameMenuActive` | `boolean` | Whether the consolidated in-game menu is open inside the playing view |
 
 ## Custom URI scheme: `game-asset://`
 
@@ -123,10 +124,10 @@ The handler returns the file bytes with the appropriate MIME type, or a 404 resp
 | `CenterPanel` | Game metadata panel: logo, description, developer, country flag, tags, screenshots |
 | `ScreenshotCarousel` | Vertical screenshot browser shown in CenterPanel |
 | `MediaOverlay` | Full-screen media browser shown when the user opens a game's trailer / screenshots. Auto-classifies each URL: YouTube links → IFrame embed; `.mp4`/`.webm`/etc. → Video.JS v10 `background-video` web component; everything else → `<img>`. |
-| `IdleOverlay` | Kiosk-style screensaver. Loops through `ui.idleMode.playlist` URLs using the same YouTube/Video.JS classifier as `MediaOverlay`; any input dismisses it. |
+| `IdleOverlay` | Kiosk-style screensaver. Cycles through the launcher's `games` list in randomly-shuffled order and renders a full-screen slide per game (random screenshot with subtle Ken Burns pan, logo or title, developer/publisher credit, release year, country, player count, tags, description excerpt) with a constant bottom label. Any input dismisses it; the dismiss handler reports the on-screen game id back to App.tsx so the carousel can be navigated to that game. Disabled in `only_game` mode. |
 | `SettingsMenu` | Modal with Help, About, language/volume controls, and system shutdown/restart |
-| `IngameMenu` | Guide-button overlay: resume or quit a running game |
-| `GameRunningOverlay` | Transparent "Currently playing" banner shown while a game runs |
+| `PlayingView` | Consolidated full-screen view for an active game session. Internally chooses between three displays based on a `phase` prop (`launching` / `playing` / `exiting`) and hosts the in-game menu (Settings, Help, About game, optional Restart launcher, Exit game) plus per-game help and about-game subviews. Replaces the old `GameRunningOverlay` + `IngameMenu` + `ClosingGameOverlay` trio. |
+| `ExitGameDialog` | Shared modal used both for explicit exit-game confirmation (no countdown) and for the in-game idle "still there?" prompt (with a `countdownSecs` prop). The visual design is identical between the two; only the heading and the optional countdown line change. |
 | `LaunchCountdown` | Pre-launch countdown with cancel option |
 | `ControlHint` | Reusable on-screen Xbox button icon + label |
 | `TopBar` | Header bar with settings button and optional profile avatar |
@@ -134,4 +135,4 @@ The handler returns the file bytes with the appropriate MIME type, or a 404 resp
 | `Background` | Animated dual-layer background with crossfade transitions |
 | `LockOverlay` | Full-screen overlay shown when the launcher is locked via MQTT |
 
-Shared media helpers live in `src/lib/media.ts` (`classifyMedia`, `youtubeEmbedUrl`, `inferVideoMime`, `youtubeThumbnail`) and are used by both `MediaOverlay` and `IdleOverlay`.
+Shared media helpers live in `src/lib/media.ts` (`classifyMedia`, `youtubeEmbedUrl`, `inferVideoMime`, `youtubeThumbnail`) and are used by `MediaOverlay`. `IdleOverlay` is image-only (Ken Burns crossfaded screenshots) and does not use Video.JS or the YouTube IFrame API.

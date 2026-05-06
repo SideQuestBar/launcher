@@ -7,7 +7,22 @@ const en = {
     about: 'About',
     settings: 'Settings',
     restart: 'Restart',
+    restartLauncher: 'Restart launcher',
     shutdown: 'Shutdown',
+  },
+  playing: {
+    playingTitle: 'Playing {{ title }}',
+    resumeGame: 'Resume game',
+    returnToMenu: 'Return to menu',
+    aboutGame: 'About game',
+    exitTitle: 'Exit game?',
+    releasedIn: 'Released in {{ year }}',
+    players: 'Players: {{ players }}',
+    sessionPlaytime: 'Played: {{ duration }}',
+    /** Lifetime total — persistent across launcher sessions. */
+    totalPlaytime: 'Total: {{ duration }}',
+    /** This session — resets when the game process exits. */
+    thisSessionPlaytime: 'This session: {{ duration }}',
   },
   about: {
     title: 'About',
@@ -32,8 +47,10 @@ const en = {
   confirm: {
     shutdownTitle: 'Confirm Shutdown',
     restartTitle: 'Confirm Restart',
+    restartLauncherTitle: 'Confirm Launcher Restart',
     shutdownQuestion: 'Are you sure you want to shut down the machine?',
     restartQuestion: 'Are you sure you want to restart the machine?',
+    restartLauncherQuestion: 'Are you sure you want to restart the launcher?',
     yes: 'Yes',
     no: 'No',
   },
@@ -50,6 +67,7 @@ const en = {
     launch: 'Launch',
     videoScreenshots: 'Video / Screenshots',
     category: 'Category',
+    help: 'Help',
     returnToGame: 'Return to game',
     closeGame: 'Close game',
   },
@@ -79,6 +97,14 @@ const en = {
   },
   gamepad: {
     alt: 'Gamepad {{ n }}',
+  },
+  idle: {
+    dismissAria: 'Dismiss idle slideshow',
+    noGames: 'No games configured',
+    stillThere: 'Still there?',
+    autoClosingIn: 'Auto closing in {{ secs }}…',
+    closeGame: 'Close Game',
+    returnToGame: 'Return to Game',
   },
   countries,
 } as const;

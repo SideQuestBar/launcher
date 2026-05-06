@@ -62,6 +62,27 @@ The dev build runs windowed with developer tools enabled. The production build r
 
 Both `tauri` and `tauri:build` scripts in `package.json` set `WEBKIT_DISABLE_DMABUF_RENDERER=1`. This works around a WebKit/Mesa issue on certain Linux driver configurations that causes a blank window. It is set automatically when using `bunx tauri`; you do not need to set it manually.
 
+### Logging
+
+The launcher logs to **both** stderr and a file in the app data directory
+(`~/.local/share/sidequest-launcher/sidequest-launcher.log` on Linux). The
+logger is `fern` initialised inside `src-tauri/src/logging.rs`.
+
+```bash
+# Bump verbosity for one run
+bun run tauri dev -- --log-level debug
+
+# Or via env var (also honoured)
+RUST_LOG=trace bun run tauri dev
+
+# Override the log file path
+bun run tauri dev -- --log-file /tmp/sidequest.log
+```
+
+Levels resolve in this order: `--log-level` CLI flag → `SIDELAUNCHER_LOG_LEVEL`
+env var → `RUST_LOG` env var → `logging.level` in `config.yaml` → built-in
+default (`info`).
+
 ---
 
 ## Code style

@@ -4,6 +4,7 @@ import {
   HelpCircle,
   Info,
   Power,
+  RefreshCcw,
   RefreshCw,
   Settings as SettingsIcon,
 } from 'lucide-solid';
@@ -19,14 +20,17 @@ import {
   Show,
 } from 'solid-js';
 import { type Locale, setLocale, t } from '../i18n';
-import { registerSettingsInputHandler } from '../settingsEvents';
+import {
+  consumeSettingsInitialSubView,
+  registerSettingsInputHandler,
+} from '../settingsEvents';
 import { useLauncherStore } from '../store';
 import type { UiConfig } from '../types';
 import ControlHint from './ControlHint';
 import s from './SettingsMenu.module.css';
 
 type SubView = null | 'help' | 'about' | 'licenses' | 'preferences' | 'confirm';
-type ConfirmTarget = 'shutdown' | 'restart';
+type ConfirmTarget = 'shutdown' | 'restart' | 'restart-launcher';
 
 const ALL_LANGUAGES = [
   { code: 'en', name: 'English' },
@@ -47,9 +51,16 @@ interface Language {
 }
 
 export default function SettingsMenu() {
-  const [, actions] = useLauncherStore();
+  const [state, actions] = useLauncherStore();
 
-  const [subView, setSubView] = createSignal<SubView>(null);
+  // `openedDirectly` is set when the menu was opened straight into a subview
+  // via a shortcut (e.g. Y → Help). In that mode the back action closes the
+  // menu instead of returning to the main settings list, so the shortcut is
+  // genuinely faster than navigating through the menu. The flag is captured
+  // once at mount because the value comes from a one-shot module-level hint.
+  const initialSubView = consumeSettingsInitialSubView();
+  const openedDirectly = initialSubView !== null;
+  const [subView, setSubView] = createSignal<SubView>(initialSubView);
   const [menuIndex, setMenuIndex] = createSignal(0);
   const [confirmTarget, setConfirmTarget] =
     createSignal<ConfirmTarget>('shutdown');
@@ -69,7 +80,15 @@ export default function SettingsMenu() {
     showClock: false,
     launchDelaySecs: 0,
     enablePlaytimeTracking: false,
-    idleMode: { enabled: false, timeoutSecs: 120, playlist: [] },
+    idleMode: {
+      idleTimeoutSecs: 0,
+      startDelaySecs: 0,
+      slideDurationSecs: 30,
+      bottomLabel: '',
+      autoCloseCountdownSecs: 120,
+      postLaunchGraceSecs: 300,
+    },
+    notch: null,
   });
 
   let scrollRef: HTMLDivElement | undefined;
@@ -115,35 +134,69 @@ export default function SettingsMenu() {
         },
       },
     ];
-    if (cfg.allowRestart) {
-      items.push({
-        id: 'restart',
-        label: t('menu.restart'),
-        icon: () => <RefreshCw />,
-        action: () => {
-          setConfirmTarget('restart');
-          setConfirmYes(false);
-          setSubView('confirm');
-        },
-      });
-    }
-    if (cfg.allowShutdown) {
-      items.push({
-        id: 'shutdown',
-        label: t('menu.shutdown'),
-        icon: () => <Power />,
-        action: () => {
-          setConfirmTarget('shutdown');
-          setConfirmYes(false);
-          setSubView('confirm');
-        },
-      });
+    // Launcher-wide / system-wide controls are intentionally suppressed
+    // while a game is running — restarting the launcher (or the box) mid-
+    // session would lose the player's progress, and the in-game menu wraps
+    // the SettingsMenu so this is the cleanest choke point.
+    if (!state.gameRunning) {
+      if (cfg.allowRestartLauncher) {
+        items.push({
+          id: 'restart-launcher',
+          label: t('menu.restartLauncher'),
+          icon: () => <RefreshCcw />,
+          action: () => {
+            setConfirmTarget('restart-launcher');
+            setConfirmYes(false);
+            setSubView('confirm');
+          },
+        });
+      }
+      if (cfg.allowRestart) {
+        items.push({
+          id: 'restart',
+          label: t('menu.restart'),
+          icon: () => <RefreshCw />,
+          action: () => {
+            setConfirmTarget('restart');
+            setConfirmYes(false);
+            setSubView('confirm');
+          },
+        });
+      }
+      if (cfg.allowShutdown) {
+        items.push({
+          id: 'shutdown',
+          label: t('menu.shutdown'),
+          icon: () => <Power />,
+          action: () => {
+            setConfirmTarget('shutdown');
+            setConfirmYes(false);
+            setSubView('confirm');
+          },
+        });
+      }
     }
     return items;
   });
 
   function close() {
     actions.setView('main');
+  }
+
+  // Back from a subview: usually returns to the main settings list, but when
+  // the menu was opened as a shortcut into this subview, we close all the way
+  // out so the shortcut is symmetric (Y opens, B closes).
+  function backFromSubView() {
+    const sv = subView();
+    if (sv === 'licenses') {
+      setSubView('about');
+      return;
+    }
+    if (openedDirectly) {
+      close();
+      return;
+    }
+    setSubView(null);
   }
 
   function navigateMenu(delta: number) {
@@ -190,10 +243,16 @@ export default function SettingsMenu() {
       setSubView(null);
       return;
     }
-    if (confirmTarget() === 'shutdown') {
-      invoke('system_shutdown').catch(console.error);
-    } else {
-      invoke('system_restart').catch(console.error);
+    switch (confirmTarget()) {
+      case 'shutdown':
+        invoke('system_shutdown').catch(console.error);
+        break;
+      case 'restart':
+        invoke('system_restart').catch(console.error);
+        break;
+      case 'restart-launcher':
+        invoke('restart_launcher').catch(console.error);
+        break;
     }
   }
 
@@ -248,7 +307,7 @@ export default function SettingsMenu() {
         case 'Backspace':
           e.preventDefault();
           e.stopPropagation();
-          setSubView(sv === 'licenses' ? 'about' : null);
+          backFromSubView();
           break;
       }
     } else if (sv === 'preferences') {
@@ -277,7 +336,7 @@ export default function SettingsMenu() {
         case 'Backspace':
           e.preventDefault();
           e.stopPropagation();
-          setSubView(null);
+          backFromSubView();
           break;
       }
     } else if (sv === 'confirm') {
@@ -345,7 +404,7 @@ export default function SettingsMenu() {
             }
             break;
           case 'b':
-            setSubView(sv === 'licenses' ? 'about' : null);
+            backFromSubView();
             break;
         }
       } else if (sv === 'preferences') {
@@ -363,7 +422,7 @@ export default function SettingsMenu() {
             adjustPref(1);
             break;
           case 'b':
-            setSubView(null);
+            backFromSubView();
             break;
         }
       } else if (sv === 'confirm') {
@@ -398,7 +457,15 @@ export default function SettingsMenu() {
       showClock: false,
       launchDelaySecs: 0,
       enablePlaytimeTracking: false,
-      idleMode: { enabled: false, timeoutSecs: 120, playlist: [] },
+      idleMode: {
+        idleTimeoutSecs: 0,
+        startDelaySecs: 0,
+        slideDurationSecs: 30,
+        bottomLabel: '',
+        autoCloseCountdownSecs: 120,
+        postLaunchGraceSecs: 300,
+      },
+      notch: null,
     };
 
     void (async () => {
@@ -450,7 +517,7 @@ export default function SettingsMenu() {
             kind="help"
             html={helpHtml()}
             scrollRef={setScrollRef}
-            onBack={() => setSubView(null)}
+            onBack={backFromSubView}
           />
         </Show>
 
@@ -471,7 +538,7 @@ export default function SettingsMenu() {
             volume={volume()}
             showVolume={uiConfig().allowVolumeControl}
             onAdjustPref={adjustPref}
-            onBack={() => setSubView(null)}
+            onBack={backFromSubView}
           />
         </Show>
 
@@ -693,18 +760,32 @@ interface ConfirmViewProps {
   onSelectYes: () => void;
 }
 
+function confirmTitleKey(target: ConfirmTarget): string {
+  switch (target) {
+    case 'shutdown':
+      return 'confirm.shutdownTitle';
+    case 'restart':
+      return 'confirm.restartTitle';
+    case 'restart-launcher':
+      return 'confirm.restartLauncherTitle';
+  }
+}
+
+function confirmQuestionKey(target: ConfirmTarget): string {
+  switch (target) {
+    case 'shutdown':
+      return 'confirm.shutdownQuestion';
+    case 'restart':
+      return 'confirm.restartQuestion';
+    case 'restart-launcher':
+      return 'confirm.restartLauncherQuestion';
+  }
+}
+
 const ConfirmView: Component<ConfirmViewProps> = (props) => (
   <>
-    <div class={s.title}>
-      {props.target === 'shutdown'
-        ? t('confirm.shutdownTitle')
-        : t('confirm.restartTitle')}
-    </div>
-    <p class={s.confirmText}>
-      {props.target === 'shutdown'
-        ? t('confirm.shutdownQuestion')
-        : t('confirm.restartQuestion')}
-    </p>
+    <div class={s.title}>{t(confirmTitleKey(props.target))}</div>
+    <p class={s.confirmText}>{t(confirmQuestionKey(props.target))}</p>
     <div class={s.confirmButtons}>
       <button
         type="button"

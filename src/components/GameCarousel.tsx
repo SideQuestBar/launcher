@@ -17,10 +17,12 @@ export default function GameCarousel() {
     return `calc(50% - ${idx} * (var(--carousel-cover-w) + 1rem) - var(--carousel-cover-w) / 2)`;
   });
 
+  // In only-game mode the launcher is locked to a single game and the
+  // carousel + category strip add nothing useful, so the whole section is
+  // suppressed (the game's info panel still renders).
   return (
-    <section class={s.carouselSection}>
-      {/* Category tabs — hidden in only-game mode */}
-      <Show when={state.onlyGameId === null}>
+    <Show when={state.onlyGameId === null}>
+      <section class={s.carouselSection}>
         <nav class={s.categoryTabs}>
           <For each={state.categories}>
             {(cat) => (
@@ -37,34 +39,34 @@ export default function GameCarousel() {
             )}
           </For>
         </nav>
-      </Show>
 
-      {/* Carousel */}
-      <div class={s.carouselViewport}>
-        <div
-          class={s.carouselTrack}
-          style={{ transform: `translateX(${translateX()})` }}
-        >
-          <For each={filteredGames()}>
-            {(game, i) => (
-              <button
-                type="button"
-                class={cx(s.carouselItem, {
-                  [s.selected]: i() === state.selectedGameIndex,
-                })}
-                onClick={() => actions.setSelectedGameIndex(i())}
-                aria-label={game.title}
-              >
-                <img
-                  src={game.coverUrl ?? '/default-cover.png'}
-                  alt={game.title}
-                  loading="lazy"
-                />
-              </button>
-            )}
-          </For>
+        {/* Carousel */}
+        <div class={s.carouselViewport}>
+          <div
+            class={s.carouselTrack}
+            style={{ transform: `translateX(${translateX()})` }}
+          >
+            <For each={filteredGames()}>
+              {(game, i) => (
+                <button
+                  type="button"
+                  class={cx(s.carouselItem, {
+                    [s.selected]: i() === state.selectedGameIndex,
+                  })}
+                  onClick={() => actions.setSelectedGameIndex(i())}
+                  aria-label={game.title}
+                >
+                  <img
+                    src={game.coverUrl ?? '/default-cover.png'}
+                    alt={game.title}
+                    loading="lazy"
+                  />
+                </button>
+              )}
+            </For>
+          </div>
         </div>
-      </div>
-    </section>
+      </section>
+    </Show>
   );
 }

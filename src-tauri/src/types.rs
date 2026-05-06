@@ -136,6 +136,11 @@ pub struct Game {
     pub description: Vec<String>,
     #[serde(default)]
     pub tags: Vec<String>,
+    /// Optional per-game help text in Markdown. Surfaced in the in-game menu
+    /// → Help; the general launcher help is used as a fallback when this is
+    /// absent or blank.
+    #[serde(default)]
+    pub help_md: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

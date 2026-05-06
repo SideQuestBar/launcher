@@ -149,11 +149,17 @@ pub async fn open_ingame_menu(
 /// Called when the in-game menu is dismissed.
 /// If `leave_game` is true the game is killed; otherwise it is resumed (SIGCONT)
 /// and the game window is raised back to the foreground.
+///
+/// In both cases we also clear the `inGameIdlePromptActive` MQTT flag —
+/// closing the menu always supersedes any in-flight idle prompt, and we
+/// don't want stale `true` values lingering on the state topic after the
+/// session has effectively moved on.
 #[tauri::command]
 pub async fn close_ingame_menu(
     leave_game: bool,
     state: State<'_, AppState>,
 ) -> Result<(), LauncherError> {
+    state.shared.set_in_game_idle_prompt_active(false);
     if leave_game {
         state.shared.set_status(LauncherStatus::Exiting);
         state.game_process.stop()
@@ -182,6 +188,68 @@ pub async fn cancel_pre_launching(state: State<'_, AppState>) -> Result<(), Laun
     Ok(())
 }
 
+/// Called from the frontend whenever the idle slideshow is shown or dismissed.
+/// The flag is exposed on the MQTT state topic so external dashboards can
+/// distinguish "launcher is idle on the menu" from "screensaver is playing".
+#[tauri::command]
+pub async fn notify_slideshow_active(
+    active: bool,
+    state: State<'_, AppState>,
+) -> Result<(), LauncherError> {
+    state.shared.set_slideshow_active(active);
+    Ok(())
+}
+
+/// Called from the frontend when the in-game idle timer expires while a game
+/// is running. Pauses the game, raises the launcher window, and flips the
+/// MQTT-visible `inGameIdlePromptActive` flag. The frontend then renders the
+/// auto-close countdown overlay.
+#[tauri::command]
+pub async fn trigger_ingame_idle_prompt(
+    app_handle: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<(), LauncherError> {
+    state.game_process.pause()?;
+    state.shared.set_status(LauncherStatus::Overlay);
+    state.shared.set_in_game_idle_prompt_active(true);
+    crate::window_utils::focus_launcher(&app_handle);
+    Ok(())
+}
+
+/// Called from the frontend when the in-game idle prompt is resolved.
+///
+/// * `close_game = true` → kill the running game (auto-close countdown
+///    fired, or user picked "Close Game").
+/// * `close_game = false`, `resume = true` → SIGCONT the game and raise its
+///    window. This is the standard "Return to Game" path.
+/// * `close_game = false`, `resume = false` → game stays paused. Used when
+///    the idle prompt fired with the in-game menu already up: resuming
+///    would throw the user into the game when they really wanted to land
+///    back on the (still paused) menu.
+///
+/// In every case the MQTT `inGameIdlePromptActive` flag is cleared.
+#[tauri::command]
+pub async fn resolve_ingame_idle_prompt(
+    close_game: bool,
+    resume: bool,
+    state: State<'_, AppState>,
+) -> Result<(), LauncherError> {
+    state.shared.set_in_game_idle_prompt_active(false);
+    if close_game {
+        state.shared.set_status(LauncherStatus::Exiting);
+        state.game_process.stop()
+    } else if resume {
+        state.shared.set_status(LauncherStatus::Playing);
+        state.game_process.resume()
+    } else {
+        // Stay paused — the in-game menu owns the pause. Just clear the
+        // overlay-vs-menu distinction by leaving the status at `Overlay`
+        // so MQTT subscribers know the launcher is still in front.
+        state.shared.set_status(LauncherStatus::Overlay);
+        Ok(())
+    }
+}
+
 /// Returns the persisted per-game playtime totals (in seconds) keyed by game id.
 #[tauri::command]
 pub async fn get_playtimes(
@@ -206,4 +274,16 @@ pub async fn system_restart() -> Result<(), LauncherError> {
         .spawn()
         .map(|_| ())
         .map_err(LauncherError::from)
+}
+
+/// Restart the launcher process itself (in-process Tauri restart). This is
+/// distinct from `system_restart`, which reboots the whole machine.
+#[tauri::command]
+#[allow(unreachable_code)]
+pub async fn restart_launcher(app_handle: tauri::AppHandle) -> Result<(), LauncherError> {
+    log::info!("restart_launcher requested");
+    // `AppHandle::restart()` returns `!` in Tauri 2; the trailing `Ok(())`
+    // keeps the function signature legitimate even though it's never reached.
+    app_handle.restart();
+    Ok(())
 }

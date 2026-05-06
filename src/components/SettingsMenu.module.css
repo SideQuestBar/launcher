@@ -23,7 +23,14 @@
   inset: 0;
   background: rgba(0, 0, 0, 0.7);
   backdrop-filter: blur(4px);
-  z-index: 50;
+  /*
+   * Sits above the in-game `PlayingView` overlay (z-index 9000) so that
+   * picking Settings from the in-game menu layers the dialog on top of
+   * the dark playing-context backdrop instead of poking through to the
+   * carousel underneath. Stays below the ExitGameDialog (9500) so the
+   * exit-confirmation always wins focus.
+   */
+  z-index: 9200;
   display: flex;
   align-items: center;
   justify-content: center;
