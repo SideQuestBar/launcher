@@ -84,7 +84,6 @@ cargo clippy --all-targets -- -D warnings  # lint Rust (no warnings)
 |---|---|
 | `config.yaml.example` | Canonical example of every config option — keep in sync with code |
 | `src-tauri/help.md` | Default in-app help page (copied to config dir on first run) |
-| `src-tauri/about.md` | In-app About page content (bundled at compile time) |
 | `docs/` | Developer documentation (architecture, config, launchers, MQTT, etc.) |
 
 ---
@@ -108,7 +107,7 @@ When making any change, check whether the following also need updating:
 - **`README.md`** — update if you add, remove, or significantly change a user-facing feature (controls, MQTT actions, system requirements, etc.)
 - **`config.yaml.example`** — update if you add, rename, or remove any configuration field. Every option must be represented with a comment explaining it.
 - **`docs/`** — update the relevant doc file if you change architecture, backend behaviour, a launcher type, MQTT protocol, or the window management approach.
-- **`src-tauri/about.md`** — bump the version number on releases.
+- **`package.json`, `src-tauri/Cargo.toml`, `src-tauri/tauri.conf.json`** — bump the version number in all three on releases (CI's `release` workflow verifies they match).
 - **`src/types/index.ts`** — keep in sync with `src-tauri/src/types.rs` when changing shared types.
 
 ---
@@ -119,5 +118,5 @@ When making any change, check whether the following also need updating:
 - **Guide button (Xbox logo)** — only reported by the kernel if `xpadneo` is installed. `Button::Start` (≡ Menu) is the reliable fallback and is mapped to the same `"home"` action.
 - **KDE Plasma FSP** — Focus Stealing Prevention must be set to None or Low for the in-game menu to work. See [docs/window-management.md](docs/window-management.md).
 - **Bun, not npm** — running `npm install` in this repo will work (Bun is npm-compatible) but `bun install` is faster and produces a `bun.lock` file. Always commit `bun.lock`.
-- **PandaCSS codegen** — if you edit `panda.config.ts`, run `bun run prepare` to regenerate `styled-system/`. The generated output is committed to the repo.
+- **PandaCSS codegen** — `styled-system/` is generated, gitignored, and regenerated automatically by Bun's `prepare` lifecycle script (i.e. on every `bun install`). Run `bun run prepare` manually after editing `panda.config.ts`.
 - **Dev config lookup** — in debug builds, the launcher checks for `./config.yaml` in the working directory before the standard `~/.config/sidequest-launcher/config.yaml`. Keep a `config.yaml` in the repo root for local testing (it is gitignored).

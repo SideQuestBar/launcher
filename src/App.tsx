@@ -222,8 +222,7 @@ function LauncherApp() {
     'media',
   ]);
   createEffect(() => {
-    const inGame =
-      state.gameRunning || state.launching || closingGame();
+    const inGame = state.gameRunning || state.launching || closingGame();
     if (inGame && !VIEW_EXEMPT_FROM_PROMOTE.has(state.view)) {
       actions.setView('playing');
     }

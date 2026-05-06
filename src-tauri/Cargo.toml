@@ -36,3 +36,9 @@ rumqttc = "0.24"
 chrono = { version = "0.4", features = ["serde"] }
 gethostname = "0.5"
 
+[dev-dependencies]
+# Tempfiles for `config::load_config` round-trip tests, etc.
+tempfile = "3"
+# Serialise tests that mutate process-global state (`HOME`, `RUST_LOG`).
+serial_test = "3"
+

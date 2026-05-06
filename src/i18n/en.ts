@@ -30,7 +30,7 @@ const en = {
     version: 'Version {{ version }}',
     description:
       'A customisable, controller-friendly game launcher for arcade cabinets, kiosk environments, and living room setups.',
-    credit: 'Made by {{ author }} for {{ venue }}, {{ city }}.',
+    credit: 'Made by Rafael Keramidas for SideQuest Bar, Budapest.',
     licenseText:
       'Distributed under the GNU General Public License v3.0 (GPL-3.0) on GitHub:',
     licenses: 'Licenses',

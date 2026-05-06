@@ -75,6 +75,7 @@ export default function SettingsMenu() {
     languages: null,
     allowVolumeControl: true,
     allowRestart: true,
+    allowRestartLauncher: true,
     allowShutdown: true,
     enableProfiles: false,
     showClock: false,
@@ -87,6 +88,11 @@ export default function SettingsMenu() {
       bottomLabel: '',
       autoCloseCountdownSecs: 120,
       postLaunchGraceSecs: 300,
+    },
+    inGameMenu: {
+      showSettings: true,
+      showHelp: true,
+      showAboutGame: true,
     },
     notch: null,
   });
@@ -452,6 +458,7 @@ export default function SettingsMenu() {
       languages: null,
       allowVolumeControl: true,
       allowRestart: true,
+      allowRestartLauncher: true,
       allowShutdown: true,
       enableProfiles: false,
       showClock: false,
@@ -464,6 +471,11 @@ export default function SettingsMenu() {
         bottomLabel: '',
         autoCloseCountdownSecs: 120,
         postLaunchGraceSecs: 300,
+      },
+      inGameMenu: {
+        showSettings: true,
+        showHelp: true,
+        showAboutGame: true,
       },
       notch: null,
     };
@@ -617,13 +629,7 @@ const AboutView: Component<AboutViewProps> = (props) => (
         </p>
       </Show>
       <p>{t('about.description')}</p>
-      <p>
-        {t('about.credit', {
-          author: 'Rafael Keramidas',
-          venue: 'SideQuest Bar',
-          city: 'Budapest',
-        })}
-      </p>
+      <p>{t('about.credit')}</p>
       <p>
         {t('about.licenseText')}{' '}
         <a
@@ -760,7 +766,12 @@ interface ConfirmViewProps {
   onSelectYes: () => void;
 }
 
-function confirmTitleKey(target: ConfirmTarget): string {
+function confirmTitleKey(
+  target: ConfirmTarget,
+):
+  | 'confirm.shutdownTitle'
+  | 'confirm.restartTitle'
+  | 'confirm.restartLauncherTitle' {
   switch (target) {
     case 'shutdown':
       return 'confirm.shutdownTitle';
@@ -771,7 +782,12 @@ function confirmTitleKey(target: ConfirmTarget): string {
   }
 }
 
-function confirmQuestionKey(target: ConfirmTarget): string {
+function confirmQuestionKey(
+  target: ConfirmTarget,
+):
+  | 'confirm.shutdownQuestion'
+  | 'confirm.restartQuestion'
+  | 'confirm.restartLauncherQuestion' {
   switch (target) {
     case 'shutdown':
       return 'confirm.shutdownQuestion';

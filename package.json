@@ -11,9 +11,16 @@
     "serve": "vite preview",
     "lint": "biome check ./src",
     "lint:fix": "biome check --write ./src",
+    "format": "biome check --write ./src",
+    "format:check": "biome check ./src",
+    "typecheck": "tsc --noEmit",
+    "test": "bun test",
+    "test:coverage": "bun test --coverage",
+    "clean": "rm -rf dist styled-system styled-system-studio src-tauri/target src-tauri/licenses.md",
     "tauri": "WEBKIT_DISABLE_DMABUF_RENDERER=1 tauri",
     "tauri:build": "bun run licenses && NO_STRIP=true WEBKIT_DISABLE_DMABUF_RENDERER=1 tauri build",
-    "licenses": "bun run scripts/generate-licenses.ts"
+    "licenses": "bun run scripts/generate-licenses.ts",
+    "i18n:countries": "bun run scripts/generate-i18n-countries.ts"
   },
   "license": "GPL-3.0-or-later",
   "dependencies": {

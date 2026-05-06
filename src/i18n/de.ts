@@ -28,7 +28,7 @@ const de = {
     version: 'Version {{ version }}',
     description:
       'Ein anpassbarer, Controller-freundlicher Spielstarter für Arcade-Automaten, Kiosk-Umgebungen und Wohnzimmer-Setups.',
-    credit: 'Erstellt von {{ author }} für {{ venue }}, {{ city }}.',
+    credit: 'Erstellt von Rafael Keramidas für SideQuest Bar, Budapest.',
     licenseText:
       'Veröffentlicht unter der GNU General Public License v3.0 (GPL-3.0) auf GitHub:',
     licenses: 'Lizenzen',

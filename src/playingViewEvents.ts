@@ -13,9 +13,8 @@ export type PlayingSubViewAction = 'scroll_up' | 'scroll_down';
 
 export function dispatchPlayingSubViewInput(action: PlayingSubViewAction) {
   window.dispatchEvent(
-    new CustomEvent<{ action: PlayingSubViewAction }>(
-      'playing_subview_input',
-      { detail: { action } },
-    ),
+    new CustomEvent<{ action: PlayingSubViewAction }>('playing_subview_input', {
+      detail: { action },
+    }),
   );
 }

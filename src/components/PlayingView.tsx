@@ -239,9 +239,7 @@ export default function PlayingView(props: Props) {
                 {(label) => <div class={s.playtime}>{label()}</div>}
               </Show>
               <Show when={sessionLabel()}>
-                {(label) => (
-                  <div class={s.playtimeSession}>{label()}</div>
-                )}
+                {(label) => <div class={s.playtimeSession}>{label()}</div>}
               </Show>
             </div>
 
@@ -301,10 +299,7 @@ export default function PlayingView(props: Props) {
                     label={t('hints.navigate')}
                   />
                   <ControlHint controls="a" label={t('hints.select')} />
-                  <ControlHint
-                    controls="b"
-                    label={t('hints.returnToGame')}
-                  />
+                  <ControlHint controls="b" label={t('hints.returnToGame')} />
                 </div>
               </div>
             </div>
@@ -327,10 +322,7 @@ const Title: Component<TitleProps> = (props) => (
         <img class={s.logo} src={logo()} alt={props.game?.title ?? ''} />
       )}
     </Show>
-    <div
-      class={s.title}
-      classList={{ [s.titleLarge]: props.large }}
-    >
+    <div class={s.title} classList={{ [s.titleLarge]: props.large }}>
       {t('playing.playingTitle', {
         title: props.game?.title ?? t('game.fallbackTitle'),
       })}
@@ -373,7 +365,10 @@ const SubView: Component<SubViewProps> = (props) => {
       if (!scrollRef) return;
       const detail = (e as CustomEvent<{ action: string }>).detail;
       if (detail.action === 'scroll_up') {
-        scrollRef.scrollBy({ top: -SUBVIEW_SCROLL_STEP_PX, behavior: 'smooth' });
+        scrollRef.scrollBy({
+          top: -SUBVIEW_SCROLL_STEP_PX,
+          behavior: 'smooth',
+        });
       } else if (detail.action === 'scroll_down') {
         scrollRef.scrollBy({ top: SUBVIEW_SCROLL_STEP_PX, behavior: 'smooth' });
       }
@@ -391,10 +386,7 @@ const SubView: Component<SubViewProps> = (props) => {
           ←
         </button>
         <span class={s.subTitle}>
-          <Show
-            when={props.kind === 'help'}
-            fallback={t('playing.aboutGame')}
-          >
+          <Show when={props.kind === 'help'} fallback={t('playing.aboutGame')}>
             {t('help.title')}
           </Show>
         </span>
@@ -420,10 +412,7 @@ const SubView: Component<SubViewProps> = (props) => {
       </Show>
 
       <div class={s.hints}>
-        <ControlHint
-          controls={['ls-v', 'dpad-v']}
-          label={t('hints.scroll')}
-        />
+        <ControlHint controls={['ls-v', 'dpad-v']} label={t('hints.scroll')} />
         <ControlHint controls="b" label={t('hints.back')} />
       </div>
     </div>
@@ -469,16 +458,13 @@ const AboutGame: Component<AboutGameProps> = (props) => {
           <Show when={props.totalLabel}>
             {(label) => <strong>{label()}</strong>}
           </Show>
-          <Show when={props.totalLabel && props.sessionLabel}>
-            {' · '}
-          </Show>
+          <Show when={props.totalLabel && props.sessionLabel}>{' · '}</Show>
           <Show when={props.sessionLabel}>
             {(label) => <span>{label()}</span>}
           </Show>
         </p>
       </Show>
       <Show when={props.game.description.length > 0}>
-        {/* biome-ignore lint/security/noDangerouslySetInnerHtml: trusted markdown from config.yaml */}
         <div innerHTML={descriptionHtml()} />
       </Show>
     </div>

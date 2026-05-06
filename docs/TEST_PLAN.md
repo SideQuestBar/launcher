@@ -760,7 +760,7 @@ Before any release tag (per `CLAUDE.md` update checklist):
 - [ ] `bun test` (when added) green
 - [ ] `config.yaml.example` matches code (every field present + commented)
 - [ ] `README.md`, `docs/*` match changed behavior
-- [ ] `src-tauri/about.md` (or in-code About strings) version bumped
+- [ ] `package.json`, `src-tauri/Cargo.toml`, `src-tauri/tauri.conf.json` versions match the release tag
 - [ ] `src/types/index.ts` matches `src-tauri/src/types.rs`
 
 ---
@@ -784,7 +784,6 @@ Before any release tag (per `CLAUDE.md` update checklist):
 - **macOS / Windows** — not supported; no tests.
 - **Localization to RTL languages** — not in scope.
 - **Accessibility (screen reader)** — kiosk app; not in scope.
-- **`src-tauri/about.md`** — referenced in `CLAUDE.md` but not present in the tree; either add the file or remove the docs reference (open issue).
 
 ---
 

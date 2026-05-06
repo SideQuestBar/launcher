@@ -27,7 +27,7 @@ const fr = {
     heading: 'SideLauncher',
     version: 'Version {{ version }}',
     description: `Un lanceur de jeux personnalisable et compatible manette pour bornes d'arcade, environnements kiosque et salons.`,
-    credit: 'Créé par {{ author }} pour {{ venue }}, {{ city }}.',
+    credit: 'Créé par Rafael Keramidas pour SideQuest Bar, Budapest.',
     licenseText:
       'Distribué sous la GNU General Public License v3.0 (GPL-3.0) sur GitHub :',
     licenses: 'Licences',

@@ -122,17 +122,18 @@ The handler returns the file bytes with the appropriate MIME type, or a 404 resp
 | `App.tsx` | Root: initialises state, wires all Tauri event listeners, dispatches keyboard/controller input |
 | `GameCarousel` | Horizontal strip of game covers; category tab bar |
 | `CenterPanel` | Game metadata panel: logo, description, developer, country flag, tags, screenshots |
-| `ScreenshotCarousel` | Vertical screenshot browser shown in CenterPanel |
 | `MediaOverlay` | Full-screen media browser shown when the user opens a game's trailer / screenshots. Auto-classifies each URL: YouTube links → IFrame embed; `.mp4`/`.webm`/etc. → Video.JS v10 `background-video` web component; everything else → `<img>`. |
 | `IdleOverlay` | Kiosk-style screensaver. Cycles through the launcher's `games` list in randomly-shuffled order and renders a full-screen slide per game (random screenshot with subtle Ken Burns pan, logo or title, developer/publisher credit, release year, country, player count, tags, description excerpt) with a constant bottom label. Any input dismisses it; the dismiss handler reports the on-screen game id back to App.tsx so the carousel can be navigated to that game. Disabled in `only_game` mode. |
 | `SettingsMenu` | Modal with Help, About, language/volume controls, and system shutdown/restart |
-| `PlayingView` | Consolidated full-screen view for an active game session. Internally chooses between three displays based on a `phase` prop (`launching` / `playing` / `exiting`) and hosts the in-game menu (Settings, Help, About game, optional Restart launcher, Exit game) plus per-game help and about-game subviews. Replaces the old `GameRunningOverlay` + `IngameMenu` + `ClosingGameOverlay` trio. |
+| `PlayingView` | Consolidated full-screen view for an active game session. Internally chooses between three displays based on a `phase` prop (`launching` / `playing` / `exiting`) and hosts the in-game menu (Settings, Help, About game, optional Restart launcher, Exit game) plus per-game help and about-game subviews. |
 | `ExitGameDialog` | Shared modal used both for explicit exit-game confirmation (no countdown) and for the in-game idle "still there?" prompt (with a `countdownSecs` prop). The visual design is identical between the two; only the heading and the optional countdown line change. |
 | `LaunchCountdown` | Pre-launch countdown with cancel option |
 | `ControlHint` | Reusable on-screen Xbox button icon + label |
-| `TopBar` | Header bar with settings button and optional profile avatar |
+| `TopNotch` | Optional branding pill anchored to the top-centre of the screen — image, text, or both. Configured via `ui.notch`. |
 | `BottomBar` | Footer with controller count indicator, clock, and control hints |
 | `Background` | Animated dual-layer background with crossfade transitions |
 | `LockOverlay` | Full-screen overlay shown when the launcher is locked via MQTT |
+| `LoadingScreen` | Initial splash shown while the frontend is fetching games, categories, and ui-config |
+| `EasterEggOverlay` | Hidden full-screen overlay revealed by a Konami-style sequence — pure flavour |
 
 Shared media helpers live in `src/lib/media.ts` (`classifyMedia`, `youtubeEmbedUrl`, `inferVideoMime`, `youtubeThumbnail`) and are used by `MediaOverlay`. `IdleOverlay` is image-only (Ken Burns crossfaded screenshots) and does not use Video.JS or the YouTube IFrame API.
