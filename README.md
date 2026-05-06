@@ -14,8 +14,9 @@ Built with [Tauri](https://tauri.app), [SolidJS](https://solidjs.com), and Rust.
 - **Mixed media viewer** — full-screen carousel of trailers and screenshots; YouTube links and local/HTTP video files (`.mp4`, `.webm`, `.mov`, `.ogg`) play side-by-side, auto-detected from the URL
 - **Multi-source launcher** — Steam, standalone executables, Proton (Windows), PCSX2 (PS2), DuckStation (PS1)
 - **Full controller support** — any gamepad via gilrs/XInput; keyboard also supported
+- **Haptic feedback** — short rumble pulse on every navigation event, on pads with force-feedback support; toggleable in Settings and persisted across launches
 - **Category tabs** — organise games into custom categories
-- **Settings menu** — language selection and system volume control
+- **Settings menu** — language selection, system volume control, and controller vibration toggle
 - **System controls** — optional restart and shutdown buttons
 - **MQTT integration** — publish launcher state and receive remote commands (lock, launch, shutdown…)
 - **Customisable help page** — edit `help.md` in the config directory
