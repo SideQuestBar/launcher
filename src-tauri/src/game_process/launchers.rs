@@ -1,44 +1,33 @@
+//! Per-launcher-variant launch routines and the public `launch()` dispatcher.
+//!
+//! Each routine here is responsible for spawning the game process (or
+//! finding it via `/proc` scan, in the case of Steam / emulator AppImages
+//! that re-fork internally), wiring up stdout/stderr capture where
+//! applicable, and spawning a watcher thread that emits `game_started` /
+//! `game_stopped` events to the frontend.
+//!
+//! The [`super::GameProcessManager`] state fields are mutated directly via
+//! the `pub(super)` visibility set in [`super::mod`]; that's intentional —
+//! every launcher needs to take the exact same five locks (current_process,
+//! current_game_id, game_running, game_started_at, watched_pid), and an
+//! abstraction over them would be more noise than the four direct call sites
+//! save.
+
+use super::GameProcessManager;
 use crate::config::{expand_tilde, RunnersConfig};
 use crate::mqtt_state::SharedLauncherState;
-use crate::playtime::PlaytimeStore;
 use crate::types::{
     GameLogPayload, GameStartedPayload, GameStoppedPayload, Launcher, LauncherError, LauncherStatus,
 };
 use std::{
     io::{BufRead, BufReader},
-    process::{Child, Command, Stdio},
-    sync::{Arc, Mutex},
+    process::{Command, Stdio},
+    sync::Arc,
     time::Instant,
 };
 use tauri::Emitter;
 
-pub struct GameProcessManager {
-    current_process: Arc<Mutex<Option<Child>>>,
-    pub game_running: Arc<Mutex<bool>>,
-    /// True while the game has been explicitly paused (SIGSTOP) by the launcher.
-    game_paused: Arc<Mutex<bool>>,
-    current_game_id: Arc<Mutex<Option<String>>>,
-    /// PID of an externally-monitored process (Steam reaper or PCSX2) rather than a direct child.
-    watched_pid: Arc<Mutex<Option<u32>>>,
-    /// Wall-clock instant the current game entered the Playing state. Cleared on stop.
-    game_started_at: Arc<Mutex<Option<Instant>>>,
-    /// Persistent per-game playtime totals.
-    playtime: Arc<PlaytimeStore>,
-}
-
 impl GameProcessManager {
-    pub fn new(playtime: Arc<PlaytimeStore>) -> Self {
-        Self {
-            current_process: Arc::new(Mutex::new(None)),
-            game_running: Arc::new(Mutex::new(false)),
-            game_paused: Arc::new(Mutex::new(false)),
-            current_game_id: Arc::new(Mutex::new(None)),
-            watched_pid: Arc::new(Mutex::new(None)),
-            game_started_at: Arc::new(Mutex::new(None)),
-            playtime,
-        }
-    }
-
     pub fn launch(
         &self,
         launcher: &Launcher,
@@ -228,8 +217,8 @@ impl GameProcessManager {
         Ok(())
     }
 
-    // Private helper threads the launch context through; a struct wrapper would
-    // be more noise than the lint warns about.
+    // Shared by PCSX2 and DuckStation: spawn the AppImage wrapper, reap it
+    // immediately, then watch the actual emulator process by its cmdline.
     #[allow(clippy::too_many_arguments)]
     fn launch_with_iso_scan(
         &self,
@@ -406,6 +395,8 @@ impl GameProcessManager {
         self.spawn_and_monitor(cmd, &proton_bin, game_id, app_handle, running, shared)
     }
 
+    /// Common path for executable and Proton launches: spawn the child,
+    /// pipe stdout/stderr, watch for exit.
     fn spawn_and_monitor(
         &self,
         mut cmd: Command,
@@ -533,138 +524,4 @@ impl GameProcessManager {
 
         Ok(())
     }
-
-    pub fn stop(&self) -> Result<(), LauncherError> {
-        *self
-            .game_paused
-            .lock()
-            .map_err(|_| LauncherError::LockPoisoned)? = false;
-        let mut lock = self
-            .current_process
-            .lock()
-            .map_err(|_| LauncherError::LockPoisoned)?;
-        if let Some(child) = lock.as_mut() {
-            child
-                .kill()
-                .map_err(|e| LauncherError::Io(format!("Failed to stop game: {}", e)))?;
-            log::info!("Game process killed");
-            return Ok(());
-        }
-        drop(lock);
-
-        // Steam game: kill the reaper and its entire process tree. We can't rely on
-        // process groups because the reaper doesn't necessarily call setpgid(0,0).
-        // Scanning /proc by PPid is reliable regardless of group setup.
-        if let Some(pid) = *self
-            .watched_pid
-            .lock()
-            .map_err(|_| LauncherError::LockPoisoned)?
-        {
-            log::info!("Killing Steam game process tree rooted at pid={}", pid);
-            kill_process_tree(pid);
-        }
-        Ok(())
-    }
-
-    pub fn is_running(&self) -> bool {
-        self.game_running.lock().map(|g| *g).unwrap_or(false)
-    }
-
-    pub fn is_paused(&self) -> bool {
-        self.game_paused.lock().map(|p| *p).unwrap_or(false)
-    }
-
-    pub fn current_game_id_snapshot(&self) -> Option<String> {
-        self.current_game_id.lock().ok().and_then(|g| g.clone())
-    }
-
-    /// Sends SIGSTOP to freeze the running game.
-    /// For Steam games, stops the reaper (best-effort; the reaper may not propagate to child games).
-    pub fn pause(&self) -> Result<(), LauncherError> {
-        let lock = self
-            .current_process
-            .lock()
-            .map_err(|_| LauncherError::LockPoisoned)?;
-        if let Some(child) = lock.as_ref() {
-            let pid = child.id().to_string();
-            let _ = std::process::Command::new("kill")
-                .args(["-STOP", &pid])
-                .output();
-            *self
-                .game_paused
-                .lock()
-                .map_err(|_| LauncherError::LockPoisoned)? = true;
-            return Ok(());
-        }
-        drop(lock);
-
-        if let Some(pid) = *self
-            .watched_pid
-            .lock()
-            .map_err(|_| LauncherError::LockPoisoned)?
-        {
-            let _ = std::process::Command::new("kill")
-                .args(["-STOP", &pid.to_string()])
-                .output();
-            *self
-                .game_paused
-                .lock()
-                .map_err(|_| LauncherError::LockPoisoned)? = true;
-        }
-        Ok(())
-    }
-
-    /// Sends SIGCONT to resume the game and raises its window.
-    pub fn resume(&self) -> Result<(), LauncherError> {
-        *self
-            .game_paused
-            .lock()
-            .map_err(|_| LauncherError::LockPoisoned)? = false;
-        let lock = self
-            .current_process
-            .lock()
-            .map_err(|_| LauncherError::LockPoisoned)?;
-        if let Some(child) = lock.as_ref() {
-            let game_pid = child.id();
-            log::info!("resume: sending SIGCONT to direct process pid={}", game_pid);
-            let _ = std::process::Command::new("kill")
-                .args(["-CONT", &game_pid.to_string()])
-                .output();
-            std::thread::spawn(move || {
-                std::thread::sleep(std::time::Duration::from_millis(150));
-                log::info!("resume: calling focus_process({})", game_pid);
-                crate::window_utils::focus_process(game_pid);
-            });
-            return Ok(());
-        }
-        drop(lock);
-
-        if let Some(pid) = *self
-            .watched_pid
-            .lock()
-            .map_err(|_| LauncherError::LockPoisoned)?
-        {
-            log::info!("resume: sending SIGCONT to steam reaper pid={}", pid);
-            let _ = std::process::Command::new("kill")
-                .args(["-CONT", &pid.to_string()])
-                .output();
-            std::thread::spawn(move || {
-                std::thread::sleep(std::time::Duration::from_millis(150));
-                log::info!("resume: calling focus_process({})", pid);
-                crate::window_utils::focus_process(pid);
-            });
-        }
-        Ok(())
-    }
-}
-
-/// Recursively kills a process and all of its descendants via PPid scanning.
-fn kill_process_tree(root_pid: u32) {
-    for child in crate::proc::find_children(&crate::proc::LinuxProcSource, root_pid) {
-        kill_process_tree(child);
-    }
-    let _ = std::process::Command::new("kill")
-        .args(["-9", &root_pid.to_string()])
-        .output();
-    log::debug!("kill -9 {}", root_pid);
 }
