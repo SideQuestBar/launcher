@@ -70,8 +70,7 @@ export function useIdleController(args: UseIdleControllerArgs): () => void {
     const cfg = state.uiConfig.idleMode;
     if (cfg.idleTimeoutSecs <= 0) return;
     if (state.locked) return;
-    const idleElapsed =
-      Date.now() - lastInputAt() > cfg.idleTimeoutSecs * 1000;
+    const idleElapsed = Date.now() - lastInputAt() > cfg.idleTimeoutSecs * 1000;
     if (!idleElapsed) return;
 
     // Branch 1: in-game idle prompt.
