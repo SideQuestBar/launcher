@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 use crate::mqtt_state::SharedLauncherState;
 use crate::types::{ControllerConnectionPayload, ControllerInputPayload, LauncherStatus};
 use crate::AppState;

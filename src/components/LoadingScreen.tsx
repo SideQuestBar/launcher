@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 import { t } from '../i18n';
 import s from './LoadingScreen.module.css';
 

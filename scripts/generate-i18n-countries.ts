@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /**
  * Generates src/i18n/countries-{en,de,fr}.ts from the ISO codes already
  * present in CenterPanel.tsx, using the built-in Intl.DisplayNames API so

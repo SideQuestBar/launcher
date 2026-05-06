@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /**
  * Tauri listeners that mirror MQTT-driven state changes back into the
  * launcher store.

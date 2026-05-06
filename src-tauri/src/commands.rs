@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 use crate::config::UiConfig;
 use crate::types::{Category, Game, LauncherError, LauncherStatus};
 use crate::AppState;
@@ -103,6 +104,10 @@ pub async fn get_licenses_content() -> Result<String, LauncherError> {
 }
 
 /// Returns the current default-sink volume as a percentage (0–100).
+///
+/// Linux-only: depends on `pactl` (PulseAudio / PipeWire). On other
+/// targets returns `LauncherError::UnsupportedPlatform`.
+#[cfg(target_os = "linux")]
 #[tauri::command]
 pub async fn get_volume() -> Result<u32, LauncherError> {
     let output = std::process::Command::new("pactl")
@@ -122,7 +127,18 @@ pub async fn get_volume() -> Result<u32, LauncherError> {
         })
 }
 
+#[cfg(not(target_os = "linux"))]
+#[tauri::command]
+pub async fn get_volume() -> Result<u32, LauncherError> {
+    Err(LauncherError::UnsupportedPlatform(
+        "volume control requires PulseAudio/PipeWire (Linux-only)".into(),
+    ))
+}
+
 /// Sets the default-sink volume to the given percentage (clamped 0–100).
+///
+/// Linux-only — see [`get_volume`].
+#[cfg(target_os = "linux")]
 #[tauri::command]
 pub async fn set_volume(level: u32) -> Result<(), LauncherError> {
     let level = level.min(100);
@@ -131,6 +147,14 @@ pub async fn set_volume(level: u32) -> Result<(), LauncherError> {
         .status()
         .map(|_| ())
         .map_err(LauncherError::from)
+}
+
+#[cfg(not(target_os = "linux"))]
+#[tauri::command]
+pub async fn set_volume(_level: u32) -> Result<(), LauncherError> {
+    Err(LauncherError::UnsupportedPlatform(
+        "volume control requires PulseAudio/PipeWire (Linux-only)".into(),
+    ))
 }
 
 /// Pauses the running game (SIGSTOP) and raises the launcher window.
@@ -258,6 +282,7 @@ pub async fn get_playtimes(
     Ok(state.playtime.all())
 }
 
+#[cfg(target_os = "linux")]
 #[tauri::command]
 pub async fn system_shutdown() -> Result<(), LauncherError> {
     std::process::Command::new("systemctl")
@@ -267,6 +292,15 @@ pub async fn system_shutdown() -> Result<(), LauncherError> {
         .map_err(LauncherError::from)
 }
 
+#[cfg(not(target_os = "linux"))]
+#[tauri::command]
+pub async fn system_shutdown() -> Result<(), LauncherError> {
+    Err(LauncherError::UnsupportedPlatform(
+        "system shutdown requires systemd (Linux-only)".into(),
+    ))
+}
+
+#[cfg(target_os = "linux")]
 #[tauri::command]
 pub async fn system_restart() -> Result<(), LauncherError> {
     std::process::Command::new("systemctl")
@@ -274,6 +308,14 @@ pub async fn system_restart() -> Result<(), LauncherError> {
         .spawn()
         .map(|_| ())
         .map_err(LauncherError::from)
+}
+
+#[cfg(not(target_os = "linux"))]
+#[tauri::command]
+pub async fn system_restart() -> Result<(), LauncherError> {
+    Err(LauncherError::UnsupportedPlatform(
+        "system restart requires systemd (Linux-only)".into(),
+    ))
 }
 
 /// Restart the launcher process itself (in-process Tauri restart). This is

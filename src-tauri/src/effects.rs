@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! Side-effecting system actions (`restart`, `reboot`, `shutdown`) behind a
 //! trait so [`crate::mqtt::dispatch_action`] is testable without actually
 //! restarting the Tauri runtime or shelling out to `systemctl`.

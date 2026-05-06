@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 export type Launcher =
   | { type: 'executable'; path: string; args: string[] }
   | { type: 'steam'; appId: number }
@@ -187,4 +188,5 @@ export type LauncherError =
   | { kind: 'processSpawnFailed'; message: string }
   | { kind: 'lockPoisoned' }
   | { kind: 'io'; message: string }
+  | { kind: 'unsupportedPlatform'; message: string }
   | { kind: 'other'; message: string };

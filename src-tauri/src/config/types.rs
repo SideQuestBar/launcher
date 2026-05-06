@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! Serde-deserializable config structs and their `Default` impls.
 //!
 //! Every field that comes from `config.yaml` is defined here; the surrounding

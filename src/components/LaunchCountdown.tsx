@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 import { onCleanup, onMount } from 'solid-js';
 import imgGuide from '@/assets/xbox_guide_outline.png';
 import { t } from '../i18n';

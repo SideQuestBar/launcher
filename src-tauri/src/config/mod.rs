@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! Config loading and small path utilities.
 //!
 //! The serde structs themselves live in [`types`]; this module owns the

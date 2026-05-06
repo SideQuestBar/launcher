@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /**
  * Central input dispatcher: every keyboard and controller event in the
  * launcher funnels through this function.

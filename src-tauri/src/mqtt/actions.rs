@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! Inbound-message routing and per-action handlers.
 //!
 //! Each MQTT message lands in [`handle_message`], which figures out the

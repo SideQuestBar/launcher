@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 import './App.css';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
@@ -46,6 +47,26 @@ import type {
   UiConfig,
 } from './types';
 
+// ---------------------------------------------------------------------------
+// Tunable timing constants
+// ---------------------------------------------------------------------------
+
+/**
+ * Window after the idle slideshow is dismissed during which all controller /
+ * keyboard input is swallowed. Prevents the wake press from doubling as a
+ * game launch / menu open. Tuned by feel — 500 ms covers a fast double-press
+ * on a healthy controller without feeling laggy.
+ */
+const IDLE_DISMISS_COOLDOWN_MS = 500;
+
+/**
+ * Hard upper bound on how long `doCloseGame` waits for the backend to report
+ * `game_stopped` before falling back to a forced `stop_game`. The backend
+ * normally emits within hundreds of ms of `kill -9`; this fallback is purely
+ * a defence against a stuck process tree.
+ */
+const FORCE_CLOSE_TIMEOUT_MS = 30_000;
+
 function preloadImages(games: Game[]): Promise<unknown> {
   const urls = games.flatMap((g) =>
     [g.coverUrl, g.logoUrl, g.backgroundUrl, ...g.screenshotUrls].filter(
@@ -76,7 +97,6 @@ function LauncherApp() {
   // after this, all controller and keyboard input is swallowed so the wake
   // press doesn't accidentally launch a game / open settings / etc.
   const [idleDismissedAt, setIdleDismissedAt] = createSignal(0);
-  const IDLE_DISMISS_COOLDOWN_MS = 500;
   // In-game idle prompt: shown when no input is received for `idleTimeoutSecs`
   // while a game is running. The prompt brings the launcher back to the
   // foreground and runs an auto-close countdown (`autoCloseCountdownSecs`).
@@ -583,7 +603,7 @@ function LauncherApp() {
     setClosingGame(true);
     closeTimeout = setTimeout(() => {
       invoke('stop_game').catch(console.error);
-    }, 30_000);
+    }, FORCE_CLOSE_TIMEOUT_MS);
     invoke('close_ingame_menu', { leaveGame: true }).catch(console.error);
   }
 

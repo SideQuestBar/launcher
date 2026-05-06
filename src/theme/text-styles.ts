@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 import { defineTextStyles } from '@pandacss/dev';
 
 export const textStyles = defineTextStyles({

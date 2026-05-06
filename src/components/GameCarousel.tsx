@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 import cx from 'clsx';
 import { createMemo, For, Show } from 'solid-js';
 import { useLauncherStore } from '../store';

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /**
  * Live playtime memos for the consolidated PlayingView.
  *

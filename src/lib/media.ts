@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Shared media URL classification helpers used by MediaOverlay (and by
 // IdleOverlay to skip non-image entries when picking a slideshow background).
 //

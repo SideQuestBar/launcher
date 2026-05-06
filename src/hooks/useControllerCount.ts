@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /**
  * Wires the gamepad-connection Tauri events into the launcher store.
  *

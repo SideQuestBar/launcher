@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 import { defineAnimationStyles } from '@pandacss/dev';
 
 export const animationStyles = defineAnimationStyles({

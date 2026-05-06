@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! Logging setup for the launcher.
 //!
 //! The launcher logs simultaneously to stderr (so logs show up in

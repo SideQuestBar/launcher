@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 import { QrCode } from '@ark-ui/solid/qr-code';
 import { CalendarCheck, Clock, Earth, UsersRound } from 'lucide-solid';
 import { createMemo, For, onCleanup, onMount, Show } from 'solid-js';

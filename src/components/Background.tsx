@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 import { createEffect, createSignal, untrack } from 'solid-js';
 import s from './Background.module.css';
 

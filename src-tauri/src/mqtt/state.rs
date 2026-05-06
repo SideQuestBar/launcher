@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! State payload type, serialisation, and the publish helper.
 //!
 //! The shape of [`MqttStatePayload`] is an external contract — `docs/mqtt.md`

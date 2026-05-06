@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 type Handler = (action: string) => void;
 
 let activeHandler: Handler | null = null;

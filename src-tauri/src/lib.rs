@@ -1,3 +1,20 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SideLauncher targets Linux exclusively at the moment. Several modules
+// depend on `/proc` (game_process, window_utils, proc), `pactl`
+// (commands::get_volume / set_volume), `systemctl` (effects), and the
+// compositor-specific tools `xdotool` / `hyprctl` / `swaymsg` / `qdbus6`
+// (window_utils). Failing fast at compile-time on other targets is much
+// kinder than producing a binary that crashes the moment a user tries to
+// adjust volume or launch a game.
+//
+// Lifting this restriction is intentionally out of scope for the 0.1
+// release; tracked as a follow-up in `docs/REFACTOR_PLAN.md`.
+#[cfg(not(target_os = "linux"))]
+compile_error!(
+    "SideLauncher currently only supports Linux. \
+     See docs/development.md for the platform support matrix."
+);
+
 mod commands;
 mod config;
 mod controller;

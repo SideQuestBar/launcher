@@ -22,7 +22,7 @@
       }
     ],
     "security": {
-      "csp": null
+      "csp": "default-src 'self' tauri: https: data: blob: 'unsafe-inline'; img-src 'self' tauri: https: data: blob: game-asset: ipc: http://ipc.localhost; media-src 'self' tauri: https: blob: game-asset: ipc: http://ipc.localhost; frame-src https://www.youtube.com https://www.youtube-nocookie.com; script-src 'self' tauri: 'unsafe-inline' 'unsafe-eval'; style-src 'self' tauri: 'unsafe-inline'; connect-src 'self' tauri: https: ws: wss: ipc: http://ipc.localhost"
     }
   },
   "bundle": {

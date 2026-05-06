@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! Linux `/proc` access behind a trait so the helpers that walk it
 //! (`find_children`, `find_process_by_cmdline`, `find_steam_reaper`,
 //! `all_descendants`) can be unit-tested without a real `/proc`.

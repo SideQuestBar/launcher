@@ -1,7 +1,15 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 import { createEffect, createSignal, onCleanup, Show } from 'solid-js';
 import { t } from '../i18n';
 import ControlHint from './ControlHint';
 import s from './ExitGameDialog.module.css';
+
+/**
+ * Tick interval (ms) for the auto-close countdown. We update at 5×/s so
+ * the rendered "Auto closing in N…" string lands within ~200 ms of each
+ * second boundary without burning CPU on a 60 fps re-render cadence.
+ */
+const COUNTDOWN_TICK_MS = 200;
 
 /**
  * Visual variant. The two layouts share identical typography and spacing —
@@ -110,7 +118,7 @@ export default function ExitGameDialog(props: Props) {
         // explicit confirmation that happens to specify a countdown).
         (props.onAutoClose ?? props.onClose)();
       }
-    }, 200);
+    }, COUNTDOWN_TICK_MS);
 
     onCleanup(() => clearInterval(id));
   });

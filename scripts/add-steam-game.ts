@@ -1,4 +1,5 @@
 #!/usr/bin/env bun
+// SPDX-License-Identifier: GPL-3.0-or-later
 /**
  * Interactive helper that fetches a Steam game's metadata via the public
  * `appdetails` endpoint and prints a ready-to-paste YAML block for

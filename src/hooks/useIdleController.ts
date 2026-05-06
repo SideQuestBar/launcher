@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /**
  * Idle-mode timer that drives both the kiosk slideshow and the in-game
  * "still there?" auto-close prompt.

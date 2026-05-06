@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 import { For, Show } from 'solid-js';
 import imgA from '@/assets/xbox_button_a_outline.png';
 import imgB from '@/assets/xbox_button_b_outline.png';

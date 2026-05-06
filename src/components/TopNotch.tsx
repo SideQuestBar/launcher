@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 import { Show } from 'solid-js';
 import styles from './TopNotch.module.css';
 

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 use crate::types::LauncherStatus;
 use chrono::{DateTime, Utc};
 use std::sync::{Arc, Mutex};

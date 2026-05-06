@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 import { CalendarCheck, Earth, UsersRound } from 'lucide-solid';
 import {
   createEffect,

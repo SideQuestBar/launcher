@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 import { defineSemanticTokens } from '@pandacss/dev';
 
 export const mauve = defineSemanticTokens.colors({

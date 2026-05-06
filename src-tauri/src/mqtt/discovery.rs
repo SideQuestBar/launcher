@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! Home Assistant MQTT-Discovery configuration payloads.
 //!
 //! Published once per CONNACK when `mqtt.discovery: true`. The output is a

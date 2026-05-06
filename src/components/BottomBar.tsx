@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 import { createSignal, For, onCleanup, onMount, Show } from 'solid-js';
 import gamepad1 from '../assets/gamepad1.png';
 import gamepad2 from '../assets/gamepad2.png';

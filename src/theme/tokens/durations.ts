@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 import { defineTokens } from '@pandacss/dev';
 
 export const durations = defineTokens.durations({

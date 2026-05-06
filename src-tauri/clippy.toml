@@ -1,0 +1,16 @@
+# Clippy thresholds tuned for SideLauncher.
+#
+# - cognitive-complexity-threshold: bumped from the default 25 because the
+#   MQTT action dispatcher and the game_process launchers legitimately have
+#   eight-or-so branches each. Past 30 we want the lint to fire so the
+#   author splits the function up.
+# - too-many-arguments-threshold: every game-launcher routine in
+#   `game_process/launchers.rs` takes (cmd, label, game_id, app_handle,
+#   running_guard, shared) plus a couple of variant-specific args, which
+#   tips over the default 7. Eight is the sweet spot where the warning
+#   still catches accidental sprawl without nagging the legitimate
+#   eight-arg helpers.
+
+cognitive-complexity-threshold = 30
+too-many-arguments-threshold = 8
+type-complexity-threshold = 320

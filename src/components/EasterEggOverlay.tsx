@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 import s from './EasterEggOverlay.module.css';
 
 const VIDEO_ID = 'V_Nr31Lv6H8';

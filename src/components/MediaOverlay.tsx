@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 import { ChevronLeft, ChevronRight, Play } from 'lucide-solid';
 import { createMemo, For, onCleanup, onMount, Show } from 'solid-js';
 // `@videojs/html` v10 — UI-less `background` preset for screenshot-area videos.

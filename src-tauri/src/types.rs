@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
@@ -12,6 +13,13 @@ pub enum LauncherError {
     ProcessSpawnFailed(String),
     LockPoisoned,
     Io(String),
+    /// Returned by Linux-only commands (`get_volume`, `set_volume`,
+    /// `system_shutdown`, `system_restart`, etc.) when invoked on a
+    /// non-Linux build. The launcher targets Linux exclusively at the
+    /// moment; this variant exists so the frontend can render a clear
+    /// "not supported on this OS" message instead of a confusing Tauri
+    /// command failure.
+    UnsupportedPlatform(String),
     Other(String),
 }
 
@@ -23,6 +31,9 @@ impl std::fmt::Display for LauncherError {
             LauncherError::ProcessSpawnFailed(msg) => write!(f, "Failed to spawn process: {}", msg),
             LauncherError::LockPoisoned => write!(f, "Internal mutex was poisoned"),
             LauncherError::Io(msg) => write!(f, "I/O error: {}", msg),
+            LauncherError::UnsupportedPlatform(msg) => {
+                write!(f, "Not supported on this platform: {}", msg)
+            }
             LauncherError::Other(msg) => write!(f, "{}", msg),
         }
     }

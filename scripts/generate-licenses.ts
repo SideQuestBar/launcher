@@ -1,4 +1,5 @@
 #!/usr/bin/env bun
+// SPDX-License-Identifier: GPL-3.0-or-later
 import { $ } from 'bun';
 
 const pkg = await Bun.file('package.json').json();

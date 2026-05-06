@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 import { getVersion } from '@tauri-apps/api/app';
 import { invoke } from '@tauri-apps/api/core';
 import {
@@ -37,6 +38,20 @@ const ALL_LANGUAGES = [
   { code: 'de', name: 'Deutsch' },
   { code: 'fr', name: 'Français' },
 ];
+
+/**
+ * Pixels scrolled per nav_up / nav_down on the help / licenses / about
+ * markdown views. Roughly one short paragraph at the launcher's default
+ * font size — small enough to feel responsive, big enough that holding
+ * the stick for a beat doesn't feel like wading.
+ */
+const SCROLL_STEP_PX = 120;
+
+/**
+ * Volume step (percent) per nav_left / nav_right on the volume slider.
+ * 5 % matches the granularity of most TV / sound-bar remotes.
+ */
+const VOLUME_STEP_PCT = 5;
 
 interface MenuItem {
   id: string;
@@ -234,14 +249,17 @@ export default function SettingsMenu() {
         setLocale(lang.code as Locale);
       }
     } else {
-      const newVol = Math.max(0, Math.min(100, volume() + delta * 5));
+      const newVol = Math.max(
+        0,
+        Math.min(100, volume() + delta * VOLUME_STEP_PCT),
+      );
       setVolume(newVol);
       invoke('set_volume', { level: newVol }).catch(console.error);
     }
   }
 
   function scrollContent(delta: number) {
-    if (scrollRef) scrollRef.scrollTop += delta * 120;
+    if (scrollRef) scrollRef.scrollTop += delta * SCROLL_STEP_PX;
   }
 
   function executeConfirm() {

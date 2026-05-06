@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! Resolved MQTT topic strings for a given (`topic_prefix`, `machine_id`) pair.
 //!
 //! Built once per [`super::spawn_mqtt_thread`] invocation and cloned freely

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! Game process lifecycle: spawn, monitor, pause/resume, stop.
 //!
 //! [`GameProcessManager`] is the single owner of "is a game running and what

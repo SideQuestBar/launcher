@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /**
  * Game-session lifecycle: `game_started` and `game_stopped` Tauri listeners.
  *

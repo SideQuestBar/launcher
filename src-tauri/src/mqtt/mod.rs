@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! MQTT client thread, reconnect/backoff loop, and the public
 //! [`spawn_mqtt_thread`] entry point.
 //!

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! Per-launcher-variant launch routines and the public `launch()` dispatcher.
 //!
 //! Each routine here is responsible for spawning the game process (or

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 export const conditions = {
   extend: {
     light: ':root &, .light &',
