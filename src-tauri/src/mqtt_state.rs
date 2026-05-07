@@ -16,6 +16,17 @@ pub struct SharedLauncherState {
     pub locked: Arc<Mutex<bool>>,
     /// When Some(id), the carousel is restricted to that game only.
     pub only_game_id: Arc<Mutex<Option<String>>>,
+    /// When Some(id), the carousel is restricted to games in that category
+    /// and the category-cycle controls are hidden — the launcher behaves
+    /// as if only that category exists. Cleared via `unlock_category` / an
+    /// empty `lock_category` payload.
+    pub locked_category_id: Arc<Mutex<Option<String>>>,
+    /// Last `launch_game` request received over MQTT. Set briefly during
+    /// dispatch, then cleared so HA's launch-game select widget visually
+    /// resets to blank — without this the widget stays "stuck" on the
+    /// last-launched id and the user can't re-trigger the same game by
+    /// reselecting it.
+    pub last_launch_request: Arc<Mutex<Option<String>>>,
     /// True while the idle screensaver / game slideshow is on screen.
     pub slideshow_active: Arc<Mutex<bool>>,
     /// True while the in-game "still there?" auto-close prompt is visible.
@@ -32,6 +43,8 @@ impl SharedLauncherState {
             last_input: Arc::new(Mutex::new(Utc::now())),
             locked: Arc::new(Mutex::new(false)),
             only_game_id: Arc::new(Mutex::new(None)),
+            locked_category_id: Arc::new(Mutex::new(None)),
+            last_launch_request: Arc::new(Mutex::new(None)),
             slideshow_active: Arc::new(Mutex::new(false)),
             in_game_idle_prompt_active: Arc::new(Mutex::new(false)),
             publish_tx,

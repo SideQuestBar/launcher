@@ -64,20 +64,40 @@ impl GameProcessManager {
                 .kill()
                 .map_err(|e| LauncherError::Io(format!("Failed to stop game: {}", e)))?;
             log::info!("Game process killed");
+            // Also try to take down the rest of the pgrp in case the
+            // direct child was a wrapper that already forked the real
+            // game. Best-effort: if no other group members exist, the
+            // signal is a no-op.
+            if let Some(pgid) = *self
+                .watched_pid
+                .lock()
+                .map_err(|_| LauncherError::LockPoisoned)?
+            {
+                let _ = std::process::Command::new("kill")
+                    .args(["-9", &format!("-{}", pgid)])
+                    .output();
+            }
             return Ok(());
         }
         drop(lock);
 
-        // Steam game: kill the reaper and its entire process tree. We can't rely on
-        // process groups because the reaper doesn't necessarily call setpgid(0,0).
-        // Scanning /proc by PPid is reliable regardless of group setup.
+        // Steam game (or wrapper-launched game whose direct child has
+        // already exited): kill the reaper and its entire process tree.
+        // Scanning /proc by PPid is reliable for live process trees.
+        // For wrapper-launched games we additionally signal the pgrp so
+        // orphans reparented to PID 1 still get reaped.
         if let Some(pid) = *self
             .watched_pid
             .lock()
             .map_err(|_| LauncherError::LockPoisoned)?
         {
-            log::info!("Killing Steam game process tree rooted at pid={}", pid);
+            log::info!("Killing game process tree rooted at pid={}", pid);
             kill_process_tree(pid);
+            // `kill -9 -<pgid>` reaches every process still in that group,
+            // including ones reparented to PID 1 after the leader exited.
+            let _ = std::process::Command::new("kill")
+                .args(["-9", &format!("-{}", pid)])
+                .output();
         }
         Ok(())
     }

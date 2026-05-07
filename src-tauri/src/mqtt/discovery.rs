@@ -8,7 +8,7 @@
 use super::topics::Topics;
 use super::{AVAILABILITY_OFFLINE, AVAILABILITY_ONLINE};
 use crate::config::MqttConfig;
-use crate::types::Game;
+use crate::types::{Category, Game};
 use serde_json::{json, Value};
 
 /// Sanitise a free-form id into a token safe for HA discovery `node_id` and
@@ -32,6 +32,7 @@ pub(super) fn build_discovery_messages(
     machine_id: &str,
     topics: &Topics,
     games: &[Game],
+    categories: &[Category],
 ) -> Vec<(String, String)> {
     let node = format!("sidelauncher_{}", sanitise_node_id(machine_id));
     let device = json!({
@@ -188,6 +189,11 @@ pub(super) fn build_discovery_messages(
     }
 
     // --- Select: launch a game by id ---
+    // Tracks `last_launch` from the state JSON so HA can show the
+    // pending launch briefly and then snap back to "" when the launcher
+    // clears it after dispatch. Without `state_topic` HA holds onto its
+    // last selection forever and selecting the same game twice in a row
+    // doesn't fire a new command.
     if !games.is_empty() {
         let mut o = serde_json::Map::new();
         o.insert("name".into(), json!("Launch game"));
@@ -195,10 +201,15 @@ pub(super) fn build_discovery_messages(
             "command_topic".into(),
             json!(format!("{}launch_game", topics.cmd_prefix)),
         );
+        let mut launch_opts: Vec<Value> = vec![json!("")];
+        launch_opts.extend(games.iter().map(|g| json!(g.id)));
+        o.insert("options".into(), Value::Array(launch_opts));
+        o.insert("state_topic".into(), json!(topics.state));
         o.insert(
-            "options".into(),
-            Value::Array(games.iter().map(|g| json!(g.id)).collect()),
+            "value_template".into(),
+            json!("{{ value_json.last_launch if value_json.last_launch else '' }}"),
         );
+        o.insert("optimistic".into(), json!(false));
         o.insert("icon".into(), json!("mdi:play-circle"));
         push("select", "launch_game", o);
 
@@ -219,6 +230,47 @@ pub(super) fn build_discovery_messages(
         );
         o2.insert("icon".into(), json!("mdi:filter"));
         push("select", "only_game_select", o2);
+
+        // --- Button: explicit only_game reset ---
+        let mut o3 = serde_json::Map::new();
+        o3.insert("name".into(), json!("Reset only-game (show all)"));
+        o3.insert(
+            "command_topic".into(),
+            json!(format!("{}clear_only_game", topics.cmd_prefix)),
+        );
+        o3.insert("icon".into(), json!("mdi:filter-off"));
+        push("button", "clear_only_game", o3);
+    }
+
+    // --- Select: locked category (hides category nav, restricts the
+    //     carousel to one category, with a "" option to clear) ---
+    if !categories.is_empty() {
+        let mut o = serde_json::Map::new();
+        o.insert("name".into(), json!("Locked category"));
+        o.insert(
+            "command_topic".into(),
+            json!(format!("{}lock_category", topics.cmd_prefix)),
+        );
+        let mut opts: Vec<Value> = vec![json!("")];
+        opts.extend(categories.iter().map(|c| json!(c.id)));
+        o.insert("options".into(), Value::Array(opts));
+        o.insert("state_topic".into(), json!(topics.state));
+        o.insert(
+            "value_template".into(),
+            json!("{{ value_json.locked_category if value_json.locked_category else '' }}"),
+        );
+        o.insert("icon".into(), json!("mdi:lock-pattern"));
+        push("select", "locked_category", o);
+
+        // --- Button: clear locked_category ---
+        let mut o2 = serde_json::Map::new();
+        o2.insert("name".into(), json!("Unlock category"));
+        o2.insert(
+            "command_topic".into(),
+            json!(format!("{}unlock_category", topics.cmd_prefix)),
+        );
+        o2.insert("icon".into(), json!("mdi:lock-open-variant"));
+        push("button", "unlock_category", o2);
     }
 
     out

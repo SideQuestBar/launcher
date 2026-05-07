@@ -234,6 +234,15 @@ pub struct UiConfig {
     /// Show a clock in the bottom-right corner of the launcher. Default: false.
     #[serde(default = "default_false")]
     pub show_clock: bool,
+    /// Clock display format. One of `"24h"` (default) or `"12h"`. Only
+    /// affects the clock when `show_clock` is true.
+    #[serde(default = "default_time_format")]
+    pub time_format: TimeFormat,
+    /// UI scale multiplier applied to the root font-size (and thus every
+    /// `rem`-based dimension). 1.0 is the default; 0.85 makes everything
+    /// ~15% smaller, 1.2 makes it ~20% larger. Clamped to 0.5–2.0 at runtime.
+    #[serde(default = "default_ui_scale")]
+    pub ui_scale: f32,
     /// Seconds to count down before launching a game. 0 disables the countdown. Default: 5.
     #[serde(default = "default_launch_delay_secs")]
     pub launch_delay_secs: u32,
@@ -262,12 +271,32 @@ impl Default for UiConfig {
             enable_profiles: false,
             in_game_menu: InGameMenuConfig::default(),
             show_clock: false,
+            time_format: default_time_format(),
+            ui_scale: default_ui_scale(),
             launch_delay_secs: default_launch_delay_secs(),
             enable_playtime_tracking: false,
             idle_mode: IdleModeConfig::default(),
             notch: None,
         }
     }
+}
+
+/// Clock display format. `H24` renders e.g. `14:05`; `H12` renders e.g.
+/// `2:05 PM` (locale-driven AM/PM marker).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TimeFormat {
+    #[serde(rename = "24h", alias = "24H")]
+    H24,
+    #[serde(rename = "12h", alias = "12H")]
+    H12,
+}
+
+fn default_time_format() -> TimeFormat {
+    TimeFormat::H24
+}
+
+fn default_ui_scale() -> f32 {
+    1.0
 }
 
 /// Idle-mode configuration. When `idle_timeout_secs > 0` and no input has

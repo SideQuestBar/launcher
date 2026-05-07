@@ -22,6 +22,15 @@ pub(super) struct MqttStatePayload {
     pub last_input: String,
     pub locked: bool,
     pub only_game: Option<String>,
+    /// When set, the launcher hides category navigation and only shows
+    /// games in this category. Cleared via `unlock_category` or an empty
+    /// `lock_category` payload.
+    pub locked_category: Option<String>,
+    /// Last `launch_game` request received via MQTT. Set briefly during
+    /// dispatch and cleared right after, so HA's launch-game select
+    /// widget visually resets to blank — without this the widget stays
+    /// stuck on the last-launched id.
+    pub last_launch: Option<String>,
     /// True when the idle screensaver / game slideshow is currently on screen.
     /// Implies `state == "idle"` (no game running, no menu, etc.).
     pub slideshow: bool,
@@ -38,6 +47,8 @@ pub(super) fn build_state_payload(shared: &SharedLauncherState) -> MqttStatePayl
     let last_input = lock_or_recover(&shared.last_input).to_rfc3339();
     let locked = *lock_or_recover(&shared.locked);
     let only_game = lock_or_recover(&shared.only_game_id).clone();
+    let locked_category = lock_or_recover(&shared.locked_category_id).clone();
+    let last_launch = lock_or_recover(&shared.last_launch_request).clone();
     let slideshow = *lock_or_recover(&shared.slideshow_active);
     let in_game_idle_prompt_active = *lock_or_recover(&shared.in_game_idle_prompt_active);
 
@@ -57,6 +68,8 @@ pub(super) fn build_state_payload(shared: &SharedLauncherState) -> MqttStatePayl
         last_input,
         locked,
         only_game,
+        locked_category,
+        last_launch,
         slideshow,
         in_game_idle_prompt_active,
     }
@@ -73,7 +86,7 @@ pub(super) fn publish_state(
     client.publish(&topics.state, qos, true, json)?;
 
     // Individual leaves — useful for naive subscribers that don't parse JSON.
-    let leaves: [(String, String); 7] = [
+    let leaves: [(String, String); 9] = [
         (
             format!("{}state", topics.state_prefix),
             payload.state.clone(),
@@ -93,6 +106,14 @@ pub(super) fn publish_state(
         (
             format!("{}only_game", topics.state_prefix),
             payload.only_game.clone().unwrap_or_default(),
+        ),
+        (
+            format!("{}locked_category", topics.state_prefix),
+            payload.locked_category.clone().unwrap_or_default(),
+        ),
+        (
+            format!("{}last_launch", topics.state_prefix),
+            payload.last_launch.clone().unwrap_or_default(),
         ),
         (
             format!("{}slideshow", topics.state_prefix),

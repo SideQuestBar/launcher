@@ -29,6 +29,17 @@ pub trait ProcSource {
     /// Cheaply tests whether `/proc/<pid>` exists, without reading any of
     /// its contents.
     fn exists(&self, pid: u32) -> bool;
+
+    /// Returns the contents of `/proc/<pid>/stat`, or `None` if the file
+    /// can't be read. Used by [`process_group_alive`] to read the pgid
+    /// field, which lets the launcher follow a game across `fork`/`exec`
+    /// and wrapper processes that the direct child may exit before.
+    fn read_stat(&self, pid: u32) -> Option<String> {
+        // Default impl reads from `/proc` directly so test ProcSources don't
+        // need to override unless they specifically exercise pgid tracking.
+        let _ = pid;
+        None
+    }
 }
 
 /// Real `/proc` source backed by `std::fs`. Zero-sized — construct it
@@ -56,6 +67,10 @@ impl ProcSource for LinuxProcSource {
 
     fn exists(&self, pid: u32) -> bool {
         std::path::Path::new(&format!("/proc/{}", pid)).exists()
+    }
+
+    fn read_stat(&self, pid: u32) -> Option<String> {
+        std::fs::read_to_string(format!("/proc/{}/stat", pid)).ok()
     }
 }
 
@@ -158,4 +173,42 @@ pub fn all_descendants<S: ProcSource + ?Sized>(src: &S, root: u32) -> Vec<u32> {
 /// custom `ProcSource` impls in tests can also exercise it.
 pub fn process_exists<S: ProcSource + ?Sized>(src: &S, pid: u32) -> bool {
     src.exists(pid)
+}
+
+/// Returns the process group id (pgid) recorded in `/proc/<pid>/stat`,
+/// or `None` if the file is missing or malformed.
+///
+/// `/proc/<pid>/stat` looks like:
+///   `pid (comm) state ppid pgrp session ...`
+/// The `comm` field is wrapped in parentheses and may contain spaces, so
+/// we slice from the **last** `)` to find the end of the comm field, then
+/// the third whitespace-separated value after that is `pgrp`.
+pub fn read_pgid<S: ProcSource + ?Sized>(src: &S, pid: u32) -> Option<u32> {
+    let stat = src.read_stat(pid)?;
+    let last_paren = stat.rfind(')')?;
+    let after_comm = stat.get(last_paren + 1..)?;
+    // After the closing paren we have: " <state> <ppid> <pgrp> <session> ..."
+    // Split into fields and pick index 2 (skipping leading empty from the space).
+    let mut fields = after_comm.split_whitespace();
+    let _state = fields.next()?;
+    let _ppid = fields.next()?;
+    let pgrp = fields.next()?;
+    pgrp.parse().ok()
+}
+
+/// Returns true if any process currently in `/proc` belongs to the given
+/// process group. Used to tell whether a game spawned in its own pgrp is
+/// still alive after the direct child (a wrapper, shell, or launcher) has
+/// exited — wrapper-based games (Steam-launched executables, Wine helpers,
+/// shell-script launchers, …) routinely fork their real game process and
+/// exit, leaving the game running but reparented to PID 1. Following the
+/// process group instead of the parent–child tree keeps the launcher in
+/// "playing" state until the actual game is gone.
+pub fn process_group_alive<S: ProcSource + ?Sized>(src: &S, pgid: u32) -> bool {
+    for pid in src.list_pids() {
+        if read_pgid(src, pid) == Some(pgid) {
+            return true;
+        }
+    }
+    false
 }

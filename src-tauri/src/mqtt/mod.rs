@@ -20,7 +20,7 @@ use crate::config::{MqttConfig, RunnersConfig};
 use crate::effects::ActionEffects;
 use crate::game_process::GameProcessManager;
 use crate::mqtt_state::SharedLauncherState;
-use crate::types::Game;
+use crate::types::{Category, Game};
 use rumqttc::{Client, Event, LastWill, MqttOptions, Packet, QoS};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -61,6 +61,7 @@ pub fn spawn_mqtt_thread(
     shared: Arc<SharedLauncherState>,
     app_handle: tauri::AppHandle,
     games: Vec<Game>,
+    categories: Vec<Category>,
     game_process: Arc<GameProcessManager>,
     publish_rx: std::sync::mpsc::Receiver<()>,
     runners: Arc<RunnersConfig>,
@@ -125,6 +126,7 @@ pub fn spawn_mqtt_thread(
         let shared_net = Arc::clone(&shared);
         let app_handle_net = app_handle.clone();
         let games_net = games.clone();
+        let categories_net = categories.clone();
         let game_process_net = Arc::clone(&game_process);
         let runners_net = Arc::clone(&runners);
         let machine_id_net = machine_id.clone();
@@ -158,6 +160,7 @@ pub fn spawn_mqtt_thread(
                                 &machine_id_net,
                                 &topics_net,
                                 &games_net,
+                                &categories_net,
                             ) {
                                 if let Err(e) =
                                     client_net.publish(topic, QoS::AtLeastOnce, true, payload)
@@ -190,6 +193,7 @@ pub fn spawn_mqtt_thread(
                             &shared_net,
                             &app_handle_net,
                             &games_net,
+                            &categories_net,
                             &game_process_net,
                             &runners_net,
                             &cfg_net,

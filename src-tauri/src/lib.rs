@@ -36,6 +36,57 @@ use std::sync::{Arc, Mutex};
 use tauri::Manager;
 use types::{Category, Game};
 
+/// Shared body of the `game-asset://` and `app-asset://` URI scheme
+/// handlers. Resolves the request path under `<appDataDir>/[<subdir>/]`,
+/// reads the file, and returns a Tauri HTTP response with the right
+/// content-type. `subdir = Some("games")` mirrors the legacy
+/// `game-asset://` layout; `None` serves files straight from the appdata
+/// root, which is what the notch logo / launcher-wide branding wants.
+fn serve_app_data_file(
+    app: &tauri::AppHandle,
+    request: tauri::http::Request<Vec<u8>>,
+    subdir: Option<&str>,
+) -> tauri::http::Response<Vec<u8>> {
+    let path = request.uri().path().to_string();
+    let file_path = match app.path().app_data_dir() {
+        Ok(dir) => {
+            let base = match subdir {
+                Some(sub) => dir.join(sub),
+                None => dir,
+            };
+            base.join(path.trim_start_matches('/'))
+        }
+        Err(e) => {
+            log::warn!("asset scheme: could not resolve app data dir: {}", e);
+            return tauri::http::Response::builder()
+                .status(500)
+                .body(vec![])
+                .unwrap();
+        }
+    };
+    let mime_type = match file_path.extension().and_then(|e| e.to_str()) {
+        Some("png") => "image/png",
+        Some("jpg") | Some("jpeg") => "image/jpeg",
+        Some("gif") => "image/gif",
+        Some("webp") => "image/webp",
+        Some("svg") => "image/svg+xml",
+        _ => "application/octet-stream",
+    };
+    match std::fs::read(&file_path) {
+        Ok(content) => tauri::http::Response::builder()
+            .header("Content-Type", mime_type)
+            .body(content)
+            .unwrap(),
+        Err(e) => {
+            log::warn!("asset scheme: failed to read {:?}: {}", file_path, e);
+            tauri::http::Response::builder()
+                .status(404)
+                .body(vec![])
+                .unwrap()
+        }
+    }
+}
+
 pub struct AppState {
     pub controller_count: Arc<Mutex<usize>>,
     pub game_process: Arc<GameProcessManager>,
@@ -67,38 +118,16 @@ pub fn run() {
     let cli_opts = logging::parse_cli();
 
     tauri::Builder::default()
-        .register_uri_scheme_protocol("game-asset", |app, request| {
-            let path = request.uri().path().to_string();
-            let file_path = match app.app_handle().path().app_data_dir() {
-                Ok(dir) => dir.join("games").join(path.trim_start_matches('/')),
-                Err(e) => {
-                    log::warn!("game-asset: could not resolve app data dir: {}", e);
-                    return tauri::http::Response::builder()
-                        .status(500)
-                        .body(vec![])
-                        .unwrap();
-                }
-            };
-            let mime_type = match file_path.extension().and_then(|e| e.to_str()) {
-                Some("png") => "image/png",
-                Some("jpg") | Some("jpeg") => "image/jpeg",
-                Some("gif") => "image/gif",
-                Some("webp") => "image/webp",
-                _ => "application/octet-stream",
-            };
-            match std::fs::read(&file_path) {
-                Ok(content) => tauri::http::Response::builder()
-                    .header("Content-Type", mime_type)
-                    .body(content)
-                    .unwrap(),
-                Err(e) => {
-                    log::warn!("game-asset: failed to read {:?}: {}", file_path, e);
-                    tauri::http::Response::builder()
-                        .status(404)
-                        .body(vec![])
-                        .unwrap()
-                }
-            }
+        .register_uri_scheme_protocol("game-asset", |ctx, request| {
+            // Resolves under <appDataDir>/games/<path>. Used for per-game
+            // assets (covers, logos, screenshots, …).
+            serve_app_data_file(ctx.app_handle(), request, Some("games"))
+        })
+        .register_uri_scheme_protocol("app-asset", |ctx, request| {
+            // Resolves under <appDataDir>/<path>. Used for launcher-wide
+            // assets (notch logo, branding, …) that don't belong under
+            // any specific game's directory.
+            serve_app_data_file(ctx.app_handle(), request, None)
         })
         .plugin(tauri_plugin_opener::init())
         .invoke_handler(tauri::generate_handler![
@@ -160,6 +189,7 @@ pub fn run() {
             let shared = mqtt_state::SharedLauncherState::new(publish_tx);
             let mqtt_config = launcher_config.mqtt.clone();
             let games_for_mqtt = launcher_config.games.clone();
+            let categories_for_mqtt = launcher_config.categories.clone();
             let runners_for_mqtt = Arc::new(launcher_config.runners.clone());
             let controller_deadzone = launcher_config.controller.deadzone;
             let vibration_enabled = Arc::new(AtomicBool::new(launcher_config.controller.vibration));
@@ -199,6 +229,7 @@ pub fn run() {
                     Arc::clone(&app_state.shared),
                     app_handle,
                     games_for_mqtt,
+                    categories_for_mqtt,
                     Arc::clone(&app_state.game_process),
                     publish_rx,
                     runners_for_mqtt,
@@ -217,6 +248,34 @@ pub fn run() {
                 window
                     .set_cursor_visible(false)
                     .expect("failed to hide cursor");
+            }
+
+            // Foreground enforcement loop. The launcher is meant to be the
+            // only thing on screen for an arcade cabinet — if a notification
+            // daemon, screen-locker, or another app steals focus while no
+            // game is running, we want the launcher to grab focus back.
+            // While a game *is* running, the game owns the foreground; we
+            // intentionally skip the refocus call. Only enabled in release
+            // builds because the dev window is usually not full-screen and
+            // re-focus during `tauri dev` would fight with the editor.
+            #[cfg(not(debug_assertions))]
+            {
+                let fg_handle = app.handle().clone();
+                std::thread::spawn(move || {
+                    // Initial delay so the first focus call lands after the
+                    // window has actually finished mapping on the compositor.
+                    std::thread::sleep(std::time::Duration::from_secs(2));
+                    loop {
+                        std::thread::sleep(std::time::Duration::from_secs(5));
+                        let game_active = fg_handle
+                            .try_state::<AppState>()
+                            .map(|s| s.game_process.is_running())
+                            .unwrap_or(false);
+                        if !game_active {
+                            crate::window_utils::focus_launcher(&fg_handle);
+                        }
+                    }
+                });
             }
 
             Ok(())

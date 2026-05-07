@@ -43,6 +43,10 @@ const DEFAULT_CONFIG: &str = r#"# SideLauncher — configuration file
 #       screenshot1.jpg
 #
 # Reference them in this file with:  game-asset://games/<game-id>/<filename>
+#
+# Launcher-wide assets (notch logo, branding) live at the appdata root and are
+# referenced via the `app-asset://` scheme — e.g. drop logo.png next to this
+# config file and reference it as `app-asset://logo.png`.
 
 # ---------------------------------------------------------------------------
 # MQTT (optional — delete or comment out this entire section to disable)
@@ -112,6 +116,8 @@ const DEFAULT_CONFIG: &str = r#"# SideLauncher — configuration file
 #   allowShutdown: true           # show Shutdown option in main Settings menu
 #   enableProfiles: false         # show avatar + sign-in/profile/log-out options
 #   showClock: false              # show a clock in the bottom-right corner
+#   timeFormat: "24h"             # clock format when showClock is true: "24h" (default) or "12h"
+#   uiScale: 1.0                  # global UI scale multiplier (clamped 0.5–2.0); lower = smaller
 #   launchDelaySecs: 5            # countdown before launch in seconds (0 to disable)
 #   enablePlaytimeTracking: false # show per-game total playtime in the info panel
 #   inGameMenu:                   # per-section toggles for the menu shown via Guide on a running game
@@ -119,8 +125,10 @@ const DEFAULT_CONFIG: &str = r#"# SideLauncher — configuration file
 #     showHelp: true                # show the "Help" entry
 #     showAboutGame: true           # show the "About game" entry
 #   notch:                        # optional branding pill anchored to the top of the screen
-#     image: game-asset://logo.png  # image/logo shown in the notch (supports game-asset://)
-#     text: "My Arcade"            # short text label shown in the notch
+#     image: app-asset://logo.png # image shown in the notch. `app-asset://` resolves
+#                                 # under the appdata root (logo.png lives alongside
+#                                 # config.yaml). `game-asset://` and https:// also work.
+#     text: "My Arcade"           # short text label shown in the notch
 #   idleMode:                       # screensaver + in-game idle handling, both gated by idleTimeoutSecs
 #     idleTimeoutSecs: 0            # seconds of inactivity before idle handling kicks in; 0 disables it entirely
 #     startDelaySecs: 0             # slideshow only: extra seconds the first slide stays on screen

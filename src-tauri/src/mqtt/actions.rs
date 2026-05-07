@@ -18,7 +18,10 @@ use crate::config::{MqttConfig, RunnersConfig};
 use crate::effects::ActionEffects;
 use crate::game_process::GameProcessManager;
 use crate::mqtt_state::SharedLauncherState;
-use crate::types::{Game, LauncherStatus, LockChangedPayload, OnlyGameChangedPayload};
+use crate::types::{
+    Category, Game, LauncherStatus, LockChangedPayload, LockedCategoryChangedPayload,
+    OnlyGameChangedPayload,
+};
 use rumqttc::Client;
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -45,6 +48,15 @@ fn extract_game_id(payload: &[u8], parsed: &Option<Value>) -> Option<String> {
     Some(raw.trim_matches('"').to_string())
 }
 
+/// Sentinel strings on the `only_game` topic that explicitly clear the
+/// restriction, in addition to an empty payload.
+fn is_only_game_clear_sentinel(s: &str) -> bool {
+    matches!(
+        s.to_lowercase().as_str(),
+        "" | "all" | "all_games" | "any" | "clear" | "reset" | "none" | "null"
+    )
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn dispatch_action(
     action: &str,
@@ -53,6 +65,7 @@ pub(super) fn dispatch_action(
     shared: &Arc<SharedLauncherState>,
     app_handle: &tauri::AppHandle,
     games: &[Game],
+    categories: &[Category],
     game_process: &Arc<GameProcessManager>,
     runners: &Arc<RunnersConfig>,
     cfg: &MqttConfig,
@@ -153,14 +166,39 @@ pub(super) fn dispatch_action(
             }
         }
         "launch_game" => {
+            // Reset helper: clears `last_launch_request` and republishes
+            // state so HA's launch-game select widget snaps back to blank.
+            // Called on every exit path of this branch (success, missing
+            // payload, unknown game, spawn error) so the widget can never
+            // get stuck holding a stale value.
+            let reset_launch_request = || {
+                {
+                    let mut last = lock_or_recover(&shared.last_launch_request);
+                    *last = None;
+                }
+                shared.trigger_publish();
+            };
+
             let game_id = match extract_game_id(raw_payload, parsed) {
                 Some(id) if !id.is_empty() => id,
                 _ => {
                     log::warn!("MQTT launch_game: missing gameId");
                     publish_result(action, false, "missing gameId");
+                    reset_launch_request();
                     return;
                 }
             };
+
+            // Set last_launch_request so the state JSON reflects the
+            // pending dispatch, then clear it after the launch attempt
+            // completes — that's the round-trip HA needs to see in order
+            // to drop its dropdown selection back to "".
+            {
+                let mut last = lock_or_recover(&shared.last_launch_request);
+                *last = Some(game_id.clone());
+            }
+            shared.trigger_publish();
+
             match games.iter().find(|g| g.id == game_id) {
                 Some(game) => {
                     shared.set_status(LauncherStatus::Launching);
@@ -182,10 +220,34 @@ pub(super) fn dispatch_action(
                     publish_result(action, false, &format!("unknown gameId '{}'", game_id));
                 }
             }
+
+            // Always reset — even on failure, HA shouldn't think the
+            // selection is still pending.
+            reset_launch_request();
         }
         "only_game" => {
-            // Same payload semantics as before: missing gameId clears, repeated id toggles off.
-            let requested_id = extract_game_id(raw_payload, parsed).filter(|s| !s.is_empty());
+            // Payload semantics:
+            //   - missing / empty payload → clear the restriction
+            //   - one of the sentinels in `is_only_game_clear_sentinel`
+            //     ("all", "reset", "clear", …) → clear the restriction
+            //     even if a user accidentally typed something into the
+            //     HA select instead of picking the empty entry
+            //   - same gameId as currently set → toggle off (clear)
+            //   - unknown gameId → reject so we don't silently lock the
+            //     launcher onto a non-existent game
+            //   - new gameId → set
+            let raw_id = extract_game_id(raw_payload, parsed);
+            let requested_id = raw_id.filter(|s| !s.is_empty() && !is_only_game_clear_sentinel(s));
+
+            if let Some(req) = requested_id
+                .as_ref()
+                .filter(|req| !games.iter().any(|g| &g.id == *req))
+            {
+                log::warn!("MQTT only_game: unknown gameId '{}'", req);
+                publish_result(action, false, &format!("unknown gameId '{}'", req));
+                return;
+            }
+
             let new_only = {
                 let mut og = lock_or_recover(&shared.only_game_id);
                 let new_val = match (&*og, &requested_id) {
@@ -208,11 +270,117 @@ pub(super) fn dispatch_action(
                 &format!("only_game={}", new_only.as_deref().unwrap_or("(cleared)")),
             );
         }
+        "clear_only_game" | "reset_only_game" => {
+            // Explicit reset — equivalent to publishing "" to the
+            // `only_game` topic, but clearer in dashboards and logs.
+            let was_set = {
+                let mut og = lock_or_recover(&shared.only_game_id);
+                let was = og.is_some();
+                *og = None;
+                was
+            };
+            shared.trigger_publish();
+            let _ = app_handle.emit(
+                "only_game_changed",
+                OnlyGameChangedPayload { only_game_id: None },
+            );
+            publish_result(
+                action,
+                true,
+                if was_set {
+                    "only_game cleared"
+                } else {
+                    "only_game already cleared"
+                },
+            );
+        }
+        "lock_category" => {
+            // Payload may be a JSON `{"categoryId":"..."}`, a JSON
+            // string, or the raw category id. An empty / sentinel
+            // payload clears the lock — same semantics as `only_game`.
+            let raw_id = extract_category_id(raw_payload, parsed);
+            let requested_id = raw_id.filter(|s| !s.is_empty() && !is_only_game_clear_sentinel(s));
+
+            if let Some(req) = requested_id
+                .as_ref()
+                .filter(|req| !categories.iter().any(|c| &c.id == *req))
+            {
+                log::warn!("MQTT lock_category: unknown categoryId '{}'", req);
+                publish_result(action, false, &format!("unknown categoryId '{}'", req));
+                return;
+            }
+
+            let new_locked = {
+                let mut lc = lock_or_recover(&shared.locked_category_id);
+                let new_val = match (&*lc, &requested_id) {
+                    (Some(current), Some(requested)) if current == requested => None,
+                    _ => requested_id.clone(),
+                };
+                *lc = new_val.clone();
+                new_val
+            };
+            shared.trigger_publish();
+            let _ = app_handle.emit(
+                "locked_category_changed",
+                LockedCategoryChangedPayload {
+                    locked_category_id: new_locked.clone(),
+                },
+            );
+            publish_result(
+                action,
+                true,
+                &format!(
+                    "locked_category={}",
+                    new_locked.as_deref().unwrap_or("(cleared)")
+                ),
+            );
+        }
+        "unlock_category" | "clear_locked_category" => {
+            let was_set = {
+                let mut lc = lock_or_recover(&shared.locked_category_id);
+                let was = lc.is_some();
+                *lc = None;
+                was
+            };
+            shared.trigger_publish();
+            let _ = app_handle.emit(
+                "locked_category_changed",
+                LockedCategoryChangedPayload {
+                    locked_category_id: None,
+                },
+            );
+            publish_result(
+                action,
+                true,
+                if was_set {
+                    "locked_category cleared"
+                } else {
+                    "locked_category already cleared"
+                },
+            );
+        }
         _ => {
             log::warn!("MQTT: unknown action '{}'", action);
             publish_result(action, false, "unknown action");
         }
     }
+}
+
+/// Like [`extract_game_id`] but for `categoryId` payloads.
+fn extract_category_id(payload: &[u8], parsed: &Option<Value>) -> Option<String> {
+    if let Some(v) = parsed {
+        if let Some(s) = v.get("categoryId").and_then(|x| x.as_str()) {
+            return Some(s.to_string());
+        }
+        if let Some(s) = v.as_str() {
+            return Some(s.to_string());
+        }
+    }
+    let raw = std::str::from_utf8(payload).ok()?.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    Some(raw.trim_matches('"').to_string())
 }
 
 /// Handle an inbound message. Decides whether it's the combined `action`
@@ -224,6 +392,7 @@ pub(super) fn handle_message(
     shared: &Arc<SharedLauncherState>,
     app_handle: &tauri::AppHandle,
     games: &[Game],
+    categories: &[Category],
     game_process: &Arc<GameProcessManager>,
     runners: &Arc<RunnersConfig>,
     cfg: &MqttConfig,
@@ -260,6 +429,7 @@ pub(super) fn handle_message(
         shared,
         app_handle,
         games,
+        categories,
         game_process,
         runners,
         cfg,

@@ -71,6 +71,12 @@ pub struct OnlyGameChangedPayload {
     pub only_game_id: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LockedCategoryChangedPayload {
+    pub locked_category_id: Option<String>,
+}
+
 /// How to launch a game. `type` field in YAML selects the variant.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]

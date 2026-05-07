@@ -22,6 +22,7 @@ use crate::types::{
 };
 use std::{
     io::{BufRead, BufReader},
+    os::unix::process::CommandExt,
     process::{Command, Stdio},
     sync::Arc,
     time::Instant,
@@ -407,9 +408,15 @@ impl GameProcessManager {
         running: &mut std::sync::MutexGuard<bool>,
         shared: Arc<SharedLauncherState>,
     ) -> Result<(), LauncherError> {
+        // Put the spawned game in its own process group. When a wrapper
+        // script or shell launcher forks the real game and exits, the
+        // direct child's `wait()` returns immediately — but every member
+        // of the original pgid is still alive. We use the pgid below to
+        // keep the watcher thread blocked until the **whole tree** exits.
         let mut child = cmd
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
+            .process_group(0)
             .spawn()
             .map_err(|e| {
                 LauncherError::ProcessSpawnFailed(format!("Failed to launch '{}': {}", label, e))
@@ -417,6 +424,9 @@ impl GameProcessManager {
 
         let stdout = child.stdout.take();
         let stderr = child.stderr.take();
+        // The pgid equals the child's PID because `process_group(0)` makes
+        // the child a process-group leader.
+        let game_pgid = child.id();
 
         *self
             .current_process
@@ -483,6 +493,12 @@ impl GameProcessManager {
         let shared_arc = Arc::clone(&shared);
         let started_arc = Arc::clone(&self.game_started_at);
         let playtime_arc = Arc::clone(&self.playtime);
+        let watched_arc = Arc::clone(&self.watched_pid);
+        // Make the pgid visible to `stop()` / `kill_process_tree()` paths
+        // by stashing it as the watched PID alongside the direct child.
+        if let Ok(mut watched) = watched_arc.lock() {
+            *watched = Some(game_pgid);
+        }
         std::thread::spawn(move || {
             let exit_code = {
                 let mut lock = process_arc.lock().unwrap();
@@ -491,6 +507,39 @@ impl GameProcessManager {
                     .and_then(|s| s.code())
             };
             *process_arc.lock().unwrap() = None;
+
+            // The direct child has exited, but if it was a wrapper that
+            // forked the real game, members of the pgrp are still alive.
+            // Poll the pgrp until it's drained before flipping the
+            // launcher back to "no game running".
+            let proc_src = crate::proc::LinuxProcSource;
+            let mut waited_extra_secs: u64 = 0;
+            while crate::proc::process_group_alive(&proc_src, game_pgid) {
+                if waited_extra_secs == 0 {
+                    log::info!(
+                        "Direct child of pgid {} exited but pgrp still has live members — keeping game state until they exit",
+                        game_pgid
+                    );
+                }
+                std::thread::sleep(std::time::Duration::from_secs(1));
+                waited_extra_secs += 1;
+                // Sanity-cap so a runaway daemon (e.g. Steam helper that
+                // never exits) doesn't pin the launcher to "playing"
+                // forever. After 10 minutes we give up on the pgrp and
+                // declare the game gone.
+                if waited_extra_secs > 600 {
+                    log::warn!(
+                        "Pgrp {} still alive after 10min — giving up and flipping back to menu",
+                        game_pgid
+                    );
+                    break;
+                }
+            }
+
+            if let Ok(mut watched) = watched_arc.lock() {
+                *watched = None;
+            }
+
             let elapsed_secs = started_arc
                 .lock()
                 .ok()
@@ -506,10 +555,11 @@ impl GameProcessManager {
             shared_arc.set_status_and_game(LauncherStatus::Menu, None);
 
             log::info!(
-                "Game '{}' exited with code {:?} after {}s",
+                "Game '{}' exited with code {:?} after {}s (extra pgrp wait {}s)",
                 gid,
                 exit_code,
-                elapsed_secs
+                elapsed_secs,
+                waited_extra_secs,
             );
             let _ = app_handle.emit(
                 "game_stopped",
