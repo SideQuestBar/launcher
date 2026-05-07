@@ -54,12 +54,18 @@
   --transition: 400ms ease;
   --carousel-cover-w: 13rem;
   --carousel-cover-h: 13rem;
+
+  /* User-tunable UI scale (ui.uiScale in config.yaml). 1.0 = default; bumped
+     by the store on launch and clamped to 0.5–2.0. Multiplies the responsive
+     base font-size below, so every rem-based dimension scales with it. */
+  --ui-scale: 1;
 }
 
 /* ─── TV-scale base ─────────────────────────────────────────────────────────── */
 html {
-  /* At 1920px → ~18px; at 3840px (4K) → capped at 20px; floor 12px */
-  font-size: clamp(12px, 0.95vw, 20px);
+  /* At 1920px → ~18px; at 3840px (4K) → capped at 20px; floor 12px.
+     The whole expression is multiplied by --ui-scale (default 1). */
+  font-size: calc(clamp(12px, 0.95vw, 20px) * var(--ui-scale));
 }
 
 *,
@@ -76,11 +82,37 @@ body {
   overflow: hidden;
   user-select: none;
   -webkit-user-drag: none;
+  /* Hide any cursor the OS still draws over the launcher window — some
+     compositors keep showing one even when the system-wide cursor is
+     hidden. The launcher is controller-driven; no cursor should ever
+     appear on top of it. */
+  cursor: none;
 }
 
 /* Disable all focus outlines — controller nav drives state directly */
 *:focus {
   outline: none;
+}
+
+/*
+ * Disable all mouse interaction. The launcher is intended to be driven
+ * by a gamepad or keyboard only; the cursor is hidden by the OS but on
+ * some compositors stale hover state still triggers `:hover` rules
+ * (highlighted buttons, tinted carousel covers, etc.) that don't
+ * correspond to any controller input. Setting `pointer-events: none`
+ * on every element short-circuits hover detection entirely AND
+ * suppresses the unused click handlers, which only existed as a mouse
+ * fallback. Controller and keyboard input are dispatched as Tauri
+ * events — they don't go through DOM pointer events, so this is a
+ * no-op for the actual navigation paths.
+ *
+ * Scoped to descendants of #root so dev-only overlays (HMR error
+ * cards, etc.) injected outside the app root keep working.
+ */
+#root,
+#root * {
+  pointer-events: none !important;
+  cursor: none !important;
 }
 
 /* ─── Root layout ───────────────────────────────────────────────────────────── */

@@ -15,6 +15,13 @@ export interface LauncherState {
   runningGameId: string | null;
   locked: boolean;
   onlyGameId: string | null;
+  /**
+   * When set, the launcher hides the category-cycle controls and
+   * restricts the carousel to games whose `categoryId` matches this id.
+   * Driven by MQTT (`lock_category` / `unlock_category` actions); the
+   * frontend never mutates it directly.
+   */
+  lockedCategoryId: string | null;
   uiConfig: UiConfig;
   launchingGame: Game | null;
   launching: boolean;
@@ -43,6 +50,7 @@ export interface LauncherActions {
   setGameRunning: (running: boolean, gameId?: string | null) => void;
   setLocked: (locked: boolean) => void;
   setOnlyGameId: (id: string | null) => void;
+  setLockedCategoryId: (id: string | null) => void;
   setLaunchingGame: (game: Game | null) => void;
   setLaunching: (v: boolean) => void;
   setIngameMenuActive: (v: boolean) => void;
@@ -53,6 +61,19 @@ export interface LauncherActions {
 type LauncherStore = [LauncherState, LauncherActions];
 
 const LauncherContext = createContext<LauncherStore>();
+
+/**
+ * Apply the configured UI scale by setting `--ui-scale` on `:root`. The CSS
+ * (`html { font-size: clamp(... ) }`) multiplies its `vw`-derived size by
+ * this variable, so every `rem`-based dimension scales accordingly. Values
+ * outside 0.5–2.0 are clamped to keep the launcher legible.
+ */
+function applyUiScale(scale: number) {
+  const safe = Number.isFinite(scale) ? Math.max(0.5, Math.min(2.0, scale)) : 1;
+  if (typeof document !== 'undefined') {
+    document.documentElement.style.setProperty('--ui-scale', String(safe));
+  }
+}
 
 export function LauncherStoreProvider(props: { children: JSX.Element }) {
   const [state, rawSetState] = createStore<LauncherState>({
@@ -67,6 +88,7 @@ export function LauncherStoreProvider(props: { children: JSX.Element }) {
     runningGameId: null,
     locked: false,
     onlyGameId: null,
+    lockedCategoryId: null,
     uiConfig: {
       languages: null,
       allowVolumeControl: true,
@@ -75,6 +97,8 @@ export function LauncherStoreProvider(props: { children: JSX.Element }) {
       allowShutdown: true,
       enableProfiles: false,
       showClock: false,
+      timeFormat: '24h',
+      uiScale: 1,
       launchDelaySecs: 5,
       enablePlaytimeTracking: false,
       idleMode: {
@@ -124,6 +148,7 @@ export function LauncherStoreProvider(props: { children: JSX.Element }) {
 
     setUiConfig(cfg) {
       setState('uiConfig', cfg);
+      applyUiScale(cfg.uiScale);
     },
 
     setData(games, categories) {
@@ -132,7 +157,18 @@ export function LauncherStoreProvider(props: { children: JSX.Element }) {
         produce((s) => {
           s.games = games;
           s.categories = sorted;
-          s.selectedCategoryId = sorted[0]?.id ?? '';
+          // Preserve a previously-applied locked-category if it survived
+          // the games/categories reload — otherwise fall back to the
+          // first sorted category as the selection seed.
+          if (s.lockedCategoryId && sorted.some((c) => c.id === s.lockedCategoryId)) {
+            s.selectedCategoryId = s.lockedCategoryId;
+          } else {
+            if (s.lockedCategoryId) {
+              // Locked id no longer exists in this config — drop it.
+              s.lockedCategoryId = null;
+            }
+            s.selectedCategoryId = sorted[0]?.id ?? '';
+          }
           s.selectedGameIndex = 0;
         }),
       );
@@ -212,7 +248,10 @@ export function LauncherStoreProvider(props: { children: JSX.Element }) {
     navigateCategory(dir) {
       setState(
         produce((s) => {
+          // Suppress category cycling when only-game OR locked-category
+          // is active — both modes pin the carousel to a fixed scope.
           if (s.onlyGameId !== null) return;
+          if (s.lockedCategoryId !== null) return;
           const total = s.categories.length;
           if (total === 0) return;
           const currentIdx = s.categories.findIndex((c) => c.id === s.selectedCategoryId);
@@ -255,6 +294,25 @@ export function LauncherStoreProvider(props: { children: JSX.Element }) {
         produce((s) => {
           s.onlyGameId = id;
           s.selectedScreenshotIndex = 0;
+        }),
+      );
+    },
+
+    setLockedCategoryId(id) {
+      setState(
+        produce((s) => {
+          s.lockedCategoryId = id;
+          // When a category is locked, snap the selection onto that
+          // category and reset to its first game so the next render
+          // doesn't briefly show the previously-selected category.
+          if (id !== null) {
+            const cat = s.categories.find((c) => c.id === id);
+            if (cat) {
+              s.selectedCategoryId = cat.id;
+              s.selectedGameIndex = 0;
+              s.selectedScreenshotIndex = 0;
+            }
+          }
         }),
       );
     },

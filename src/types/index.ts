@@ -108,6 +108,8 @@ export interface InGameMenuConfig {
   showAboutGame: boolean;
 }
 
+export type TimeFormat = '24h' | '12h';
+
 export interface UiConfig {
   languages: string[] | null;
   allowVolumeControl: boolean;
@@ -116,6 +118,13 @@ export interface UiConfig {
   allowShutdown: boolean;
   enableProfiles: boolean;
   showClock: boolean;
+  /** Clock display format. Defaults to 24h. Only relevant when showClock is true. */
+  timeFormat: TimeFormat;
+  /**
+   * UI scale multiplier applied to the root font-size. Defaults to 1.0.
+   * Values outside 0.5–2.0 are clamped on the frontend.
+   */
+  uiScale: number;
   launchDelaySecs: number;
   enablePlaytimeTracking: boolean;
   idleMode: IdleModeConfig;
@@ -167,6 +176,10 @@ export interface LockChangedPayload {
 
 export interface OnlyGameChangedPayload {
   onlyGameId: string | null;
+}
+
+export interface LockedCategoryChangedPayload {
+  lockedCategoryId: string | null;
 }
 
 /**

@@ -43,7 +43,11 @@ function resolveCountry(value: string): { name: string; flag: string } {
   return { name, flag: '' };
 }
 
-const SCROLL_STEP = 160;
+// Pixels scrolled per up/down nav tick. Kept small so a single press
+// nudges the description by a line or two — the previous 160px jumped
+// roughly half the visible area at typical font sizes, which felt
+// like a page-down on every tap.
+const SCROLL_STEP = 64;
 
 export default function CenterPanel() {
   const [state] = useLauncherStore();

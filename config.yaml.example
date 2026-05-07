@@ -67,6 +67,8 @@ runners:
 #   allowShutdown: true            # show system Shutdown in main Settings menu
 #   enableProfiles: false          # show avatar + sign-in/profile/log-out options
 #   showClock: false               # show a clock in the bottom-right corner
+#   timeFormat: "24h"              # clock format when showClock is true: "24h" (default) or "12h"
+#   uiScale: 1.0                   # global UI scale multiplier (clamped 0.5–2.0). Lower = smaller; default 1.0
 #   launchDelaySecs: 5             # countdown before launch in seconds (0 to disable)
 #   enablePlaytimeTracking: false  # show per-game total playtime in the info panel
 #   inGameMenu:                    # per-section toggles for the in-game (Guide-button) menu
@@ -74,7 +76,10 @@ runners:
 #     showHelp: true                 # show the "Help" entry (default true)
 #     showAboutGame: true            # show the "About game" entry (default true)
 #   notch:                         # optional branding pill anchored to the top of the screen
-#     image: game-asset://logo.png # image/logo shown in the notch (supports game-asset://)
+#     image: app-asset://logo.png  # image/logo shown in the notch. `app-asset://` resolves
+#                                  # under the appdata root (so logo.png lives next to
+#                                  # config.yaml, no need to put it inside games/).
+#                                  # `game-asset://` (under games/) and https:// also work.
 #     text: "My Arcade"            # short text label shown in the notch
 #   idleMode:                       # screensaver + in-game idle handling, both gated by idleTimeoutSecs
 #     idleTimeoutSecs: 0            # seconds of inactivity before idle handling kicks in; 0 disables it entirely

@@ -659,7 +659,8 @@ function LauncherApp() {
           !state.gameRunning &&
           !state.launching &&
           !closingGame() &&
-          !state.idleActive
+          !state.idleActive &&
+          !state.locked
         }
       >
         <CenterPanel />

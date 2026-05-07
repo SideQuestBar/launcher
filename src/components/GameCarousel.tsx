@@ -23,22 +23,29 @@ export default function GameCarousel() {
   return (
     <Show when={state.onlyGameId === null}>
       <section class={s.carouselSection}>
-        <nav class={s.categoryTabs}>
-          <For each={state.categories}>
-            {(cat) => (
-              <button
-                type="button"
-                class={cx(s.categoryTab, {
-                  [s.active]: state.selectedCategoryId === cat.id,
-                })}
-                aria-pressed={state.selectedCategoryId === cat.id}
-                onClick={() => actions.setSelectedCategory(cat.id)}
-              >
-                {cat.label}
-              </button>
-            )}
-          </For>
-        </nav>
+        {/* Category tabs are suppressed when a category is locked — the
+            launcher behaves as if only that category exists, so showing
+            the others would be misleading. The selectedCategoryId is
+            pinned to the locked id by setLockedCategoryId, so the
+            carousel's filter still resolves to the right slice. */}
+        <Show when={state.lockedCategoryId === null}>
+          <nav class={s.categoryTabs}>
+            <For each={state.categories}>
+              {(cat) => (
+                <button
+                  type="button"
+                  class={cx(s.categoryTab, {
+                    [s.active]: state.selectedCategoryId === cat.id,
+                  })}
+                  aria-pressed={state.selectedCategoryId === cat.id}
+                  onClick={() => actions.setSelectedCategory(cat.id)}
+                >
+                  {cat.label}
+                </button>
+              )}
+            </For>
+          </nav>
+        </Show>
 
         {/* Carousel */}
         <div class={s.carouselViewport}>

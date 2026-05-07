@@ -19,7 +19,11 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import type { LauncherActions } from '../store';
-import type { LockChangedPayload, OnlyGameChangedPayload } from '../types';
+import type {
+  LockChangedPayload,
+  LockedCategoryChangedPayload,
+  OnlyGameChangedPayload,
+} from '../types';
 
 export interface UseMqttStateListenersArgs {
   actions: LauncherActions;
@@ -46,8 +50,16 @@ export async function useMqttStateListeners(args: UseMqttStateListenersArgs): Pr
     },
   );
 
+  const unlistenLockedCategory = await listen<LockedCategoryChangedPayload>(
+    'locked_category_changed',
+    ({ payload }) => {
+      actions.setLockedCategoryId(payload.lockedCategoryId);
+    },
+  );
+
   return () => {
     unlistenLock();
     unlistenOnlyGame();
+    unlistenLockedCategory();
   };
 }

@@ -9,7 +9,10 @@ import type { Game, PlayingPhase } from '../types';
 import ControlHint from './ControlHint';
 import s from './PlayingView.module.css';
 
-const SUBVIEW_SCROLL_STEP_PX = 160;
+// Pixels scrolled per nav tick inside the in-game help / about-game
+// subviews. Kept in line with CenterPanel's SCROLL_STEP so all
+// scrollable surfaces in the launcher feel the same.
+const SUBVIEW_SCROLL_STEP_PX = 64;
 
 export interface PlayingMenuItem {
   id: 'resume' | 'settings' | 'help' | 'about' | 'exit';

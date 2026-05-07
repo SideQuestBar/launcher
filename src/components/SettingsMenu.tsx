@@ -42,7 +42,7 @@ const ALL_LANGUAGES = [
  * font size — small enough to feel responsive, big enough that holding
  * the stick for a beat doesn't feel like wading.
  */
-const SCROLL_STEP_PX = 120;
+const SCROLL_STEP_PX = 64;
 
 /**
  * Volume step (percent) per nav_left / nav_right on the volume slider.
@@ -91,6 +91,8 @@ export default function SettingsMenu() {
     allowShutdown: true,
     enableProfiles: false,
     showClock: false,
+    timeFormat: '24h',
+    uiScale: 1,
     launchDelaySecs: 0,
     enablePlaytimeTracking: false,
     idleMode: {
@@ -497,6 +499,8 @@ export default function SettingsMenu() {
       allowShutdown: true,
       enableProfiles: false,
       showClock: false,
+      timeFormat: '24h',
+      uiScale: 1,
       launchDelaySecs: 0,
       enablePlaytimeTracking: false,
       idleMode: {
