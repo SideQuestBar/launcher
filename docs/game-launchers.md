@@ -20,13 +20,24 @@ launcher:
 
 ### How it works
 
-The launcher opens `steam://rungameid/<appId>` via `xdg-open`. Steam handles the actual launch. Because Steam does not give us a direct child process to monitor, the backend searches `/proc` for a Steam "reaper" process associated with the app ID. It polls for up to 15 seconds for the reaper to appear, then monitors it until it exits. When the reaper exits, `game_stopped` is emitted to the frontend.
+The launcher opens `steam://rungameid/<appId>` via `xdg-open`. Steam handles the actual launch. Because Steam does not give us a direct child process to monitor, the backend tracks the game using two independent signals, with a generous cold-start window:
+
+1. **Cmdline scan**: poll `/proc` for any process whose `cmdline` contains `AppId=<appId>\0` (NUL-terminated to avoid prefix collisions like `AppId=4801` matching `AppId=480`). Catches the Steam reaper, `pressure-vessel-wrap`, and any other Steam helper that argv-stamps the app id.
+2. **`StateAppRunning` flag**: read Steam's own `appmanifest_<appId>.acf` and check bit 6 of `StateFlags`. This works even when the reaper PID is hidden by Flatpak/Snap sandboxing, because it's set by Steam itself based on its internal state machine.
+
+The discovery phase polls both signals every 500 ms for up to **120 seconds** (covers cold-start Steam booting from scratch). The first positive signal puts the launcher into the monitoring phase, which polls every second and only declares the game stopped after **5 consecutive idle polls** with no `AppId=<id>` PIDs and `StateAppRunning` clear (or the manifest missing).
+
+`stop()` for Steam games does a comprehensive sweep: snapshots every PID with `AppId=<id>\0` in cmdline plus all of their descendants, sends `SIGTERM` to each PID and the corresponding process groups, waits 3 seconds, then sends `SIGKILL` to any survivors. This works whether or not discovery ever managed to attach to a reaper, so an orphan game can always be killed from the UI.
+
+### Steam install detection
+
+The appmanifest lookup walks all known Steam install paths (native, Flatpak `com.valvesoftware.Steam`, Snap, and Debian-packaged), then reads each install's `libraryfolders.vdf` to discover library folders on secondary drives. If the manifest still isn't found (Steam not installed in any standard location, or game not installed), monitoring falls back to PID-only detection — discovery still works as long as the cmdline scan finds something.
 
 ### Limitations
 
-- Requires Steam to already be running.
-- The reaper detection scans `/proc` and may take a few seconds.
-- `SIGSTOP`/`SIGCONT` for the in-game menu pause/resume targets the reaper process; child game processes may or may not honour the signal depending on the game.
+- Requires Steam to be installed (Steam doesn't have to be running — the 120 s window covers cold-start).
+- If discovery times out at 120 s the launcher returns to the menu. The Steam app id is cleared, so subsequent stops won't sweep that app id; in practice this is the right call (the launcher gave up, the user moved on). If the game does eventually appear, it will run untracked. To handle this correctly the user can simply select the game and stop it again — `stop()` works against any in-flight `AppId=<id>` processes.
+- `SIGSTOP`/`SIGCONT` for the in-game menu pause/resume targets the first AppId-matching process (typically the Steam reaper); child game processes may or may not honour the signal depending on the game.
 
 ---
 
@@ -186,9 +197,9 @@ launch()
   ↓ focus_launcher()
 ```
 
-### `steam` / `pcsx2` / `duckstation`
+### `pcsx2` / `duckstation`
 
-These launchers use `/proc` scanning rather than monitoring a direct child, because the spawned process may exit immediately (Steam defers to a running instance; emulator AppImages may re-fork internally).
+These launchers use `/proc` scanning rather than monitoring a direct child, because the AppImage wrappers may re-fork internally and the spawned process exits immediately.
 
 ```
 launch()
@@ -199,6 +210,29 @@ launch()
   ↓ emit game_stopped
   ↓ 200ms delay
   ↓ focus_launcher()
+```
+
+### `steam`
+
+```
+launch()
+  ↓ xdg-open steam://rungameid/<appId>
+  ↓ emit game_started, store current_steam_app_id
+  ↓ discovery (≤ 120s, every 500ms):
+  ↓     either a PID with cmdline containing AppId=<id>\0
+  ↓     or appmanifest_<id>.acf StateAppRunning bit set
+  ↓ monitoring (every 1s):
+  ↓     consecutive 5x [no matching PIDs AND ACF clear] → done
+  ↓ emit game_stopped
+  ↓ clear current_steam_app_id
+  ↓ 200ms delay
+  ↓ focus_launcher()
+
+stop()  // Steam-specific path
+  ↓ snapshot all PIDs with AppId=<id>\0 in cmdline + descendants
+  ↓ SIGTERM each + each pgrp
+  ↓ wait 3s
+  ↓ SIGKILL survivors
 ```
 
 ### In-game menu (Guide button)

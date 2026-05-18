@@ -19,7 +19,10 @@ use crate::playtime::PlaytimeStore;
 use crate::types::LauncherError;
 use std::{
     process::Child,
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
     time::Instant,
 };
 
@@ -31,6 +34,17 @@ pub struct GameProcessManager {
     pub(super) current_game_id: Arc<Mutex<Option<String>>>,
     /// PID of an externally-monitored process (Steam reaper or PCSX2) rather than a direct child.
     pub(super) watched_pid: Arc<Mutex<Option<u32>>>,
+    /// Steam app id of the currently launched game, if any. Set by the
+    /// Steam launcher path so [`stop`] can do a comprehensive cmdline-based
+    /// sweep even when discovery never managed to attach to the reaper —
+    /// the orphan-process case the previous implementation could not
+    /// recover from.
+    pub(super) current_steam_app_id: Arc<Mutex<Option<u64>>>,
+    /// Set by [`stop`] to tell long-running watcher threads to abort early.
+    /// The Steam watcher's discovery loop polls this every iteration so a
+    /// user clicking Stop during the 120 s discovery window doesn't have to
+    /// wait it out.
+    pub(super) stop_requested: Arc<AtomicBool>,
     /// Wall-clock instant the current game entered the Playing state. Cleared on stop.
     pub(super) game_started_at: Arc<Mutex<Option<Instant>>>,
     /// Persistent per-game playtime totals.
@@ -45,12 +59,20 @@ impl GameProcessManager {
             game_paused: Arc::new(Mutex::new(false)),
             current_game_id: Arc::new(Mutex::new(None)),
             watched_pid: Arc::new(Mutex::new(None)),
+            current_steam_app_id: Arc::new(Mutex::new(None)),
+            stop_requested: Arc::new(AtomicBool::new(false)),
             game_started_at: Arc::new(Mutex::new(None)),
             playtime,
         }
     }
 
     pub fn stop(&self) -> Result<(), LauncherError> {
+        // Tell any watcher thread that's mid-discovery to abort. The Steam
+        // watcher polls this every ~500 ms; the others ignore it (they
+        // already have a direct child to monitor and exit promptly on
+        // SIGKILL of that child).
+        self.stop_requested.store(true, Ordering::SeqCst);
+
         *self
             .game_paused
             .lock()
@@ -62,7 +84,7 @@ impl GameProcessManager {
         if let Some(child) = lock.as_mut() {
             child
                 .kill()
-                .map_err(|e| LauncherError::Io(format!("Failed to stop game: {}", e)))?;
+                .map_err(|e| LauncherError::Io(format!("Failed to stop game: {e}")))?;
             log::info!("Game process killed");
             // Also try to take down the rest of the pgrp in case the
             // direct child was a wrapper that already forked the real
@@ -74,29 +96,42 @@ impl GameProcessManager {
                 .map_err(|_| LauncherError::LockPoisoned)?
             {
                 let _ = std::process::Command::new("kill")
-                    .args(["-9", &format!("-{}", pgid)])
+                    .args(["-9", &format!("-{pgid}")])
                     .output();
             }
             return Ok(());
         }
         drop(lock);
 
-        // Steam game (or wrapper-launched game whose direct child has
-        // already exited): kill the reaper and its entire process tree.
-        // Scanning /proc by PPid is reliable for live process trees.
-        // For wrapper-launched games we additionally signal the pgrp so
+        // Steam game: do a comprehensive cmdline-scoped sweep. This path
+        // also runs when discovery never managed to attach a `watched_pid`,
+        // so an orphan game can always be killed from the UI.
+        if let Some(app_id) = *self
+            .current_steam_app_id
+            .lock()
+            .map_err(|_| LauncherError::LockPoisoned)?
+        {
+            kill_steam_app(app_id);
+            // kill_steam_app already swept descendants + pgrps for every
+            // AppId=<id> root. Returning here avoids the fall-through
+            // sending `kill -9 -<pid>` against a stale (and possibly
+            // recycled) pgid via the `watched_pid` path below.
+            return Ok(());
+        }
+
+        // Non-Steam, wrapper-launched fallback: reaper / emulator process
+        // tree we discovered via /proc scanning. Scanning by PPid is
+        // reliable for live process trees; we also signal the pgrp so
         // orphans reparented to PID 1 still get reaped.
         if let Some(pid) = *self
             .watched_pid
             .lock()
             .map_err(|_| LauncherError::LockPoisoned)?
         {
-            log::info!("Killing game process tree rooted at pid={}", pid);
+            log::info!("Killing game process tree rooted at pid={pid}");
             kill_process_tree(pid);
-            // `kill -9 -<pgid>` reaches every process still in that group,
-            // including ones reparented to PID 1 after the leader exited.
             let _ = std::process::Command::new("kill")
-                .args(["-9", &format!("-{}", pid)])
+                .args(["-9", &format!("-{pid}")])
                 .output();
         }
         Ok(())
@@ -206,5 +241,81 @@ pub(super) fn kill_process_tree(root_pid: u32) {
     let _ = std::process::Command::new("kill")
         .args(["-9", &root_pid.to_string()])
         .output();
-    log::debug!("kill -9 {}", root_pid);
+    log::debug!("kill -9 {root_pid}");
+}
+
+/// Kills every Steam helper / reaper process associated with `app_id` plus
+/// all of their descendants and process groups. Uses two passes (SIGTERM →
+/// SIGKILL) so well-behaved processes (most Steam Linux Runtime helpers)
+/// can flush state cleanly while runaways still get force-killed.
+///
+/// The cmdline needle is NUL-terminated (`AppId=480\0`) so partial-prefix
+/// collisions (e.g. `AppId=4801`) don't return spurious matches.
+pub(super) fn kill_steam_app(app_id: u64) {
+    let needle = format!("AppId={app_id}\0");
+    let src = crate::proc::LinuxProcSource;
+    let roots = crate::proc::find_processes_by_cmdline(&src, &needle);
+
+    if roots.is_empty() {
+        log::info!("kill_steam_app: no processes matching AppId={app_id} found");
+        return;
+    }
+
+    // Snapshot every PID we want gone — root + descendants — before sending
+    // any signal. A process that forks during SIGTERM otherwise escapes
+    // SIGKILL.
+    let mut all_pids: Vec<u32> = Vec::new();
+    for root in &roots {
+        for pid in crate::proc::all_descendants(&src, *root) {
+            if !all_pids.contains(&pid) {
+                all_pids.push(pid);
+            }
+        }
+    }
+
+    log::info!(
+        "kill_steam_app: AppId={} → {} root(s), {} total pid(s) to terminate",
+        app_id,
+        roots.len(),
+        all_pids.len()
+    );
+
+    for pid in &all_pids {
+        let _ = std::process::Command::new("kill")
+            .args(["-TERM", &pid.to_string()])
+            .output();
+    }
+    // Also TERM each pgrp so anything reparented to PID 1 gets caught.
+    // The process_exists check shrinks the PID-recycle race window: a
+    // recycled root PID could put us in a brand-new unrelated pgrp,
+    // which we'd then signal. The check isn't airtight (TOCTOU between
+    // exists() and the fork+exec of `kill`), but it cuts the most likely
+    // failure mode (PID gone for several seconds before SIGTERM hits).
+    for root in &roots {
+        if crate::proc::process_exists(&src, *root) {
+            let _ = std::process::Command::new("kill")
+                .args(["-TERM", &format!("-{root}")])
+                .output();
+        }
+    }
+
+    std::thread::sleep(std::time::Duration::from_secs(3));
+
+    for pid in &all_pids {
+        if crate::proc::process_exists(&src, *pid) {
+            let _ = std::process::Command::new("kill")
+                .args(["-9", &pid.to_string()])
+                .output();
+        }
+    }
+    // Same recycle-guard for the per-pgrp SIGKILL: only signal the group if
+    // its leader is still alive. Otherwise the PID may have been recycled
+    // into an unrelated pgrp that we'd nuke.
+    for root in &roots {
+        if crate::proc::process_exists(&src, *root) {
+            let _ = std::process::Command::new("kill")
+                .args(["-9", &format!("-{root}")])
+                .output();
+        }
+    }
 }

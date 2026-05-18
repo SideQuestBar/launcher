@@ -25,6 +25,7 @@ mod mqtt;
 mod mqtt_state;
 mod playtime;
 mod proc;
+mod steam;
 mod types;
 mod window_utils;
 

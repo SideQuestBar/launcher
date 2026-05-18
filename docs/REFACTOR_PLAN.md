@@ -50,7 +50,7 @@ next task (writing tests) benefits maximally from the early batches.
 | # | Finding | Where |
 |---|---|---|
 | SHOULD-1 | Extract `dispatchAction(action, source, state, actions, ctx, callbacks)` as a free function. `TEST_PLAN.md` Wave 3 specifically calls for this; without it, the dispatch tests can't be written. | `src/App.tsx:326–589` |
-| SHOULD-2 | Extract a `ProcSource` trait owning `find_children`, `find_process_by_cmdline`, `find_steam_reaper`, `all_descendants`. Currently duplicated across `game_process.rs` and `window_utils.rs`, and untestable without a real `/proc`. | `src-tauri/src/game_process.rs:669-741`, `src-tauri/src/window_utils.rs:282-315` |
+| SHOULD-2 | Extract a `ProcSource` trait owning `find_children`, `find_process_by_cmdline`, `find_processes_by_cmdline`, `all_descendants`. Currently duplicated across `game_process.rs` and `window_utils.rs`, and untestable without a real `/proc`. | `src-tauri/src/game_process.rs:669-741`, `src-tauri/src/window_utils.rs:282-315` |
 | SHOULD-3 | Extract an `ActionEffects` trait covering `restart`, `reboot`, `shutdown`, `restart_launcher`. `mqtt::handle_action` currently shells out to `systemctl` and calls `app_handle.restart()` inline; trait makes it testable. | `src-tauri/src/mqtt.rs:142-323` |
 | SHOULD-4 | Consolidate the four `*Events.ts` files into one `eventBus.ts` with a generic typed dispatcher. The current pattern is identical except for the event name. | `src/mediaEvents.ts`, `src/panelEvents.ts`, `src/playingViewEvents.ts`, `src/settingsEvents.ts` |
 | SHOULD-5 | `mqtt.rs` (803 lines) splits naturally into `mqtt/{mod,client,state_payload,actions,discovery}.rs`. State payload, action handler, and HA discovery are already independent. | `src-tauri/src/mqtt.rs` |
@@ -123,7 +123,7 @@ shapes.
   pub fn find_children(src: &impl ProcSource, ppid: u32) -> Vec<u32> { ... }
   pub fn all_descendants(src: &impl ProcSource, root: u32) -> Vec<u32> { ... }
   pub fn find_process_by_cmdline(src: &impl ProcSource, needle: &str) -> Option<u32> { ... }
-  pub fn find_steam_reaper(src: &impl ProcSource, needle: &str) -> Option<u32> { ... }
+  pub fn find_processes_by_cmdline(src: &impl ProcSource, needle: &str) -> Vec<u32> { ... }
   ```
   Move the existing implementations from `game_process.rs` and `window_utils.rs` here, replacing the inline `std::fs::read_dir("/proc")` calls.
 - Create an `ActionEffects` trait in `src-tauri/src/mqtt.rs` (or a new `src-tauri/src/effects.rs`):

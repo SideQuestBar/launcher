@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Linux `/proc` access behind a trait so the helpers that walk it
-//! (`find_children`, `find_process_by_cmdline`, `find_steam_reaper`,
+//! (`find_children`, `find_process_by_cmdline`, `find_processes_by_cmdline`,
 //! `all_descendants`) can be unit-tested without a real `/proc`.
 //!
 //! Production code uses [`LinuxProcSource`], which delegates to `std::fs`.
@@ -54,6 +54,11 @@ impl ProcSource for LinuxProcSource {
                 pids.push(pid);
             }
         }
+        // `read_dir` order is filesystem-dependent. Sort so callers like
+        // `find_processes_by_cmdline(...).first()` get a deterministic
+        // pick — used by the Steam watcher to track a stable `watched_pid`
+        // for pause/resume, and matched by `FakeProc` in tests.
+        pids.sort_unstable();
         pids
     }
 
@@ -111,28 +116,25 @@ pub fn find_process_by_cmdline<S: ProcSource + ?Sized>(src: &S, needle: &str) ->
     None
 }
 
-/// Returns the first PID whose cmdline contains both `b"reaper"` and the
-/// caller-supplied `needle` (typically `"AppId=NNNN"`). Used to attach to
-/// the Steam reaper that owns a launched game's process tree.
-pub fn find_steam_reaper<S: ProcSource + ?Sized>(src: &S, needle: &str) -> Option<u32> {
+/// Returns every PID whose cmdline contains `needle` as a contiguous byte
+/// substring. Like [`find_process_by_cmdline`] but exhaustive — used to
+/// catch the full constellation of helpers spawned for a Steam app
+/// (`reaper`, `pressure-vessel-wrap`, `proton`, …) so the caller can both
+/// monitor and kill the whole set rather than relying on a single PID.
+pub fn find_processes_by_cmdline<S: ProcSource + ?Sized>(src: &S, needle: &str) -> Vec<u32> {
     let needle_bytes = needle.as_bytes();
+    let mut matches = Vec::new();
     for pid in src.list_pids() {
         if let Some(cmdline) = src.read_cmdline(pid) {
-            if cmdline.windows(6).any(|w| w == b"reaper")
-                && cmdline
-                    .windows(needle_bytes.len())
-                    .any(|w| w == needle_bytes)
+            if cmdline
+                .windows(needle_bytes.len())
+                .any(|w| w == needle_bytes)
             {
-                log::info!(
-                    "Steam reaper matched: pid={} cmdline={}",
-                    pid,
-                    String::from_utf8_lossy(&cmdline).replace('\0', " ").trim()
-                );
-                return Some(pid);
+                matches.push(pid);
             }
         }
     }
-    None
+    matches
 }
 
 /// Returns `root` plus every descendant in BFS order from a single
@@ -211,4 +213,86 @@ pub fn process_group_alive<S: ProcSource + ?Sized>(src: &S, pgid: u32) -> bool {
         }
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    /// In-memory ProcSource for unit tests.
+    struct FakeProc {
+        cmdlines: HashMap<u32, Vec<u8>>,
+        statuses: HashMap<u32, String>,
+        stats: HashMap<u32, String>,
+    }
+
+    impl FakeProc {
+        fn new() -> Self {
+            Self {
+                cmdlines: HashMap::new(),
+                statuses: HashMap::new(),
+                stats: HashMap::new(),
+            }
+        }
+
+        fn with_cmdline(mut self, pid: u32, args: &[&str]) -> Self {
+            let mut bytes = Vec::new();
+            for arg in args {
+                bytes.extend_from_slice(arg.as_bytes());
+                bytes.push(0);
+            }
+            self.cmdlines.insert(pid, bytes);
+            self
+        }
+    }
+
+    impl ProcSource for FakeProc {
+        fn list_pids(&self) -> Vec<u32> {
+            let mut pids: Vec<u32> = self.cmdlines.keys().copied().collect();
+            pids.sort_unstable();
+            pids
+        }
+        fn read_status(&self, pid: u32) -> Option<String> {
+            self.statuses.get(&pid).cloned()
+        }
+        fn read_cmdline(&self, pid: u32) -> Option<Vec<u8>> {
+            self.cmdlines.get(&pid).cloned()
+        }
+        fn exists(&self, pid: u32) -> bool {
+            self.cmdlines.contains_key(&pid)
+        }
+        fn read_stat(&self, pid: u32) -> Option<String> {
+            self.stats.get(&pid).cloned()
+        }
+    }
+
+    #[test]
+    fn find_processes_by_cmdline_returns_all_matches() {
+        let src = FakeProc::new()
+            .with_cmdline(101, &["reaper", "SteamLaunch", "AppId=480", "--", "./game"])
+            .with_cmdline(102, &["pressure-vessel-wrap", "AppId=480"])
+            .with_cmdline(103, &["unrelated", "AppId=999"]);
+        let mut matches = find_processes_by_cmdline(&src, "AppId=480\0");
+        matches.sort_unstable();
+        assert_eq!(matches, vec![101, 102]);
+    }
+
+    #[test]
+    fn nul_terminator_prevents_appid_prefix_collision() {
+        // Without a NUL terminator, "AppId=480" would also match "AppId=4801".
+        let src = FakeProc::new()
+            .with_cmdline(101, &["reaper", "AppId=4801"])
+            .with_cmdline(102, &["reaper", "AppId=480"]);
+        let matches = find_processes_by_cmdline(&src, "AppId=480\0");
+        assert_eq!(matches, vec![102]);
+    }
+
+    #[test]
+    fn find_processes_by_cmdline_empty_when_no_match() {
+        let src = FakeProc::new()
+            .with_cmdline(101, &["bash"])
+            .with_cmdline(102, &["nginx"]);
+        assert!(find_processes_by_cmdline(&src, "AppId=480\0").is_empty());
+    }
 }

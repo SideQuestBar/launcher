@@ -238,7 +238,7 @@ fn handle_action_missing_action_field_is_a_noop() { /* payload b"{}" */ }
 
 ### `game_process` /proc scanning
 
-`find_children`, `find_process_by_cmdline`, `find_steam_reaper`, and `all_descendants` (in `window_utils.rs`) all read `/proc` directly. To make them testable, extract a `ProcSource` trait:
+`find_children`, `find_process_by_cmdline`, `find_processes_by_cmdline`, and `all_descendants` (in `window_utils.rs`) all read `/proc` directly. To make them testable, extract a `ProcSource` trait:
 
 ```rust
 pub trait ProcSource {
@@ -286,12 +286,15 @@ fn find_process_by_cmdline_matches_substring() {
 fn find_process_by_cmdline_returns_none_when_no_match() {}
 
 #[test]
-fn find_steam_reaper_requires_both_reaper_substring_and_appid() {
+fn find_processes_by_cmdline_returns_every_match() {
     let src = MockProcSource::new()
-        .with_cmdline(700, b"reaper\0AppId=504230\0")
-        .with_cmdline(701, b"reaper\0AppId=999999\0")  // wrong app
-        .with_cmdline(702, b"steam\0AppId=504230\0");  // not the reaper
-    assert_eq!(find_steam_reaper(&src, "AppId=504230"), Some(700));
+        .with_cmdline(700, b"reaper\0SteamLaunch\0AppId=504230\0--\0./game\0")
+        .with_cmdline(701, b"pressure-vessel-wrap\0AppId=504230\0")
+        .with_cmdline(702, b"steam\0AppId=999999\0"); // wrong app
+    assert_eq!(
+        find_processes_by_cmdline(&src, "AppId=504230\0"),
+        vec![700, 701],
+    );
 }
 ```
 
