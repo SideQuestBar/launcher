@@ -5,12 +5,16 @@
 import { describe, expect, it } from 'vitest';
 import { locale, setLocale, t, tDynamic } from '.';
 
+// Looser-typed alias so tests can call `t` with string keys without fighting
+// the dictionary-key union — the type safety is already exercised in real components.
+const tStr = t as unknown as (key: string, vars?: Record<string, string>) => string;
+
 describe('i18n', () => {
   it('returns English by default at module load', () => {
     setLocale('en');
     expect(locale()).toBe('en');
     // `menu.title` is a well-anchored key present in every locale.
-    expect(t('menu.title' as never)).toBeTruthy();
+    expect(tStr('menu.title')).toBeTruthy();
   });
 
   it('switches dictionaries when setLocale is called', () => {
@@ -24,7 +28,7 @@ describe('i18n', () => {
   it('resolves template variables with {{ var }} syntax', () => {
     setLocale('en');
     // `game.launching` holds a template with {{ title }}.
-    const v = t('game.launching' as never, { title: 'Celeste' } as never);
+    const v = tStr('game.launching', { title: 'Celeste' });
     expect(typeof v).toBe('string');
     expect(v as unknown as string).toContain('Celeste');
   });

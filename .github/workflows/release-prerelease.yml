@@ -103,7 +103,7 @@ jobs:
           cat latest.json
 
       - name: Publish timestamped pre-release
-        uses: softprops/action-gh-release@153bb8e04406b158c6c84fc1615b65b24149a1fe # v2.6.1
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ steps.tag.outputs.tag }}
           name: "Pre-release ${{ steps.tag.outputs.short_sha }}"
@@ -127,7 +127,7 @@ jobs:
           fi
 
       - name: Publish rolling-prerelease release
-        uses: softprops/action-gh-release@153bb8e04406b158c6c84fc1615b65b24149a1fe # v2.6.1
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: rolling-prerelease
           name: "Rolling pre-release (latest)"

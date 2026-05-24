@@ -6,11 +6,11 @@
 //! picks which manifest URL to follow.
 //!
 //! - **Stable** channel: `https://github.com/Side-Quest-Bar/launcher/releases/latest/download/latest.json`
-//!   - GitHub's `releases/latest` alias resolves to the most recent
+//! - GitHub's `releases/latest` alias resolves to the most recent
 //!   non-prerelease release, and the release workflow uploads a `latest.json`
 //!   manifest alongside the AppImage.
 //! - **Prerelease** channel: `https://github.com/Side-Quest-Bar/launcher/releases/download/rolling-prerelease/latest.json`
-//!   - the pre-release workflow keeps a fixed `rolling-prerelease` release
+//! - the pre-release workflow keeps a fixed `rolling-prerelease` release
 //!   that's recreated on every push to `master`, so the URL is stable while
 //!   the underlying tag rotates.
 //!
