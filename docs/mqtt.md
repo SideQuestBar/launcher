@@ -28,7 +28,6 @@ The `machine_id` defaults to the system hostname when not set. All topics are na
 | Publish | `<prefix>/<machine_id>/state` | yes | Full state JSON payload |
 | Publish | `<prefix>/<machine_id>/state/<field>` | yes | Individual leaf for each field of the state JSON |
 | Publish | `<prefix>/<machine_id>/cmd_result` | no | Per-command acknowledgement (`{"action","ok","message"}`) |
-| Subscribe | `<prefix>/<machine_id>/action` | - | Combined-ingress JSON commands (legacy) |
 | Subscribe | `<prefix>/<machine_id>/cmd/<name>` | - | Per-command topics (Home Assistant–friendly) |
 | Subscribe | `<prefix>/<machine_id>/locked/set` | - | Set lock state (`ON` / `OFF`) for HA `switch` entity |
 
@@ -108,11 +107,7 @@ Idle ──► Menu ──► PreLaunching ──► Launching ──► Playing
 
 ## Commands
 
-Two ingress styles are supported in parallel; pick whichever is most convenient for your tooling.
-
-### A. Per-command topics (recommended, HA-native)
-
-Send the payload directly to a dedicated topic:
+Send the payload directly to a dedicated per-command topic:
 
 | Topic | Payload | Description |
 |---|---|---|
@@ -131,29 +126,6 @@ Send the payload directly to a dedicated topic:
 | `<prefix>/<machine_id>/cmd/shutdown` | (ignored) | Power off the machine (gated by `allow_system_actions`) |
 
 Per-command topics map cleanly to Home Assistant `button` / `switch` / `select` entities - each entity's `command_topic` is a single fixed topic with a fixed (or templatable) payload.
-
-### B. Combined `action` topic (legacy)
-
-Send a JSON object to `<prefix>/<machine_id>/action` with an `"action"` field:
-
-```json
-{ "action": "launch_game", "gameId": "celeste" }
-```
-
-| Action | Extra fields | Description |
-|---|---|---|
-| `lock` (alias `lock_toggle`) | - | Toggle UI lock |
-| `launch_game` | `"gameId": "<id>"` | Launch a specific game by its `id`. The state field `last_launch` is briefly set then cleared so HA's select widget resets |
-| `close_game` | - | Stop the currently running game |
-| `only_game` | `"gameId": "<id>"` (or omit / sentinel string) | Restrict the carousel to a single game. Same id again, omitting `gameId`, or passing one of `""` / `"all"` / `"reset"` / `"clear"` / `"none"` clears the restriction |
-| `clear_only_game` (alias `reset_only_game`) | - | Explicitly clear the only-game restriction |
-| `lock_category` | `"categoryId": "<id>"` (or omit / sentinel string) | Restrict the launcher to a single category - hides the category-cycle controls. Same toggle-off + sentinel-clear semantics as `only_game` |
-| `unlock_category` (alias `clear_locked_category`) | - | Explicitly clear the locked category |
-| `easter_egg` | - | Open the easter-egg overlay (dismissed by any input) |
-| `slideshow` (alias `start_slideshow`) | - | Start the idle slideshow now. Ignored under the same conditions as the dedicated topic |
-| `restart` | - | Restart the launcher process (gated by `allow_system_actions`) |
-| `reboot` | - | Reboot the machine (gated by `allow_system_actions`) |
-| `shutdown` | - | Power off the machine (gated by `allow_system_actions`) |
 
 ### Command results
 
@@ -263,7 +235,7 @@ When `locked` is `true`:
 - All controller and keyboard input is ignored by the frontend.
 - The `LockOverlay` component covers the screen.
 - MQTT commands continue to work (the backend is not locked, only the frontend UI).
-- Toggle off with `cmd/lock`, or set explicitly via `locked/set` (`ON`/`OFF`) or the legacy `{"action":"lock"}`.
+- Toggle off with `cmd/lock`, or set explicitly via `locked/set` (`ON`/`OFF`).
 
 The `locked` state is reflected in the published state payload so other subscribers can see it.
 
@@ -308,7 +280,7 @@ The MQTT client connects at startup if configured. On the underlying eventloop's
 
 On every successful connection (CONNACK):
 
-1. Subscribe to the action, command-wildcard, and `locked/set` topics.
+1. Subscribe to the command-wildcard and `locked/set` topics.
 2. If `discovery: true`, publish all Home Assistant discovery configs (retained).
 3. Publish `online` to the availability topic (retained).
 4. Publish the current state snapshot.
@@ -319,6 +291,6 @@ Subscriptions are re-established on every reconnect (the client uses MQTT's defa
 
 ## Security notes
 
-- `allow_system_actions: false` blocks `restart`, `reboot`, and `shutdown` regardless of how they are received (per-command topic, legacy action, or HA button). Setting this to `false` is recommended on cabs reachable from broker accounts you don't fully trust.
+- `allow_system_actions: false` blocks `restart`, `reboot`, and `shutdown` regardless of how they are received (per-command topic or HA button). Setting this to `false` is recommended on cabs reachable from broker accounts you don't fully trust.
 - Username/password is sent in plaintext over MQTT unless TLS is configured at the broker level. (TLS support inside the launcher is not yet implemented.)
 - Setting only `username` without `password` (or vice versa) is silently ignored; the launcher logs a warning at startup so you can spot the misconfiguration.

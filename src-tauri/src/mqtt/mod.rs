@@ -157,7 +157,6 @@ pub fn spawn_mqtt_thread(
                         consecutive_errors = 0;
 
                         for topic in [
-                            topics_net.action.as_str(),
                             topics_net.cmd_wildcard.as_str(),
                             topics_net.locked_set.as_str(),
                         ] {

@@ -16,8 +16,6 @@ pub(super) struct Topics {
     pub state_prefix: String,
     /// Retained `online` / `offline` (LWT-driven).
     pub availability: String,
-    /// Combined-action ingress (legacy). JSON `{action,gameId}` payloads.
-    pub action: String,
     /// Per-command topic prefix; the verb is appended (`cmd/launch_game`, …).
     pub cmd_prefix: String,
     /// Wildcard subscription that captures every per-command topic.
@@ -35,7 +33,6 @@ impl Topics {
             state: format!("{}/state", base),
             state_prefix: format!("{}/state/", base),
             availability: format!("{}/availability", base),
-            action: format!("{}/action", base),
             cmd_prefix: format!("{}/cmd/", base),
             cmd_wildcard: format!("{}/cmd/+", base),
             locked_set: format!("{}/locked/set", base),
@@ -54,7 +51,6 @@ mod tests {
         assert_eq!(t.state, "gamestation/cab-01/state");
         assert_eq!(t.state_prefix, "gamestation/cab-01/state/");
         assert_eq!(t.availability, "gamestation/cab-01/availability");
-        assert_eq!(t.action, "gamestation/cab-01/action");
         assert_eq!(t.cmd_prefix, "gamestation/cab-01/cmd/");
         assert_eq!(t.cmd_wildcard, "gamestation/cab-01/cmd/+");
         assert_eq!(t.locked_set, "gamestation/cab-01/locked/set");

@@ -329,26 +329,26 @@ The in-game menu's item list is gated by `ui.inGameMenu.{showSettings,showHelp,s
 
 | ID | Case | Expected | Severity |
 |---|---|---|---|
-| MQTT-40 | `{"action":"restart"}` | App relaunches | P0 |
-| MQTT-41 | `{"action":"reboot"}` | `systemctl reboot` invoked; non-zero exit (e.g. polkit denied) surfaces as `LauncherError::Other("systemctl reboot exited with status …")` | P0 |
-| MQTT-42 | `{"action":"shutdown"}` | `systemctl poweroff` invoked; same status check as `reboot` | P0 |
-| MQTT-43 | `{"action":"lock"}` (alias `lock_toggle`) | `LockOverlay` shown; second toggle removes | P1 |
-| MQTT-43a | `{"action":"lock_category","categoryId":"X"}` | Carousel filtered to one category; second invoke with same id or one of the documented sentinels (`""`/`all`/`reset`/`clear`/`none`) clears | P1 |
-| MQTT-43b | `{"action":"unlock_category"}` (alias `clear_locked_category`) | Lifts the category lock unconditionally | P1 |
-| MQTT-43c | `{"action":"clear_only_game"}` (alias `reset_only_game`) | Lifts the `only_game` restriction unconditionally | P1 |
-| MQTT-43d | `{"action":"easter_egg"}` | Easter-egg overlay opens as if Konami was entered | P2 |
-| MQTT-43e | `{"action":"slideshow"}` (alias `start_slideshow`) | Idle slideshow starts immediately (subject to the same suppression rules: not while game running / locked / `only_game` / no eligible games) | P2 |
-| MQTT-44 | `{"action":"close_game"}` while playing | Game stopped via Exiting flow | P0 |
-| MQTT-45 | `{"action":"close_game"}` while not playing | No-op (or surfaced warning); no crash | P1 |
-| MQTT-46 | `{"action":"launch_game","gameId":"valid-id"}` | Pre-launch flow runs (countdown if configured) | P0 |
-| MQTT-47 | `launch_game` with unknown id | `gameNotFound` returned; broker (or test consumer) sees no state-launching transition | P1 |
-| MQTT-48 | `launch_game` while another game running | `alreadyRunning` error; no stuck launching state | P1 |
-| MQTT-49 | `{"action":"only_game","gameId":"X"}` | Carousel filters; tabs hide | P1 |
-| MQTT-50 | `only_game` for the same id twice | Mode toggles off | P1 |
+| MQTT-40 | Publish to `cmd/restart` | App relaunches | P0 |
+| MQTT-41 | Publish to `cmd/reboot` | `systemctl reboot` invoked; non-zero exit (e.g. polkit denied) surfaces as `LauncherError::Other("systemctl reboot exited with status …")` | P0 |
+| MQTT-42 | Publish to `cmd/shutdown` | `systemctl poweroff` invoked; same status check as `reboot` | P0 |
+| MQTT-43 | Publish to `cmd/lock` (alias `cmd/lock_toggle`) | `LockOverlay` shown; second toggle removes | P1 |
+| MQTT-43a | Publish category id to `cmd/lock_category` | Carousel filtered to one category; second invoke with same id or one of the documented sentinels (`""`/`all`/`reset`/`clear`/`none`) clears | P1 |
+| MQTT-43b | Publish to `cmd/unlock_category` (alias `cmd/clear_locked_category`) | Lifts the category lock unconditionally | P1 |
+| MQTT-43c | Publish to `cmd/clear_only_game` (alias `cmd/reset_only_game`) | Lifts the `only_game` restriction unconditionally | P1 |
+| MQTT-43d | Publish to `cmd/easter_egg` | Easter-egg overlay opens as if Konami was entered | P2 |
+| MQTT-43e | Publish to `cmd/slideshow` (alias `cmd/start_slideshow`) | Idle slideshow starts immediately (subject to the same suppression rules: not while game running / locked / `only_game` / no eligible games) | P2 |
+| MQTT-44 | Publish to `cmd/close_game` while playing | Game stopped via Exiting flow | P0 |
+| MQTT-45 | Publish to `cmd/close_game` while not playing | No-op (or surfaced warning); no crash | P1 |
+| MQTT-46 | Publish `valid-id` (or `{"gameId":"valid-id"}`) to `cmd/launch_game` | Pre-launch flow runs (countdown if configured) | P0 |
+| MQTT-47 | `cmd/launch_game` with unknown id | `gameNotFound` returned; broker (or test consumer) sees no state-launching transition | P1 |
+| MQTT-48 | `cmd/launch_game` while another game running | `alreadyRunning` error; no stuck launching state | P1 |
+| MQTT-49 | Publish game id to `cmd/only_game` | Carousel filters; tabs hide | P1 |
+| MQTT-50 | `cmd/only_game` for the same id twice | Mode toggles off | P1 |
 | MQTT-51 | Malformed JSON payload | Error logged; subscriber thread keeps running | P1 |
-| MQTT-52 | Unknown `action` value | Logged; ignored | P1 |
+| MQTT-52 | Publish to `cmd/<unknown_verb>` | Logged; ignored | P1 |
 | MQTT-53 | Empty payload | Ignored, no panic | P1 |
-| MQTT-54 | Action arrives during launching countdown | Documented precedence (e.g. `close_game` cancels countdown) | P2 |
+| MQTT-54 | Command arrives during launching countdown | Documented precedence (e.g. `close_game` cancels countdown) | P2 |
 
 ---
 

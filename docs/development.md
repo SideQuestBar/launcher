@@ -88,7 +88,7 @@ Both `tauri` and `tauri:build` scripts in `package.json` set `WEBKIT_DISABLE_DMA
 ### Logging
 
 The launcher logs to **both** stderr and a file in the app data directory
-(`~/.local/share/sidequest-launcher/sidequest-launcher.log` on Linux). The
+(`~/.local/share/bar.side-quest.launcher/sidequest-launcher-<timestamp>.log` on Linux). The
 logging pipeline is `tauri-plugin-log`, configured inside
 `src-tauri/src/logging.rs`. The same pipeline carries both Rust
 (`log::info!()`) and SolidJS (`log.info()`) log lines - frontend entries

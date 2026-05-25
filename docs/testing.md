@@ -216,7 +216,7 @@ Production code uses a struct that wraps `app_handle.restart()` and shells out f
 fn handle_action_lock_toggles_shared_state() { /* lock false -> true -> false */ }
 
 #[test]
-fn handle_action_only_game_sets_game_id() { /* payload {"action":"only_game","gameId":"x"} */ }
+fn handle_action_only_game_sets_game_id() { /* publish "x" to cmd/only_game */ }
 
 #[test]
 fn handle_action_only_game_toggles_off_when_same_id_sent_twice() { /* asserts second call clears */ }
@@ -240,13 +240,10 @@ fn handle_action_shutdown_calls_effects() {}
 fn handle_action_close_game_sets_status_to_exiting() {}
 
 #[test]
-fn handle_action_unknown_verb_is_a_noop() { /* payload {"action":"floob"} */ }
+fn handle_action_unknown_verb_is_a_noop() { /* publish to cmd/floob */ }
 
 #[test]
 fn handle_action_malformed_json_does_not_panic() { /* payload b"{not json" */ }
-
-#[test]
-fn handle_action_missing_action_field_is_a_noop() { /* payload b"{}" */ }
 ```
 
 `launch_game` itself ends up invoking `GameProcessManager::launch`, which spawns processes. Either tag those tests `#[ignore]` and use `/bin/true` as the launcher, or refactor `launch_game` to take a closure for the spawn step. The closure approach is cleaner; do it as part of the same refactor that introduces `ActionEffects`.
@@ -592,7 +589,7 @@ A `tests/contract/mqtt-state.test.ts` test:
 1. Starts a local Mosquitto (CI: `docker compose up -d mosquitto`; locally: assume system Mosquitto on port 1883).
 2. Boots the launcher pointed at the fixture config + a `mqtt.host: localhost` block.
 3. Subscribes to `gamestation/<machine-id>/state`.
-4. For each action in the documented matrix, publishes to the action topic, waits for the next state message, and asserts:
+4. For each action in the documented matrix, publishes to the matching `cmd/<verb>` topic, waits for the next state message, and asserts:
    - The JSON parses against a JSON Schema (`tests/contract/mqtt-state.schema.json`).
    - The semantic field values match expectations (e.g. after `lock`, `locked: true`).
 5. Tears down.

@@ -102,10 +102,22 @@ The production binary will be at `src-tauri/target/release/sidequest-launcher`.
 
 ## Configuration
 
-The launcher reads its configuration from `~/.config/sidequest-launcher/config.yaml`.
+**Production** builds read configuration from:
+
+```
+~/.local/share/bar.side-quest.launcher/config.yaml
+```
+
+**Development** builds (`bun run tauri dev`) check `./config.yaml` in the project root first, then fall back to the same production path above.
+
+To set up your config:
 
 ```bash
-cp config.yaml.example ~/.config/sidequest-launcher/config.yaml
+# Production
+cp config.yaml.example ~/.local/share/bar.side-quest.launcher/config.yaml
+
+# Dev (shortcut — keeps your production config untouched)
+cp config.yaml.example ./config.yaml
 ```
 
 See [docs/configuration.md](docs/configuration.md) for the full reference, including all game launcher types, emulator runner config, categories, labels, and asset paths.
@@ -172,7 +184,7 @@ When MQTT is configured, the launcher publishes retained state, advertises avail
 | `gamestation/<machine_id>/cmd/reboot` | (ignored) | Reboot the machine |
 | `gamestation/<machine_id>/cmd/shutdown` | (ignored) | Power off the machine |
 
-The legacy combined-action topic `gamestation/<machine_id>/action` (JSON `{"action":"…","gameId":"…"}`) is also still accepted. Every command produces an acknowledgement on `gamestation/<machine_id>/cmd_result`. Destructive system actions are gated by `mqtt.allow_system_actions` in the config (default: `true`).
+Every command produces an acknowledgement on `gamestation/<machine_id>/cmd_result`. Destructive system actions are gated by `mqtt.allow_system_actions` in the config (default: `true`).
 
 **Home Assistant auto-discovery:** set `mqtt.discovery: true` in the config and the launcher will self-register a single device with sensors, binary sensors, a switch, buttons, and a "Launch game" select on connect - no HA YAML required.
 
@@ -204,7 +216,7 @@ See [docs/mqtt.md](docs/mqtt.md) for the full state machine, discovery topics, m
 
 **Commit style:** This project uses [Conventional Commits](https://www.conventionalcommits.org/). Prefix every commit message with a type: `feat:`, `fix:`, `docs:`, `chore:`, `refactor:`, `perf:`, `test:`, or `style:`. Breaking changes must include a `!` after the type (e.g. `feat!:`) or a `BREAKING CHANGE:` footer.
 
-**Bug reports:** Include your distro, compositor (Hyprland / Sway / KDE / X11), the relevant `config.yaml` section, and any output from `~/.local/share/sidequest-launcher/sidequest-launcher.log` around the failure.
+**Bug reports:** Include your distro, compositor (Hyprland / Sway / KDE / X11), the relevant `config.yaml` section, and any output from `~/.local/share/bar.side-quest.launcher/sidequest-launcher-<timestamp>.log` around the failure.
 
 ---
 

@@ -27,11 +27,10 @@ use serde_json::{json, Value};
 use std::sync::Arc;
 use tauri::Emitter;
 
-/// Try to extract a `gameId` from various command payload shapes:
-/// - JSON object `{"gameId":"...","action":"..."}` (combined-action ingress)
-/// - JSON object `{"gameId":"..."}` (per-command topic)
-/// - JSON string `"celeste"` (per-command topic)
-/// - Plain string `celeste` (per-command topic, what HA `select` sends)
+/// Try to extract a `gameId` from various per-command payload shapes:
+/// - JSON object `{"gameId":"..."}`
+/// - JSON string `"celeste"`
+/// - Plain string `celeste` (what HA `select` sends)
 fn extract_game_id(payload: &[u8], parsed: &Option<Value>) -> Option<String> {
     if let Some(v) = parsed {
         if let Some(s) = v.get("gameId").and_then(|x| x.as_str()) {
@@ -391,8 +390,9 @@ fn extract_category_id(payload: &[u8], parsed: &Option<Value>) -> Option<String>
     Some(raw.trim_matches('"').to_string())
 }
 
-/// Handle an inbound message. Decides whether it's the combined `action`
-/// topic or one of the per-command topics, then forwards to `dispatch_action`.
+/// Handle an inbound message. Resolves the action verb from the topic
+/// (either the HA-style `locked/set` switch or one of the per-command
+/// `cmd/<verb>` topics) and forwards to `dispatch_action`.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn handle_message(
     topic: &str,
@@ -410,18 +410,7 @@ pub(super) fn handle_message(
 ) {
     let parsed: Option<Value> = serde_json::from_slice(payload).ok();
 
-    let action: String = if topic == topics.action {
-        match parsed
-            .as_ref()
-            .and_then(|v| v.get("action").and_then(|a| a.as_str()))
-        {
-            Some(a) => a.to_string(),
-            None => {
-                log::warn!("MQTT: action topic message without 'action' field");
-                return;
-            }
-        }
-    } else if topic == topics.locked_set {
+    let action: String = if topic == topics.locked_set {
         "lock_set".to_string()
     } else if let Some(suffix) = topic.strip_prefix(&topics.cmd_prefix) {
         suffix.to_string()
@@ -459,7 +448,7 @@ mod tests {
 
     #[test]
     fn extract_game_id_from_json_object() {
-        let raw = br#"{"gameId":"celeste","action":"launch_game"}"#;
+        let raw = br#"{"gameId":"celeste"}"#;
         assert_eq!(
             extract_game_id(raw, &parse(raw)),
             Some("celeste".to_string())
@@ -506,10 +495,10 @@ mod tests {
         // payload as a `Some`. The dispatch_action call site then
         // separately filters with `!is_empty() && !sentinel(...)` so
         // garbage values like this are rejected at the next step.
-        let raw = br#"{"action":"close_game"}"#;
+        let raw = br#"{"other":"value"}"#;
         assert_eq!(
             extract_game_id(raw, &parse(raw)),
-            Some(r#"{"action":"close_game"}"#.to_string())
+            Some(r#"{"other":"value"}"#.to_string())
         );
     }
 
