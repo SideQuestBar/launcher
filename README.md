@@ -116,7 +116,7 @@ To set up your config:
 # Production
 cp config.yaml.example ~/.local/share/bar.side-quest.launcher/config.yaml
 
-# Dev (shortcut — keeps your production config untouched)
+# Dev (shortcut - keeps your production config untouched)
 cp config.yaml.example ./config.yaml
 ```
 

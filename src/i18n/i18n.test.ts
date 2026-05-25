@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest';
 import { locale, setLocale, t, tDynamic } from '.';
 
 // Looser-typed alias so tests can call `t` with string keys without fighting
-// the dictionary-key union — the type safety is already exercised in real components.
+// the dictionary-key union - the type safety is already exercised in real components.
 const tStr = t as unknown as (key: string, vars?: Record<string, string>) => string;
 
 describe('i18n', () => {
