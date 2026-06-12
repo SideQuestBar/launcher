@@ -40,9 +40,28 @@ pub struct MqttConfig {
     #[serde(default = "default_discovery_prefix")]
     pub discovery_prefix: String,
     /// Whether destructive system actions (`restart`, `reboot`, `shutdown`)
-    /// received over MQTT should be honoured. Default: `true`.
-    #[serde(default = "default_true")]
+    /// received over MQTT should be honoured. Default: `false` - anyone who
+    /// can publish to the broker could otherwise power the machine off, so
+    /// remote system control is strictly opt-in.
+    #[serde(default)]
     pub allow_system_actions: bool,
+    /// TLS settings for the broker connection. Plain TCP when omitted.
+    #[serde(default)]
+    pub tls: Option<MqttTlsConfig>,
+}
+
+/// TLS settings for the MQTT broker connection.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MqttTlsConfig {
+    /// Enable TLS. Default: `false`. Remember to also switch `port` (TLS
+    /// brokers conventionally listen on 8883, not 1883).
+    #[serde(default)]
+    pub enabled: bool,
+    /// Path to a PEM CA certificate (or bundle) used to verify the broker,
+    /// e.g. the self-signed CA of a local Mosquitto. `~` is expanded.
+    /// Required when `enabled` is true - the launcher refuses to start an
+    /// unverifiable TLS session rather than silently fall back to plain TCP.
+    pub ca_cert: Option<String>,
 }
 
 fn default_mqtt_port() -> u16 {
@@ -303,8 +322,8 @@ fn default_ui_scale() -> f32 {
 /// been received for that many seconds, two distinct things can happen:
 ///
 /// - **No game running** → a full-screen slideshow of the configured games
-///   fades in. Each slide picks a random screenshot (or falls back to the
-///   background / cover image) and overlays the game's logo or title
+///   fades in. Each slide picks a random screenshot (games without
+///   screenshots are skipped) and overlays the game's logo or title
 ///   together with metadata. A constant `bottom_label` text stays anchored
 ///   to the bottom of the screen for the entire slideshow.
 /// - **A game is running** → the launcher is brought to the foreground and
@@ -479,15 +498,12 @@ fn default_update_check_delay_secs() -> u32 {
     30
 }
 
-/// Auto-updater configuration. The updater code is only wired up in release
-/// builds - `tauri dev` skips it so the dev loop never tries to upgrade
-/// itself out from under you.
+/// Auto-updater configuration. The updater runs in both dev and release
+/// builds; the only gate is the `enabled` flag below.
 ///
 /// Auto-update is opt-in: an arcade cabinet operator probably doesn't want
 /// the launcher fetching a new binary mid-event, so `enabled` defaults to
-/// `false`. The Settings menu surfaces an explicit "Check for updates"
-/// button regardless of this flag - `enabled` only controls the automatic
-/// check at boot.
+/// `false`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdaterConfig {
@@ -497,7 +513,9 @@ pub struct UpdaterConfig {
     pub enabled: bool,
     /// Which channel to follow: `stable` (default) or `prerelease`.
     /// Stable follows the `vX.Y.Z` release tags; prerelease follows the
-    /// rolling `prerelease-<sha>` tags the master CI publishes on every push.
+    /// fixed `rolling-prerelease` tag that the master CI re-points on
+    /// every push (the per-commit `prerelease-<sha>` releases are archives,
+    /// not an update channel).
     #[serde(default = "default_update_channel")]
     pub channel: UpdateChannel,
     /// Seconds to wait after launcher start before the first automatic

@@ -13,12 +13,11 @@ pub enum LauncherError {
     ProcessSpawnFailed(String),
     LockPoisoned,
     Io(String),
-    /// Returned by Linux-only commands (`get_volume`, `set_volume`,
-    /// `system_shutdown`, `system_restart`, etc.) when invoked on a
-    /// non-Linux build. The launcher targets Linux exclusively at the
-    /// moment; this variant exists so the frontend can render a clear
-    /// "not supported on this OS" message instead of a confusing Tauri
-    /// command failure.
+    /// Currently unconstructed: the crate is Linux-only (`compile_error!`
+    /// in lib.rs), so the non-Linux command fallbacks that used to return
+    /// this were removed. Kept in the enum (and mirrored in the frontend
+    /// types) so a future multi-platform port can return a clear
+    /// "not supported on this OS" message without an error-shape change.
     UnsupportedPlatform(String),
     Other(String),
 }

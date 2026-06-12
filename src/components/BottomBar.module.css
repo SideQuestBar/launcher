@@ -1,6 +1,6 @@
 .bottombar {
   position: relative;
-  z-index: 9001;
+  z-index: var(--z-bottombar);
   /* Pin to the last explicit row of #root's grid. `-1` alone resolves to
      `grid-row-start: -1; grid-row-end: auto` (span 1 past the grid),
      which leaves the third explicit row empty as a gap when the carousel

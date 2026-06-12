@@ -14,16 +14,16 @@ interface Props {
   startDelaySecs: number;
   bottomLabel: string;
   /**
-   * Called when the user dismisses the slideshow via direct overlay click.
-   * The id of the game that was being displayed at the moment of dismissal
-   * is passed back so the parent can navigate the carousel to that game.
+   * Called when the slideshow is dismissed. The id of the game that was
+   * being displayed at the moment of dismissal is passed back so the parent
+   * can navigate the carousel to that game.
    */
   onDismiss: (currentGameId: string | null) => void;
   /**
    * Called whenever the on-screen slide changes. Lets the parent track the
    * "currently displayed game" so it can apply the same navigate-on-dismiss
-   * behaviour when the slideshow is dismissed via an external input
-   * (keyboard / controller listener) rather than a direct overlay click.
+   * behaviour when the slideshow is dismissed from the keyboard / controller
+   * listeners in App.tsx.
    */
   onSlideChange?: (gameId: string | null) => void;
 }
@@ -39,9 +39,9 @@ function shuffled<T>(input: readonly T[]): T[] {
 }
 
 function imageScreenshots(game: Game): string[] {
-  // Screenshots are the only allowed source for the slideshow. We filter out
-  // video URLs because the slideshow renders everything through a plain <img>
-  // tag - video URLs would just produce broken images.
+  // Screenshots are the only allowed source for the slideshow, filtered to
+  // images. classifyMedia currently always returns 'image'; the classification
+  // hook exists for future video support (see lib/media.ts).
   return game.screenshotUrls.filter((u) => classifyMedia(u).kind === 'image');
 }
 

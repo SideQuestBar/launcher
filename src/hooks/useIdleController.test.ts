@@ -9,7 +9,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { LauncherActions, LauncherState } from '../store';
-import type { Game, UiConfig } from '../types';
+import { DEFAULT_UI_CONFIG, type Game, type UiConfig } from '../types';
 import { type UseIdleControllerArgs, useIdleController } from './useIdleController';
 
 // `vi.mock` is hoisted by Vitest to the top of the module, so the import
@@ -19,28 +19,12 @@ vi.mock('@tauri-apps/api/core', () => ({
 }));
 
 const makeUiConfig = (overrides: Partial<UiConfig['idleMode']> = {}): UiConfig => ({
-  languages: null,
-  allowVolumeControl: true,
-  allowRestart: true,
-  allowRestartLauncher: true,
-  allowShutdown: true,
-  enableProfiles: false,
-  showClock: false,
-  timeFormat: '24h',
-  uiScale: 1,
-  launchDelaySecs: 5,
-  enablePlaytimeTracking: false,
+  ...DEFAULT_UI_CONFIG,
   idleMode: {
+    ...DEFAULT_UI_CONFIG.idleMode,
     idleTimeoutSecs: 30,
-    startDelaySecs: 0,
-    slideDurationSecs: 30,
-    bottomLabel: '',
-    autoCloseCountdownSecs: 120,
-    postLaunchGraceSecs: 300,
     ...overrides,
   },
-  inGameMenu: { showSettings: true, showHelp: true, showAboutGame: true },
-  notch: null,
 });
 
 const makeGame = (id = 'celeste'): Game => ({
@@ -99,6 +83,8 @@ const makeActions = (): LauncherActions => ({
   setIngameMenuActive: vi.fn(),
   setPlaytimes: vi.fn(),
   setIdleActive: vi.fn(),
+  filteredGames: vi.fn(() => []),
+  currentGame: vi.fn(() => undefined),
 });
 
 interface ArgsBag {

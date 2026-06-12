@@ -66,8 +66,6 @@ interface Props {
   menuVisibility: PlayingMenuVisibility;
   onMenuItemClicked: (id: PlayingMenuItem['id']) => void;
   onBackFromSubView: () => void;
-  /** Setter exposed back to the App so the menu reset on close stays in sync. */
-  setSelectedMenuIndex?: (index: number) => void;
 }
 
 /**
@@ -153,7 +151,6 @@ export default function PlayingView(props: Props) {
 
   return (
     <div class={s.overlay}>
-      {/* Launching display */}
       <Show when={props.phase === 'launching'}>
         <div class={s.phaseContent}>
           <Title game={props.game} />
@@ -166,7 +163,6 @@ export default function PlayingView(props: Props) {
         </div>
       </Show>
 
-      {/* Exiting display */}
       <Show when={props.phase === 'exiting'}>
         <div class={s.phaseContent}>
           <div class={s.phaseLine}>{t('game.closing', { title: titleText() })}</div>

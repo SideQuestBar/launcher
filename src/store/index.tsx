@@ -1,7 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { createContext, type JSX, useContext } from 'solid-js';
+import { createContext, createMemo, type JSX, useContext } from 'solid-js';
 import { createStore, produce, type SetStoreFunction } from 'solid-js/store';
-import type { Category, Game, LauncherView, UiConfig } from '../types';
+import {
+  type Category,
+  DEFAULT_UI_CONFIG,
+  type Game,
+  type LauncherView,
+  type UiConfig,
+} from '../types';
 
 export interface LauncherState {
   view: LauncherView;
@@ -56,6 +62,15 @@ export interface LauncherActions {
   setIngameMenuActive: (v: boolean) => void;
   setPlaytimes: (totals: Record<string, number>) => void;
   setIdleActive: (v: boolean) => void;
+  /**
+   * Derived accessor: the games visible in the carousel. Only-game mode
+   * narrows the list to that single game; otherwise the selected category
+   * filter applies. Shared by App, GameCarousel, CenterPanel, MediaOverlay
+   * and the store's own actions so the derivation exists exactly once.
+   */
+  filteredGames: () => Game[];
+  /** Derived accessor: `filteredGames()[selectedGameIndex]`. */
+  currentGame: () => Game | undefined;
 }
 
 type LauncherStore = [LauncherState, LauncherActions];
@@ -104,33 +119,7 @@ export function LauncherStoreProvider(props: { children: JSX.Element }) {
     locked: false,
     onlyGameId: null,
     lockedCategoryId: null,
-    uiConfig: {
-      languages: null,
-      allowVolumeControl: true,
-      allowRestart: true,
-      allowRestartLauncher: true,
-      allowShutdown: true,
-      enableProfiles: false,
-      showClock: false,
-      timeFormat: '24h',
-      uiScale: 1,
-      launchDelaySecs: 5,
-      enablePlaytimeTracking: false,
-      idleMode: {
-        idleTimeoutSecs: 0,
-        startDelaySecs: 0,
-        slideDurationSecs: 30,
-        bottomLabel: '',
-        autoCloseCountdownSecs: 120,
-        postLaunchGraceSecs: 300,
-      },
-      inGameMenu: {
-        showSettings: true,
-        showHelp: true,
-        showAboutGame: true,
-      },
-      notch: null,
-    },
+    uiConfig: DEFAULT_UI_CONFIG,
     launchingGame: null,
     launching: false,
     ingameMenuActive: false,
@@ -155,6 +144,13 @@ export function LauncherStoreProvider(props: { children: JSX.Element }) {
           console.groupEnd();
         }
       }) as SetStoreFunction<LauncherState>);
+
+  const filteredGames = createMemo(() => {
+    if (state.onlyGameId !== null) return state.games.filter((g) => g.id === state.onlyGameId);
+    return state.games.filter((g) => g.categoryId === state.selectedCategoryId);
+  });
+
+  const currentGame = createMemo(() => filteredGames()[state.selectedGameIndex]);
 
   const actions: LauncherActions = {
     setView(view) {
@@ -223,8 +219,9 @@ export function LauncherStoreProvider(props: { children: JSX.Element }) {
           if (game.categoryId !== s.selectedCategoryId) {
             s.selectedCategoryId = game.categoryId;
           }
-          const filtered = s.games.filter((g) => g.categoryId === s.selectedCategoryId);
-          const idx = filtered.findIndex((g) => g.id === id);
+          // Solid recomputes stale memos on read even mid-`produce`, so this
+          // already reflects the category switch above.
+          const idx = filteredGames().findIndex((g) => g.id === id);
           if (idx >= 0) s.selectedGameIndex = idx;
           s.selectedScreenshotIndex = 0;
         }),
@@ -245,14 +242,10 @@ export function LauncherStoreProvider(props: { children: JSX.Element }) {
     },
 
     navigateScreenshot(dir) {
+      const total = currentGame()?.screenshotUrls.length ?? 0;
+      if (total === 0) return;
       setState(
         produce((s) => {
-          const game =
-            s.onlyGameId !== null
-              ? s.games.find((g) => g.id === s.onlyGameId)
-              : s.games.filter((g) => g.categoryId === s.selectedCategoryId)[s.selectedGameIndex];
-          const total = game?.screenshotUrls.length ?? 0;
-          if (total === 0) return;
           const delta = dir === 'down' ? 1 : -1;
           s.selectedScreenshotIndex =
             (((s.selectedScreenshotIndex + delta) % total) + total) % total;
@@ -351,6 +344,9 @@ export function LauncherStoreProvider(props: { children: JSX.Element }) {
     setIdleActive(v) {
       setState('idleActive', v);
     },
+
+    filteredGames,
+    currentGame,
   };
 
   // Expose the store on window in dev/test builds so E2E specs can read

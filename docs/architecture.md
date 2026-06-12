@@ -15,7 +15,6 @@ SideLauncher is a desktop application built with [Tauri](https://tauri.app). The
 │  ├── lib/              dispatchAction, eventBus, markdown, │
 │  │                     media, country helpers              │
 │  ├── i18n/             en/de/fr dictionaries + countries   │
-│  ├── theme/            PandaCSS tokens, recipes            │
 │  └── types/            TypeScript types                    │
 └──────────────────────┬─────────────────────────────────────┘
                        │ Tauri IPC (invoke / emit)
@@ -33,9 +32,11 @@ SideLauncher is a desktop application built with [Tauri](https://tauri.app). The
 │  ├── playtime.rs       Per-game total persistence          │
 │  ├── proc.rs           /proc PID lookups                   │
 │  ├── steam.rs          Steam appmanifest discovery         │
-│  ├── effects.rs        Frontend-facing side-effects        │
+│  ├── effects.rs        System actions (restart/reboot/off) │
+│  ├── audio.rs          Default-sink volume via pactl       │
+│  ├── util.rs           Mutex recovery + kill(2) helpers    │
 │  ├── logging.rs        tauri-plugin-log configuration      │
-│  ├── updater.rs        Auto-update (release builds only)   │
+│  ├── updater.rs        Auto-update (config-gated)          │
 │  ├── autostart.rs      XDG autostart reconciliation        │
 │  ├── window_utils.rs   Compositor-specific focus           │
 │  └── types.rs          Shared Rust types                   │
@@ -47,17 +48,19 @@ SideLauncher is a desktop application built with [Tauri](https://tauri.app). The
 The launcher boots a small number of long-lived background threads / tasks
 in addition to the main Tauri UI thread. They communicate with the
 frontend via Tauri events and with each other via the shared
-`SharedLauncherState` (mutex-guarded). Every loop checks the
-`shutdown: Arc<AtomicBool>` stored in `AppState` between iterations so a
-clean exit can drain them - `lib.rs` flips that flag during the Tauri
-`RunEvent::Exit` handler and gives them a brief window to wind down.
+`SharedLauncherState` (mutex-guarded). The controller thread and the
+foreground enforcer check the `shutdown: Arc<AtomicBool>` stored in
+`AppState` between iterations so a clean exit can drain them - `lib.rs`
+flips that flag during the Tauri `RunEvent::ExitRequested` handler and
+gives them a brief window to wind down. The MQTT threads do **not** check
+the flag; they live until the process exits.
 
 | Thread / task | Lives in | Lifecycle | Owns | Talks back via | Shutdown |
 |---|---|---|---|---|---|
 | **gilrs controller polling** | `src-tauri/src/controller.rs::spawn_controller_thread` | Forever (one per launcher boot) | The `gilrs::Gilrs` handle and the per-pad rumble effect state. | Emits `controller_input`, `controller_connected`, `controller_disconnected` Tauri events on a 8 ms tick. | Checks `shutdown` between polls and exits the loop. |
-| **MQTT eventloop** | `src-tauri/src/mqtt/mod.rs::spawn_mqtt_thread` | Forever, but **conditional** - only spawned if `config.mqtt` is set. | The `rumqttc` async eventloop, reconnect/backoff state (1, 2, 4, …, 60 s cap), and the outbound publish queue. | Mutates `SharedLauncherState` on inbound commands; emits Tauri events for frontend-facing effects (`ActionEffects`); publishes retained state, command acks, and the LWT availability topic. | Checks `shutdown` on each loop turn; the eventloop is dropped, which sends a clean MQTT disconnect. |
+| **MQTT client thread** | `src-tauri/src/mqtt/mod.rs::spawn_mqtt_thread` | Forever, but **conditional** - only spawned if `config.mqtt` is set. | The `rumqttc` synchronous `Client` / `Connection` pair, reconnect/backoff state (2, 4, 8, …, 60 s cap), and the outbound publish queue. | Mutates `SharedLauncherState` on inbound commands; emits Tauri events for frontend-facing effects (`ActionEffects`); publishes retained state, command acks, and the LWT availability topic. | Does **not** check `shutdown` - the thread runs until the process exits; the broker's LWT flips availability to `offline`. |
 | **Foreground enforcement loop** | Closure inside `setup()` in `src-tauri/src/lib.rs` (release builds only) | Forever, but **release-only** - gated by `cfg(not(debug_assertions))` at the call site so dev builds never refocus your editor. | A reference to the shared state plus the compositor-specific focus helpers in `window_utils.rs`. | No frontend traffic - it operates on the OS window directly. | Sleeps 5 s between iterations, checks `shutdown` on every wake. Skips refocus while `gameRunning` is true (the game owns the foreground while it's up). |
-| **Auto-updater check** | `src-tauri/src/updater.rs::spawn_auto_check` | **One-shot** Tokio task, only spawned if `updater.enabled: true` and only compiled into release builds. | The Tauri updater handle and the channel-aware endpoint URL. | Emits a Tauri event when an update is found / applied so the frontend can show progress, then exits. | No loop to shut down - the task finishes naturally after the check (or after applying an update, which restarts the process). |
+| **Auto-updater check** | `src-tauri/src/updater.rs::spawn_auto_check` | **One-shot** Tokio task, spawned in dev and release builds alike; a no-op unless `updater.enabled: true`. | The Tauri updater handle and the channel-aware endpoint URL. | Nothing - progress and results are only logged; there is no frontend updater UI. | No loop to shut down - the task finishes naturally after the check (or after applying an update, which restarts the process). |
 
 The Tauri UI thread owns everything else: every `#[tauri::command]` runs
 on it, the SolidJS frontend talks to it via `invoke` / `emit`, and the
@@ -111,7 +114,7 @@ App.tsx          dispatch action → store mutations
 ```
 MQTT broker
   ↓ subscribe
-mqtt/mod.rs          rumqttc event loop
+mqtt/mod.rs          rumqttc client thread
   ↓
 mqtt/actions.rs      handle_message() → dispatch
   ↓
@@ -147,16 +150,16 @@ Local assets are served via two custom Tauri URI schemes registered at startup i
 ```
 game-asset://games/<game-id>/<filename>
   ↓
-~/.config/sidequest-launcher/games/<game-id>/<filename>
+~/.local/share/bar.side-quest.launcher/games/<game-id>/<filename>
 
 app-asset://<filename>
   ↓
-~/.config/sidequest-launcher/<filename>
+~/.local/share/bar.side-quest.launcher/<filename>
 ```
 
 `game-asset://` is intended for per-game assets (cover, logo, screenshots). `app-asset://` serves launcher-wide branding from the appdata root (e.g. a notch logo placed next to `config.yaml`).
 
-The handler returns file bytes with the appropriate MIME type, a 403 for traversal attempts, or a 404 if the file does not exist. The frontend falls back to `public/default-cover.png` for missing cover art.
+The handler returns file bytes with the appropriate MIME type, a 403 for traversal attempts or non-media extensions (only `png`/`jpg`/`jpeg`/`gif`/`webp`/`avif`/`bmp`/`svg` are served - `config.yaml`, `playtime.json`, and logs are never reachable), or a 404 if the file does not exist. The frontend falls back to `public/default-cover.png` for missing cover art.
 
 ## Key component roles
 
@@ -168,7 +171,7 @@ The handler returns file bytes with the appropriate MIME type, a 403 for travers
 | `MediaOverlay` | Full-screen screenshot browser. Each `screenshotUrls` entry is rendered through a plain `<img>` tag. |
 | `IdleOverlay` | Kiosk-style screensaver. Cycles through the launcher's `games` list in randomly-shuffled order and renders a full-screen slide per game (random screenshot with subtle Ken Burns pan, logo or title, developer/publisher credit, release year, country, player count, tags, description excerpt) with a constant bottom label. Any input dismisses it; the dismiss handler reports the on-screen game id back to App.tsx so the carousel can be navigated to that game. Disabled in `only_game` mode. |
 | `SettingsMenu` | Modal with Help, About, language/volume controls, and system shutdown/restart |
-| `PlayingView` | Consolidated full-screen view for an active game session. Internally chooses between three displays based on a `phase` prop (`launching` / `playing` / `exiting`) and hosts the in-game menu (Settings, Help, About game, optional Restart launcher, Exit game) plus per-game help and about-game subviews. |
+| `PlayingView` | Consolidated full-screen view for an active game session. Internally chooses between three displays based on a `phase` prop (`launching` / `playing` / `exiting`) and hosts the in-game menu (Resume, Settings, Help, About game, Exit game) plus per-game help and about-game subviews. |
 | `ExitGameDialog` | Shared modal used both for explicit exit-game confirmation (no countdown) and for the in-game idle "still there?" prompt (with a `countdownSecs` prop). The visual design is identical between the two; only the heading and the optional countdown line change. |
 | `LaunchCountdown` | Pre-launch countdown with cancel option |
 | `ControlHint` | Reusable on-screen Xbox button icon + label |

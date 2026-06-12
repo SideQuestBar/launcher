@@ -92,9 +92,6 @@ fn find_process_by_cmdline_finds_live_child() {
     let sleeper = Sleeper::spawn(&marker);
     let src = LinuxProcSource;
 
-    // The cmdline is `sh -c "exec sleep 30 <marker> 2>/dev/null"` - after
-    // `exec`, /proc/<pid>/cmdline shows the sleep invocation. Search for
-    // the unique marker substring.
     let deadline = Instant::now() + Duration::from_secs(2);
     let mut found = None;
     while Instant::now() < deadline {
@@ -106,14 +103,9 @@ fn find_process_by_cmdline_finds_live_child() {
     }
 
     let pid = found.expect("cmdline scan should find our sleeper");
-    // PID identity check - must point at the actual sleeper or its sh wrapper.
-    assert!(
-        pid == sleeper.pid() || {
-            // The wrapper sh may exec to a different PID via fork; just verify
-            // that the found PID is reachable in /proc.
-            process_exists(&src, pid)
-        }
-    );
+    // PID identity check - normally the python3 sleeper itself; accept any
+    // live PID in case the runtime forked.
+    assert!(pid == sleeper.pid() || process_exists(&src, pid));
 }
 
 #[test]

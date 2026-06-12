@@ -13,16 +13,13 @@ use tauri::{Emitter, Manager};
 const REPEAT_INITIAL_DELAY_MS: u128 = 400;
 const REPEAT_INTERVAL_MS: u128 = 100;
 
-/// Strength of the high-frequency (heavy) rumble motor for nav feedback
-/// (0..=u16::MAX). Driven at the same level as the weak motor so pads that
-/// only expose one of the two channels (cheap third-party pads - GameSir
-/// Lite, retro USB knockoffs, …) still buzz on every nav event.
+/// Strength of the low-frequency (heavy, "strong") rumble motor
+/// (0..=u16::MAX). Deliberately 0: the heavy motor is overkill for a
+/// 20 ms nav tick. Kept as a named constant so re-enabling it is a
+/// one-line tuning change.
 const RUMBLE_STRONG_MAGNITUDE: u16 = 0;
-/// Strength of the low-frequency (light) rumble motor. Driving both motors
-/// at once gives a sharper, more impactful pulse than `Strong` alone - most
-/// pads (Xbox, DualShock) expose two motors at different frequencies. Pads
-/// that only have one motor get the same energy out of whichever channel
-/// their driver actually wires up.
+/// Strength of the high-frequency (light, "weak") rumble motor - the only
+/// motor driven for nav feedback.
 const RUMBLE_WEAK_MAGNITUDE: u16 = 20_000;
 /// Duration in ms of the navigation-feedback rumble. Short enough that
 /// holding the stick to auto-repeat doesn't turn the pad into a sustained
@@ -235,9 +232,9 @@ pub fn spawn_controller_thread(
             connected_ids.len()
         );
         if let Some(state) = app_handle.try_state::<AppState>() {
-            if let Ok(mut count) = state.controller_count.lock() {
-                *count = connected_ids.len();
-            }
+            state
+                .controller_count
+                .store(connected_ids.len(), Ordering::Relaxed);
         }
 
         // Track axis state per (gamepad, axis) to debounce direction changes
@@ -306,9 +303,9 @@ pub fn spawn_controller_thread(
                             // event to avoid double-counting on the frontend.
                             let is_new = connected_ids.insert(gamepad_id);
                             if let Some(state) = app_handle.try_state::<AppState>() {
-                                if let Ok(mut count) = state.controller_count.lock() {
-                                    *count = connected_ids.len();
-                                }
+                                state
+                                    .controller_count
+                                    .store(connected_ids.len(), Ordering::Relaxed);
                             }
 
                             if is_new {
@@ -348,9 +345,9 @@ pub fn spawn_controller_thread(
                         // pad that occupies the same gilrs id.
                         rumble_effects.remove(&gamepad_id);
                         if let Some(state) = app_handle.try_state::<AppState>() {
-                            if let Ok(mut count) = state.controller_count.lock() {
-                                *count = connected_ids.len();
-                            }
+                            state
+                                .controller_count
+                                .store(connected_ids.len(), Ordering::Relaxed);
                         }
 
                         let _ = app_handle.emit(
@@ -364,7 +361,7 @@ pub fn spawn_controller_thread(
                     }
 
                     EventType::ButtonPressed(btn, _) => {
-                        log::info!("Button pressed: {:?} (gamepad {})", btn, gamepad_id);
+                        log::debug!("Button pressed: {:?} (gamepad {})", btn, gamepad_id);
 
                         // Guide/Home button: always raise the launcher window directly in
                         // Rust so this path is independent of WebKit's background-tab
@@ -401,12 +398,7 @@ pub fn spawn_controller_thread(
                                     gamepad_id,
                                 },
                             );
-                            if let Ok(mut t) = shared.last_input.lock() {
-                                *t = chrono::Utc::now();
-                            } else {
-                                log::warn!("controller: last_input mutex poisoned; skipping bump");
-                            }
-                            shared.trigger_publish();
+                            shared.bump_last_input();
                             if is_nav_action(action)
                                 && vibration_enabled.load(Ordering::Relaxed)
                                 && !vibration_suppressed.load(Ordering::Relaxed)
@@ -464,14 +456,7 @@ pub fn spawn_controller_thread(
                                     "controller_input",
                                     ControllerInputPayload { action, gamepad_id },
                                 );
-                                if let Ok(mut t) = shared.last_input.lock() {
-                                    *t = chrono::Utc::now();
-                                } else {
-                                    log::warn!(
-                                        "controller: last_input mutex poisoned; skipping bump"
-                                    );
-                                }
-                                shared.trigger_publish();
+                                shared.bump_last_input();
                                 // Stick direction-change counts as a nav, but
                                 // still gated on the rumble-allowed state so
                                 // the pad doesn't buzz mid-game.
@@ -505,12 +490,7 @@ pub fn spawn_controller_thread(
                             gamepad_id: *gp_id,
                         },
                     );
-                    if let Ok(mut t) = shared.last_input.lock() {
-                        *t = chrono::Utc::now();
-                    } else {
-                        log::warn!("controller: last_input mutex poisoned; skipping bump");
-                    }
-                    shared.trigger_publish();
+                    shared.bump_last_input();
                 }
             }
 

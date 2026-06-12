@@ -25,54 +25,6 @@ fn normalise_locale(locale: &str) -> Option<String> {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    // UNIT-R-14b: normalise_locale must reject anything that could be a path.
-    #[test]
-    fn normalise_locale_accepts_two_letter_lowercase() {
-        assert_eq!(normalise_locale("en"), Some("en".into()));
-        assert_eq!(normalise_locale("de"), Some("de".into()));
-        assert_eq!(normalise_locale("fr"), Some("fr".into()));
-    }
-
-    #[test]
-    fn normalise_locale_canonicalises_casing_and_whitespace() {
-        assert_eq!(normalise_locale("EN"), Some("en".into()));
-        assert_eq!(normalise_locale("De"), Some("de".into()));
-        assert_eq!(normalise_locale("  fr  "), Some("fr".into()));
-    }
-
-    #[test]
-    fn normalise_locale_rejects_path_traversal_attempts() {
-        // SEC-13: anything that could form a `help-<...>.md` path
-        // outside the appdata sandbox must be refused.
-        assert_eq!(normalise_locale(".."), None);
-        assert_eq!(normalise_locale("../etc"), None);
-        assert_eq!(normalise_locale("/etc/passwd"), None);
-        assert_eq!(normalise_locale("e/n"), None);
-        assert_eq!(normalise_locale("e.n"), None);
-        assert_eq!(normalise_locale("e\\n"), None);
-        assert_eq!(normalise_locale("e\0n"), None);
-    }
-
-    #[test]
-    fn normalise_locale_rejects_wrong_length() {
-        assert_eq!(normalise_locale(""), None);
-        assert_eq!(normalise_locale("e"), None);
-        assert_eq!(normalise_locale("eng"), None);
-        assert_eq!(normalise_locale("english"), None);
-    }
-
-    #[test]
-    fn normalise_locale_rejects_non_alphabetic() {
-        assert_eq!(normalise_locale("e1"), None);
-        assert_eq!(normalise_locale("e!"), None);
-        assert_eq!(normalise_locale("e "), None); // space after trim still fails the length check? trim removes it. So "e" → length 1 fails.
-    }
-}
-
 #[tauri::command]
 pub async fn get_games(state: State<'_, AppState>) -> Result<Vec<Game>, LauncherError> {
     Ok(state.games.clone())
@@ -85,11 +37,7 @@ pub async fn get_categories(state: State<'_, AppState>) -> Result<Vec<Category>,
 
 #[tauri::command]
 pub async fn get_controller_count(state: State<'_, AppState>) -> Result<usize, LauncherError> {
-    let count = state
-        .controller_count
-        .lock()
-        .map_err(|_| LauncherError::LockPoisoned)?;
-    Ok(*count)
+    Ok(state.controller_count.load(Ordering::Relaxed))
 }
 
 #[tauri::command]
@@ -122,28 +70,15 @@ pub async fn stop_game(state: State<'_, AppState>) -> Result<(), LauncherError> 
 }
 
 /// Called reactively from the frontend whenever the selected game changes.
-/// Updates shared MQTT state and triggers a publish. Also handles the Idle→Menu transition.
+/// Updates shared MQTT state and triggers a publish; the Idle→Menu
+/// promotion happens inside [`SharedLauncherState::select_game`] under a
+/// single status-lock acquisition.
 #[tauri::command]
 pub async fn notify_selected_game(
     game_id: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<(), LauncherError> {
-    let promote_to_menu = {
-        let status = state
-            .shared
-            .launcher_status
-            .lock()
-            .map_err(|_| LauncherError::LockPoisoned)?;
-        *status == LauncherStatus::Idle && game_id.is_some()
-    };
-
-    if promote_to_menu {
-        state
-            .shared
-            .set_status_and_game(LauncherStatus::Menu, game_id);
-    } else {
-        state.shared.set_current_game(game_id);
-    }
+    state.shared.select_game(game_id);
     Ok(())
 }
 
@@ -194,63 +129,17 @@ pub async fn get_licenses_content() -> Result<String, LauncherError> {
     Ok(LICENSES_JSON.to_string())
 }
 
-/// Returns the current default-sink volume as a percentage (0–100).
-///
-/// Linux-only: depends on `pactl` (PulseAudio / PipeWire). On other
-/// targets returns `LauncherError::UnsupportedPlatform`.
-#[cfg(target_os = "linux")]
+/// Returns the current default-sink volume as a percentage (0-100).
+/// Depends on `pactl` (PulseAudio / PipeWire); see [`crate::audio`].
 #[tauri::command]
 pub async fn get_volume() -> Result<u32, LauncherError> {
-    let output = std::process::Command::new("pactl")
-        .args(["get-sink-volume", "@DEFAULT_SINK@"])
-        .output()?;
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    // Output: "Volume: front-left: 65536 /  100% / 0.00 dB, ..."
-    stdout
-        .split_whitespace()
-        .find(|s| s.ends_with('%'))
-        .and_then(|s| s.trim_end_matches('%').parse::<u32>().ok())
-        .ok_or_else(|| {
-            LauncherError::Other(format!(
-                "Failed to parse volume from pactl output: {}",
-                stdout
-            ))
-        })
+    crate::audio::get_sink_volume()
 }
 
-#[cfg(not(target_os = "linux"))]
-#[tauri::command]
-pub async fn get_volume() -> Result<u32, LauncherError> {
-    Err(LauncherError::UnsupportedPlatform(
-        "volume control requires PulseAudio/PipeWire (Linux-only)".into(),
-    ))
-}
-
-/// Sets the default-sink volume to the given percentage (clamped 0–100).
-///
-/// Linux-only - see [`get_volume`].
-#[cfg(target_os = "linux")]
+/// Sets the default-sink volume to the given percentage (clamped 0-100).
 #[tauri::command]
 pub async fn set_volume(level: u32) -> Result<(), LauncherError> {
-    let level = level.min(100);
-    let status = std::process::Command::new("pactl")
-        .args(["set-sink-volume", "@DEFAULT_SINK@", &format!("{}%", level)])
-        .status()
-        .map_err(LauncherError::from)?;
-    if !status.success() {
-        return Err(LauncherError::Other(format!(
-            "pactl set-sink-volume exited with status {status}"
-        )));
-    }
-    Ok(())
-}
-
-#[cfg(not(target_os = "linux"))]
-#[tauri::command]
-pub async fn set_volume(_level: u32) -> Result<(), LauncherError> {
-    Err(LauncherError::UnsupportedPlatform(
-        "volume control requires PulseAudio/PipeWire (Linux-only)".into(),
-    ))
+    crate::audio::set_sink_volume(level)
 }
 
 /// Pauses the running game (SIGSTOP) and raises the launcher window.
@@ -444,7 +333,6 @@ pub async fn apply_lock(
     }
 
     if locked {
-        // Pause the game (idempotent - pause() checks the existing flag).
         if !state.game_process.is_paused() {
             state.game_process.pause()?;
         }
@@ -463,48 +351,21 @@ pub async fn apply_lock(
     Ok(())
 }
 
-#[cfg(target_os = "linux")]
+/// Power off the machine. Routed through [`crate::effects::ActionEffects`]
+/// so the Settings menu and the MQTT `shutdown` action share one
+/// implementation (including the "don't `wait()` on systemctl" subtlety -
+/// the binary doesn't return until the host actually powers off).
 #[tauri::command]
-pub async fn system_shutdown() -> Result<(), LauncherError> {
-    // Fire-and-forget: `systemctl poweroff` does not return until the system
-    // actually powers off (which happens after this very process is killed),
-    // so we must NOT `wait()` on the child - that wedges the Tauri runtime
-    // until the kernel reaps us. The mqtt-triggered path in effects.rs uses
-    // the same pattern; keep these two in lockstep.
-    std::process::Command::new("systemctl")
-        .arg("poweroff")
-        .spawn()
-        .map_err(LauncherError::from)?;
+pub async fn system_shutdown(state: State<'_, AppState>) -> Result<(), LauncherError> {
+    state.effects.shutdown_system();
     Ok(())
 }
 
-#[cfg(not(target_os = "linux"))]
+/// Reboot the machine. See [`system_shutdown`] for the effects routing.
 #[tauri::command]
-pub async fn system_shutdown() -> Result<(), LauncherError> {
-    Err(LauncherError::UnsupportedPlatform(
-        "system shutdown requires systemd (Linux-only)".into(),
-    ))
-}
-
-#[cfg(target_os = "linux")]
-#[tauri::command]
-pub async fn system_restart() -> Result<(), LauncherError> {
-    // See note in `system_shutdown`: waiting on `systemctl reboot` deadlocks
-    // the Tauri command future because the binary doesn't return until the
-    // host actually reboots.
-    std::process::Command::new("systemctl")
-        .arg("reboot")
-        .spawn()
-        .map_err(LauncherError::from)?;
+pub async fn system_restart(state: State<'_, AppState>) -> Result<(), LauncherError> {
+    state.effects.reboot_system();
     Ok(())
-}
-
-#[cfg(not(target_os = "linux"))]
-#[tauri::command]
-pub async fn system_restart() -> Result<(), LauncherError> {
-    Err(LauncherError::UnsupportedPlatform(
-        "system restart requires systemd (Linux-only)".into(),
-    ))
 }
 
 /// Restart the launcher process itself (in-process Tauri restart). This is
@@ -595,10 +456,7 @@ pub async fn _test_inspect_state(
         .in_game_idle_prompt_active
         .lock()
         .map_err(|_| LauncherError::LockPoisoned)?;
-    let controller_count = *state
-        .controller_count
-        .lock()
-        .map_err(|_| LauncherError::LockPoisoned)?;
+    let controller_count = state.controller_count.load(Ordering::Relaxed);
     let vibration_enabled = state.vibration_enabled.load(Ordering::Relaxed);
     let vibration_suppressed = state.vibration_suppressed.load(Ordering::Relaxed);
     let game_running = state.game_process.is_running();
@@ -646,4 +504,52 @@ pub async fn _test_emit_controller_action(
         )
         .map_err(|e| LauncherError::Other(format!("emit failed: {e}")))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // UNIT-R-14b: normalise_locale must reject anything that could be a path.
+    #[test]
+    fn normalise_locale_accepts_two_letter_lowercase() {
+        assert_eq!(normalise_locale("en"), Some("en".into()));
+        assert_eq!(normalise_locale("de"), Some("de".into()));
+        assert_eq!(normalise_locale("fr"), Some("fr".into()));
+    }
+
+    #[test]
+    fn normalise_locale_canonicalises_casing_and_whitespace() {
+        assert_eq!(normalise_locale("EN"), Some("en".into()));
+        assert_eq!(normalise_locale("De"), Some("de".into()));
+        assert_eq!(normalise_locale("  fr  "), Some("fr".into()));
+    }
+
+    #[test]
+    fn normalise_locale_rejects_path_traversal_attempts() {
+        // SEC-13: anything that could form a `help-<...>.md` path
+        // outside the appdata sandbox must be refused.
+        assert_eq!(normalise_locale(".."), None);
+        assert_eq!(normalise_locale("../etc"), None);
+        assert_eq!(normalise_locale("/etc/passwd"), None);
+        assert_eq!(normalise_locale("e/n"), None);
+        assert_eq!(normalise_locale("e.n"), None);
+        assert_eq!(normalise_locale("e\\n"), None);
+        assert_eq!(normalise_locale("e\0n"), None);
+    }
+
+    #[test]
+    fn normalise_locale_rejects_wrong_length() {
+        assert_eq!(normalise_locale(""), None);
+        assert_eq!(normalise_locale("e"), None);
+        assert_eq!(normalise_locale("eng"), None);
+        assert_eq!(normalise_locale("english"), None);
+    }
+
+    #[test]
+    fn normalise_locale_rejects_non_alphabetic() {
+        assert_eq!(normalise_locale("e1"), None);
+        assert_eq!(normalise_locale("e!"), None);
+        assert_eq!(normalise_locale("e "), None); // trimmed to "e", which fails the length check
+    }
 }

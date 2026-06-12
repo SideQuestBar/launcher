@@ -10,7 +10,7 @@ import { getFrontendState, getRustState, waitForState } from '../support/state.j
 
 describe('SideLauncher smoke', () => {
   before(async () => {
-    // Give the launcher window time to map and React-ish ready signals to
+    // Give the launcher window time to map and SolidJS reactivity to
     // settle. WebKitWebDriver doesn't surface "page idle" the way Chrome
     // does so we lean on an empirical pause.
     await browser.pause(800);

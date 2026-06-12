@@ -30,7 +30,8 @@ function formatPlaytime(seconds: number): string | null {
 const SCROLL_STEP = 64;
 
 export default function CenterPanel() {
-  const [state] = useLauncherStore();
+  const [state, actions] = useLauncherStore();
+  const currentGame = actions.currentGame;
   let scrollRef: HTMLDivElement | undefined;
 
   onMount(() => {
@@ -42,13 +43,6 @@ export default function CenterPanel() {
     });
     onCleanup(unsubscribe);
   });
-
-  const filteredGames = createMemo(() => {
-    if (state.onlyGameId !== null) return state.games.filter((g) => g.id === state.onlyGameId);
-    return state.games.filter((g) => g.categoryId === state.selectedCategoryId);
-  });
-
-  const currentGame = createMemo(() => filteredGames()[state.selectedGameIndex]);
 
   const playtimeLabel = createMemo(() => {
     if (!state.uiConfig.enablePlaytimeTracking) return null;
@@ -66,14 +60,12 @@ export default function CenterPanel() {
             <div class={s.panelLeft}>
               <div class={s.panelBg} />
 
-              {/* Logo if available, otherwise title text */}
               <Show when={game().logoUrl} fallback={<div class={s.gameTitle}>{game().title}</div>}>
                 <div class={s.logoWrap}>
                   <img class={s.logo} src={game().logoUrl} alt={game().title} />
                 </div>
               </Show>
 
-              {/* Date · Country · Players */}
               <div class={s.metaLine}>
                 <span class={s.metaChunk}>
                   <CalendarCheck size={14} />
@@ -100,21 +92,18 @@ export default function CenterPanel() {
                 </Show>
               </div>
 
-              {/* Tag badges */}
               <Show when={(game().tags?.length ?? 0) > 0}>
                 <div class={s.tagList}>
                   <For each={game().tags}>{(tag) => <span class={s.tag}>{tag}</span>}</For>
                 </div>
               </Show>
 
-              {/* Scrollable description */}
               <Show when={game().description.length > 0}>
                 <div ref={scrollRef} class={s.scrollContent}>
                   <For each={game().description}>{(para) => <p>{para}</p>}</For>
                 </div>
               </Show>
 
-              {/* Developer / publisher credit */}
               <div class={s.devCredit}>
                 {(() => {
                   const publisher = game().publisher;

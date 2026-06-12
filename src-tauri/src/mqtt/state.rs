@@ -4,7 +4,7 @@
 //! The shape of [`MqttStatePayload`] is an external contract - `docs/mqtt.md`
 //! and any Home Assistant / dashboard subscriber depend on the exact field
 //! names. Adding a field is fine; renaming or removing one is a breaking
-//! change. Tests in `docs/TEST_PLAN.md` § 6 pin the JSON schema.
+//! change. Tests in `docs/TEST_PLAN.md` § 5.2 pin the JSON schema.
 
 use super::lock_or_recover;
 use super::topics::Topics;
@@ -76,14 +76,24 @@ pub(super) fn build_state_payload(shared: &SharedLauncherState) -> MqttStatePayl
 }
 
 /// Publish the JSON state, individual leaf topics, and (idempotent) availability.
+///
+/// Uses `try_publish`, not `publish`: the sync `Client` blocks when the
+/// bounded request channel is full (broker down while input keeps arriving),
+/// which would wedge the publish loop behind it. Dropping a state update is
+/// harmless - the next trigger publishes a fresh snapshot. Returns whether
+/// every message was enqueued so the caller can decide if the payload counts
+/// as delivered for its dedupe cache.
 pub(super) fn publish_state(
     client: &Client,
     topics: &Topics,
     qos: QoS,
     payload: &MqttStatePayload,
-) -> Result<(), rumqttc::ClientError> {
+) -> bool {
     let json = serde_json::to_string(payload).unwrap_or_else(|_| "{}".to_string());
-    client.publish(&topics.state, qos, true, json)?;
+    if let Err(e) = client.try_publish(&topics.state, qos, true, json) {
+        log::warn!("MQTT: state publish dropped (queue full or disconnected): {e}");
+        return false;
+    }
 
     // Individual leaves - useful for naive subscribers that don't parse JSON.
     let leaves: [(String, String); 9] = [
@@ -130,9 +140,12 @@ pub(super) fn publish_state(
         ),
     ];
     for (t, v) in leaves {
-        client.publish(t, qos, true, v)?;
+        if let Err(e) = client.try_publish(t, qos, true, v) {
+            log::warn!("MQTT: leaf publish dropped (queue full or disconnected): {e}");
+            return false;
+        }
     }
-    Ok(())
+    true
 }
 
 #[cfg(test)]
@@ -267,32 +280,6 @@ mod tests {
         }
     }
 
-    // lock_or_recover: a poisoned mutex must still yield a usable guard
-    // instead of panicking. Drives the MQTT thread's defensive locking
-    // pattern that lets a state mutex poisoned by an unrelated panic still
-    // serve the network loop.
-    #[test]
-    fn lock_or_recover_recovers_from_poisoned_mutex() {
-        use std::sync::Mutex;
-        let m = Arc::new(Mutex::new(0_u32));
-        let mc = Arc::clone(&m);
-        // Force a poison by panicking inside a guard scope.
-        let _ = std::thread::spawn(move || {
-            let mut guard = mc.lock().unwrap();
-            *guard = 7;
-            panic!("intentional poison");
-        })
-        .join();
-        assert!(m.is_poisoned());
-
-        let mut guard = lock_or_recover(&m);
-        // The recovered guard exposes the last value the poisoner wrote
-        // before unwinding (7), proving lock_or_recover actually surfaced the
-        // inner data instead of panicking on the PoisonError.
-        assert_eq!(*guard, 7);
-        *guard = 42;
-        drop(guard);
-        // And a fresh recover still observes the post-recovery mutation.
-        assert_eq!(*lock_or_recover(&m), 42);
-    }
+    // lock_or_recover's poisoned-mutex behaviour is covered in crate::util,
+    // where the helper now lives.
 }

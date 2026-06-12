@@ -27,7 +27,15 @@ sudo pacman -S --needed \
     allure
 ```
 
-`webkit2gtk-4.1` ships the `WebKitWebDriver` binary tauri-driver needs.
+> **Arch caveat:** Arch builds `webkit2gtk-4.1` *without* the `WebKitWebDriver`
+> binary (`ENABLE_WEBDRIVER=OFF`), and no official package provides it - the
+> E2E suite cannot run natively on Arch. Run it from a Debian-based container
+> instead (see §1.6) or on a Debian/Ubuntu machine. The unit, integration,
+> and frontend suites are unaffected.
+
+On distros that do ship the driver, `wdio.conf.ts` finds it on `$PATH` or in
+the usual libexec dirs and passes `--native-driver` to tauri-driver
+automatically; `$WEBKIT_WEBDRIVER` overrides the lookup for anything exotic.
 
 **Debian / Ubuntu 24.04+:**
 
@@ -64,7 +72,7 @@ rustup default stable
 cargo install tauri-driver --locked
 ```
 
-`tauri-driver` lives at `~/.cargo/bin/tauri-driver`; `wdio.conf.ts` expects it there.
+`wdio.conf.ts` looks for `tauri-driver` in `$TAURI_DRIVER` (explicit override), then `~/.cargo/bin/tauri-driver` (the `cargo install` default), then `$PATH`, and aborts with a pointer to this document if none resolve.
 
 ### 1.3 uinput permissions (E2E only)
 
@@ -118,6 +126,56 @@ The E2E suite has its own `e2e/package.json` with the WebdriverIO-specific deps:
 ```bash
 cd e2e && bun install
 ```
+
+### 1.6 Run the whole suite in a container (Arch / non-Debian / clean-room)
+
+Arch doesn't package `WebKitWebDriver` (see §1.1), so the supported way to
+run the E2E suite there - and the easiest way to run *everything* in a known
+environment anywhere - is the containerised runner. It prefers **rootless
+podman** and falls back to docker:
+
+```bash
+sudo modprobe uinput              # once per boot, or persist via modules-load.d
+bun run test:container            # full suite: bun run test:all inside the container
+bun run test:container test:e2e   # or any single package.json script
+CONTAINER_ENGINE=docker bun run test:container   # force docker
+```
+
+What it does (`docker/tests.Dockerfile` + `scripts/test-in-container.sh`):
+
+- Ubuntu 24.04 image with the Debian deps from §1.1 (including
+  `webkit2gtk-driver`), rustup, bun, and a baked-in `tauri-driver`.
+- The repo is bind-mounted at `/work`; all caches (cargo registry, the
+  container's glibc-specific `target/`, bun) live under the gitignored
+  `.docker/` in the repo, so runs are incremental, your host
+  `src-tauri/target/` is untouched, and nothing ends up root-owned (the
+  container runs as your uid - via `--userns=keep-id` on rootless podman).
+- The GUI runs under Xvfb inside the container; the E2E virtual gamepad is
+  created through the host kernel's `/dev/uinput` and enumerated via the
+  host's udev database (`/dev/input` and `/run/udev` are mounted in - this
+  is why the runner is Linux-host-only and won't work under Docker Desktop
+  or `podman machine` on macOS/Windows).
+- The first run compiles the launcher from scratch into `.docker/target`
+  (several minutes); later runs are incremental.
+
+The §1.3 uinput permissions apply to the container too (it sees the host's
+device nodes). On rootless podman your supplementary groups (`input`,
+`uinput`) carry across via `--group-add keep-groups`; on docker / rootful
+podman the script passes the host gids and a device-cgroup rule explicitly.
+
+**E2E fixture config:** the E2E suite is hermetic - `wdio.conf.ts` seeds
+`e2e/fixtures/config.yaml` (three fixture games, two categories) into a
+throwaway XDG dir (`e2e/.e2e-appdata/`) before each session, in the
+container and locally alike. Export `E2E_USE_REAL_CONFIG=1` to run the
+specs against your own config instead.
+
+**Alternative - distrobox:** if you prefer an interactive container that
+shares your display and `$HOME` (the launcher window appears on your real
+compositor instead of Xvfb), create an Ubuntu 24.04 distrobox, install the
+§1.1 Debian deps + rustup inside it, `cargo install tauri-driver --locked
+--root ~/.local/share/sidequest-e2e`, and run with
+`TAURI_DRIVER=~/.local/share/sidequest-e2e/bin/tauri-driver` and a dedicated
+`CARGO_TARGET_DIR` exported.
 
 ---
 
@@ -246,7 +304,7 @@ bun run test:all
 |---|---|---|
 | `Permission denied: /dev/uinput` | Group/udev rule not applied or you didn't re-login. | Verify with `id | grep uinput`. If missing, log out and back in. |
 | Virtual pad created but launcher reports `controllerCount: 0` | Missing capability bits, or gilrs cached an empty list before the device appeared. | Restart the launcher; check `evtest /dev/input/event*` from another terminal to confirm the kernel sees the device. |
-| `WebKitWebDriver: command not found` (tauri-driver fails) | Missing webkit2gtk-driver package. | Install it (§1.1). Verify `which WebKitWebDriver`. |
+| `can not find binary WebKitWebDriver` / `WebKitWebDriver not found` | Binary missing (Arch doesn't package it at all - see §1.1 caveat) or in an unprobed location. | Debian/Ubuntu: install `webkit2gtk-driver`. Arch: use the container setup (§1.6). Unprobed location: set `WEBKIT_WEBDRIVER=/path/to/WebKitWebDriver`. |
 | Vitest hangs on `solid-js` import | Vitest didn't pre-bundle solid through `vite-plugin-solid`. | Confirm `vitest.config.ts` includes `plugins: [solid()]` and the `solid-js` entry in `deps.optimizer.web.include`. |
 | `cargo test` panics on `expand_tilde` cases | Another test ran in parallel and mutated `HOME`. | The `#[serial]` annotation should prevent this; if you see it, check that `serial_test` is in `[dev-dependencies]`. |
 | E2E screenshots are blank | WebKitWebDriver race with paint. | Insert `await browser.pause(150)` between the action and the screenshot. The smoke spec already does this for the post-nav screenshots. |

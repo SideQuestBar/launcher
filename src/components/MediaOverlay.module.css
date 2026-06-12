@@ -4,7 +4,7 @@
   inset: 0;
   background: rgba(0, 0, 0, 0.88);
   backdrop-filter: blur(6px);
-  z-index: 40;
+  z-index: var(--z-media-overlay);
   display: flex;
   flex-direction: column;
   overflow: hidden;

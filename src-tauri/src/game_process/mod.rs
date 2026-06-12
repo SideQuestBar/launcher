@@ -34,6 +34,12 @@ pub struct GameProcessManager {
     pub(super) current_game_id: Arc<Mutex<Option<String>>>,
     /// PID of an externally-monitored process (Steam reaper or PCSX2) rather than a direct child.
     pub(super) watched_pid: Arc<Mutex<Option<u32>>>,
+    /// Process group of a game spawned by `spawn_and_monitor` (the child is
+    /// made its own group leader). When set, pause/resume signal the whole
+    /// group - SIGSTOP on just the direct child would freeze a wrapper
+    /// script while the real game keeps running underneath the menu. None
+    /// for Steam (reaper PID) and iso-scan (emulator PID) launches.
+    pub(super) process_group: Arc<Mutex<Option<u32>>>,
     /// Steam app id of the currently launched game, if any. Set by the
     /// Steam launcher path so [`stop`] can do a comprehensive cmdline-based
     /// sweep even when discovery never managed to attach to the reaper -
@@ -59,6 +65,7 @@ impl GameProcessManager {
             game_paused: Arc::new(Mutex::new(false)),
             current_game_id: Arc::new(Mutex::new(None)),
             watched_pid: Arc::new(Mutex::new(None)),
+            process_group: Arc::new(Mutex::new(None)),
             current_steam_app_id: Arc::new(Mutex::new(None)),
             stop_requested: Arc::new(AtomicBool::new(false)),
             game_started_at: Arc::new(Mutex::new(None)),
@@ -67,10 +74,10 @@ impl GameProcessManager {
     }
 
     pub fn stop(&self) -> Result<(), LauncherError> {
-        // Tell any watcher thread that's mid-discovery to abort. The Steam
-        // watcher polls this every ~500 ms; the others ignore it (they
-        // already have a direct child to monitor and exit promptly on
-        // SIGKILL of that child).
+        // Tell watcher threads to abort early: the Steam watcher polls this
+        // every ~500 ms during discovery, and the executable/Proton
+        // watcher's pgrp-drain loop checks it each second. Cleared again at
+        // the start of the next launch (see `clear_stale_stop_request`).
         self.stop_requested.store(true, Ordering::SeqCst);
 
         *self
@@ -95,9 +102,7 @@ impl GameProcessManager {
                 .lock()
                 .map_err(|_| LauncherError::LockPoisoned)?
             {
-                let _ = std::process::Command::new("kill")
-                    .args(["-9", &format!("-{pgid}")])
-                    .output();
+                let _ = crate::util::signal_pgid(pgid, libc::SIGKILL);
             }
             return Ok(());
         }
@@ -130,11 +135,18 @@ impl GameProcessManager {
         {
             log::info!("Killing game process tree rooted at pid={pid}");
             kill_process_tree(pid);
-            let _ = std::process::Command::new("kill")
-                .args(["-9", &format!("-{pid}")])
-                .output();
+            let _ = crate::util::signal_pgid(pid, libc::SIGKILL);
         }
         Ok(())
+    }
+
+    /// Clears a leftover stop request before a new launch. [`stop`] sets the
+    /// flag unconditionally - including when nothing is running - and not
+    /// every watcher tail resets it, so without this a stale `true` would
+    /// make the next executable/Proton launch SIGKILL its own process group
+    /// as soon as the direct (wrapper) child exits.
+    pub(super) fn clear_stale_stop_request(&self) {
+        self.stop_requested.store(false, Ordering::SeqCst);
     }
 
     pub fn is_running(&self) -> bool {
@@ -149,19 +161,36 @@ impl GameProcessManager {
         self.current_game_id.lock().ok().and_then(|g| g.clone())
     }
 
-    /// Sends SIGSTOP to freeze the running game.
-    /// For Steam games, stops the reaper (best-effort; the reaper may not propagate to child games).
+    /// Sends SIGSTOP to freeze the running game. Signals the whole process
+    /// group when we own one (executable/Proton launches) so wrapper-script
+    /// games freeze the actual game, not just the wrapper. For Steam games,
+    /// stops the reaper (best-effort; the reaper may not propagate to child
+    /// games).
     pub fn pause(&self) -> Result<(), LauncherError> {
+        if let Some(pgid) = *self
+            .process_group
+            .lock()
+            .map_err(|_| LauncherError::LockPoisoned)?
+        {
+            // Only flip `game_paused` if the signal actually landed -
+            // otherwise the menu thinks the game is paused while it keeps
+            // running underneath it, which desyncs resume() too.
+            if signal_group_succeeded(pgid, libc::SIGSTOP) {
+                *self
+                    .game_paused
+                    .lock()
+                    .map_err(|_| LauncherError::LockPoisoned)? = true;
+            }
+            return Ok(());
+        }
+
         let lock = self
             .current_process
             .lock()
             .map_err(|_| LauncherError::LockPoisoned)?;
         if let Some(child) = lock.as_ref() {
-            let pid = child.id().to_string();
-            // Only flip `game_paused` if the signal actually landed -
-            // otherwise the menu thinks the game is paused while it keeps
-            // running underneath it, which desyncs resume() too.
-            if signal_succeeded("-STOP", &pid) {
+            let pid = child.id();
+            if signal_succeeded(pid, libc::SIGSTOP) {
                 *self
                     .game_paused
                     .lock()
@@ -176,7 +205,7 @@ impl GameProcessManager {
             .lock()
             .map_err(|_| LauncherError::LockPoisoned)?
         {
-            if signal_succeeded("-STOP", &pid.to_string()) {
+            if signal_succeeded(pid, libc::SIGSTOP) {
                 *self
                     .game_paused
                     .lock()
@@ -186,12 +215,29 @@ impl GameProcessManager {
         Ok(())
     }
 
-    /// Sends SIGCONT to resume the game and raises its window.
+    /// Sends SIGCONT to resume the game and raises its window. Mirrors
+    /// [`Self::pause`]: whole process group when we own one, single PID
+    /// otherwise. Deliberately flips `game_paused` first (the user's intent
+    /// is to be unpaused) regardless of whether the signal lands.
     pub fn resume(&self) -> Result<(), LauncherError> {
         *self
             .game_paused
             .lock()
             .map_err(|_| LauncherError::LockPoisoned)? = false;
+
+        if let Some(pgid) = *self
+            .process_group
+            .lock()
+            .map_err(|_| LauncherError::LockPoisoned)?
+        {
+            log::info!("resume: sending SIGCONT to process group {pgid}");
+            let _ = crate::util::signal_pgid(pgid, libc::SIGCONT);
+            // The group leader is the direct child (`process_group(0)`), so
+            // its PID doubles as the window-focus target.
+            focus_after_resume(pgid);
+            return Ok(());
+        }
+
         let lock = self
             .current_process
             .lock()
@@ -199,14 +245,8 @@ impl GameProcessManager {
         if let Some(child) = lock.as_ref() {
             let game_pid = child.id();
             log::info!("resume: sending SIGCONT to direct process pid={}", game_pid);
-            let _ = std::process::Command::new("kill")
-                .args(["-CONT", &game_pid.to_string()])
-                .output();
-            std::thread::spawn(move || {
-                std::thread::sleep(std::time::Duration::from_millis(150));
-                log::info!("resume: calling focus_process({})", game_pid);
-                crate::window_utils::focus_process(game_pid);
-            });
+            let _ = crate::util::signal_pid(game_pid, libc::SIGCONT);
+            focus_after_resume(game_pid);
             return Ok(());
         }
         drop(lock);
@@ -216,32 +256,49 @@ impl GameProcessManager {
             .lock()
             .map_err(|_| LauncherError::LockPoisoned)?
         {
-            log::info!("resume: sending SIGCONT to steam reaper pid={}", pid);
-            let _ = std::process::Command::new("kill")
-                .args(["-CONT", &pid.to_string()])
-                .output();
-            std::thread::spawn(move || {
-                std::thread::sleep(std::time::Duration::from_millis(150));
-                log::info!("resume: calling focus_process({})", pid);
-                crate::window_utils::focus_process(pid);
-            });
+            log::info!("resume: sending SIGCONT to watched pid={}", pid);
+            let _ = crate::util::signal_pid(pid, libc::SIGCONT);
+            focus_after_resume(pid);
         }
         Ok(())
     }
 }
 
-/// Runs `kill <signal> <target>` and reports whether the signal landed.
-/// Used by [`GameProcessManager::pause`] to gate `game_paused = true` on
-/// the actual SIGSTOP outcome - a dead or permission-denied target then
-/// leaves `game_paused` consistent with reality. `resume` deliberately
-/// flips the flag first (the user's intent is to be unpaused) regardless
-/// of whether SIGCONT lands, so it does not use this helper.
-fn signal_succeeded(signal: &str, target: &str) -> bool {
-    std::process::Command::new("kill")
-        .args([signal, target])
-        .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false)
+/// Re-focus the game window shortly after SIGCONT. The 150 ms delay gives
+/// the compositor a beat to map the window again before we ask for focus.
+fn focus_after_resume(pid: u32) {
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        log::info!("resume: calling focus_process({})", pid);
+        crate::window_utils::focus_process(pid);
+    });
+}
+
+/// Sends `sig` to `pid` and reports whether it landed. Used by
+/// [`GameProcessManager::pause`] to gate `game_paused = true` on the actual
+/// SIGSTOP outcome - a dead (ESRCH) or permission-denied (EPERM) target then
+/// leaves `game_paused` consistent with reality. `resume` deliberately flips
+/// the flag first (the user's intent is to be unpaused) regardless of
+/// whether SIGCONT lands, so it does not use this helper.
+fn signal_succeeded(pid: u32, sig: i32) -> bool {
+    match crate::util::signal_pid(pid, sig) {
+        Ok(()) => true,
+        Err(e) => {
+            log::warn!("signal {sig} to pid {pid} failed: {e}");
+            false
+        }
+    }
+}
+
+/// Group variant of [`signal_succeeded`].
+fn signal_group_succeeded(pgid: u32, sig: i32) -> bool {
+    match crate::util::signal_pgid(pgid, sig) {
+        Ok(()) => true,
+        Err(e) => {
+            log::warn!("signal {sig} to pgid {pgid} failed: {e}");
+            false
+        }
+    }
 }
 
 /// Recursively kills a process and all of its descendants via PPid scanning.
@@ -253,10 +310,8 @@ pub(super) fn kill_process_tree(root_pid: u32) {
     for child in crate::proc::find_children(&crate::proc::LinuxProcSource, root_pid) {
         kill_process_tree(child);
     }
-    let _ = std::process::Command::new("kill")
-        .args(["-9", &root_pid.to_string()])
-        .output();
-    log::debug!("kill -9 {root_pid}");
+    let _ = crate::util::signal_pid(root_pid, libc::SIGKILL);
+    log::debug!("SIGKILL pid {root_pid}");
 }
 
 /// Kills every Steam helper / reaper process associated with `app_id` plus
@@ -296,21 +351,17 @@ pub(super) fn kill_steam_app(app_id: u64) {
     );
 
     for pid in &all_pids {
-        let _ = std::process::Command::new("kill")
-            .args(["-TERM", &pid.to_string()])
-            .output();
+        let _ = crate::util::signal_pid(*pid, libc::SIGTERM);
     }
     // Also TERM each pgrp so anything reparented to PID 1 gets caught.
     // The process_exists check shrinks the PID-recycle race window: a
     // recycled root PID could put us in a brand-new unrelated pgrp,
     // which we'd then signal. The check isn't airtight (TOCTOU between
-    // exists() and the fork+exec of `kill`), but it cuts the most likely
-    // failure mode (PID gone for several seconds before SIGTERM hits).
+    // exists() and kill(2)), but it cuts the most likely failure mode
+    // (PID gone for several seconds before SIGTERM hits).
     for root in &roots {
         if crate::proc::process_exists(&src, *root) {
-            let _ = std::process::Command::new("kill")
-                .args(["-TERM", &format!("-{root}")])
-                .output();
+            let _ = crate::util::signal_pgid(*root, libc::SIGTERM);
         }
     }
 
@@ -318,9 +369,7 @@ pub(super) fn kill_steam_app(app_id: u64) {
 
     for pid in &all_pids {
         if crate::proc::process_exists(&src, *pid) {
-            let _ = std::process::Command::new("kill")
-                .args(["-9", &pid.to_string()])
-                .output();
+            let _ = crate::util::signal_pid(*pid, libc::SIGKILL);
         }
     }
     // Same recycle-guard for the per-pgrp SIGKILL: only signal the group if
@@ -328,9 +377,7 @@ pub(super) fn kill_steam_app(app_id: u64) {
     // into an unrelated pgrp that we'd nuke.
     for root in &roots {
         if crate::proc::process_exists(&src, *root) {
-            let _ = std::process::Command::new("kill")
-                .args(["-9", &format!("-{root}")])
-                .output();
+            let _ = crate::util::signal_pgid(*root, libc::SIGKILL);
         }
     }
 }
@@ -360,10 +407,25 @@ mod tests {
     }
 
     #[test]
+    fn stop_while_idle_latches_flag_and_clear_resets_it() {
+        // Regression guard: a stop() with nothing running used to leave
+        // `stop_requested` latched, and the next spawn_and_monitor watcher
+        // would SIGKILL the freshly launched game's pgrp the moment its
+        // wrapper child exited. launch() must clear the stale flag via
+        // clear_stale_stop_request().
+        let m = dummy_manager();
+        m.stop().unwrap();
+        assert!(m.stop_requested.load(Ordering::SeqCst));
+        m.clear_stale_stop_request();
+        assert!(!m.stop_requested.load(Ordering::SeqCst));
+    }
+
+    #[test]
     fn signal_succeeded_returns_false_for_unknown_pid() {
         // UNIT-R-13a: signal_succeeded must return false for non-existent
-        // PIDs. PID 0xFFFFFFFE is reserved / never assigned.
-        assert!(!signal_succeeded("-0", "4294967294"));
+        // PIDs. i32::MAX - 1 is far above kernel.pid_max, never assigned.
+        assert!(!signal_succeeded((i32::MAX - 1) as u32, 0));
+        assert!(!signal_group_succeeded((i32::MAX - 1) as u32, 0));
     }
 
     #[test]

@@ -14,6 +14,7 @@ import imgLsH from '@/assets/xbox_stick_l_horizontal.png';
 import imgLsV from '@/assets/xbox_stick_l_vertical.png';
 import imgRsH from '@/assets/xbox_stick_r_horizontal.png';
 import imgRsV from '@/assets/xbox_stick_r_vertical.png';
+import { t } from '../i18n';
 import s from './ControlHint.module.css';
 
 export type Control =
@@ -32,21 +33,24 @@ export type Control =
   | 'guide'
   | 'start';
 
-const ICONS: Record<Control, { src: string; alt: string }> = {
-  a: { src: imgA, alt: 'A' },
-  b: { src: imgB, alt: 'B' },
-  x: { src: imgX, alt: 'X' },
-  y: { src: imgY, alt: 'Y' },
-  lb: { src: imgLB, alt: 'LB' },
-  rb: { src: imgRB, alt: 'RB' },
-  'dpad-h': { src: imgDpadH, alt: 'D-pad left/right' },
-  'dpad-v': { src: imgDpadV, alt: 'D-pad up/down' },
-  'ls-h': { src: imgLsH, alt: 'Left stick left/right' },
-  'ls-v': { src: imgLsV, alt: 'Left stick up/down' },
-  'rs-h': { src: imgRsH, alt: 'Right stick left/right' },
-  'rs-v': { src: imgRsV, alt: 'Right stick up/down' },
-  guide: { src: imgGuide, alt: 'Guide' },
-  start: { src: imgStart, alt: 'Start' },
+// `alt` is an accessor so the descriptive labels re-resolve when the
+// locale changes; the button glyph names (A/B/X/Y/LB/RB) are
+// locale-invariant.
+const ICONS: Record<Control, { src: string; alt: () => string }> = {
+  a: { src: imgA, alt: () => 'A' },
+  b: { src: imgB, alt: () => 'B' },
+  x: { src: imgX, alt: () => 'X' },
+  y: { src: imgY, alt: () => 'Y' },
+  lb: { src: imgLB, alt: () => 'LB' },
+  rb: { src: imgRB, alt: () => 'RB' },
+  'dpad-h': { src: imgDpadH, alt: () => t('controls.dpadH') },
+  'dpad-v': { src: imgDpadV, alt: () => t('controls.dpadV') },
+  'ls-h': { src: imgLsH, alt: () => t('controls.lsH') },
+  'ls-v': { src: imgLsV, alt: () => t('controls.lsV') },
+  'rs-h': { src: imgRsH, alt: () => t('controls.rsH') },
+  'rs-v': { src: imgRsV, alt: () => t('controls.rsV') },
+  guide: { src: imgGuide, alt: () => t('controls.guide') },
+  start: { src: imgStart, alt: () => t('controls.start') },
 };
 
 interface Props {
@@ -62,7 +66,7 @@ export default function ControlHint(props: Props) {
       <For each={badges()}>
         {(ctrl) => (
           <span class={s.badge}>
-            <img src={ICONS[ctrl].src} alt={ICONS[ctrl].alt} />
+            <img src={ICONS[ctrl].src} alt={ICONS[ctrl].alt()} />
           </span>
         )}
       </For>

@@ -138,14 +138,14 @@ export function useIdleController(args: UseIdleControllerArgs): () => void {
     // anyway, so we treat them as nothing-to-see.
     if (closeConfirmActive()) return;
     if (closingGame()) return;
-    // Media overlay: trailers and screenshot videos can run for several
-    // minutes with no controller input. Don't promote the launcher to
-    // the slideshow over a video the user is actively watching - bumping
-    // `lastInputAt` from inside the player would be intrusive (and can't
-    // distinguish "watching" from "walked away mid-clip"), so the
-    // pragmatic call is just to suppress idle while the media overlay is
-    // mounted at all. The user dismisses with B / X and then the carousel
-    // is the active view; the timer resumes from the next input event.
+    // Media overlay: the user may be actively viewing media without
+    // generating any controller input. Don't promote the launcher to the
+    // slideshow over media the user is looking at - bumping `lastInputAt`
+    // from inside the viewer can't distinguish "viewing" from "walked
+    // away", so the pragmatic call is just to suppress idle while the
+    // media overlay is mounted at all. The user dismisses with B / X and
+    // then the carousel is the active view; the timer resumes from the
+    // next input event.
     if (state.view === 'media') return;
 
     // Easter-egg overlay: the user is interacting via the right stick,

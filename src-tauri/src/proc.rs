@@ -35,8 +35,8 @@ pub trait ProcSource {
     /// field, which lets the launcher follow a game across `fork`/`exec`
     /// and wrapper processes that the direct child may exit before.
     fn read_stat(&self, pid: u32) -> Option<String> {
-        // Default impl reads from `/proc` directly so test ProcSources don't
-        // need to override unless they specifically exercise pgid tracking.
+        // Default impl is a `None` stub so test ProcSources don't need to
+        // override unless they specifically exercise pgid tracking.
         let _ = pid;
         None
     }
@@ -157,13 +157,19 @@ pub fn all_descendants<S: ProcSource + ?Sized>(src: &S, root: u32) -> Vec<u32> {
         }
     }
 
+    // The visited set guards against PPid cycles. A real /proc can't
+    // contain one, but the snapshot is read non-atomically and the kill
+    // path must never hang on raced or corrupt data.
     let mut result = vec![root];
+    let mut seen = std::collections::HashSet::from([root]);
     let mut queue = std::collections::VecDeque::from([root]);
     while let Some(pid) = queue.pop_front() {
         if let Some(kids) = children_of.get(&pid) {
             for &kid in kids {
-                result.push(kid);
-                queue.push_back(kid);
+                if seen.insert(kid) {
+                    result.push(kid);
+                    queue.push_back(kid);
+                }
             }
         }
     }
@@ -351,18 +357,11 @@ mod tests {
 
     #[test]
     fn all_descendants_terminates_on_cyclic_data() {
-        // BFS over `children_of` must terminate even if the synthetic data
-        // technically contains a cycle (shouldn't happen in /proc but
-        // defensive coding matters).
+        // A PPid cycle can't appear in a healthy /proc, but the snapshot is
+        // read non-atomically, so the walk must treat one as finite rather
+        // than hanging the kill path.
         let src = FakeProc::new().with_status(10, 11).with_status(11, 10);
-        // Just assert we return - not the exact contents (cycle ordering
-        // varies). 100 iterations would be too many; the implementation
-        // pops from a queue without a visited set, so it WILL loop. This
-        // test is here so we notice if behaviour changes.
-        // Skip-marker: the current impl deliberately doesn't dedupe, so
-        // omitting this case is the safe choice. Test left commented as
-        // a reminder.
-        let _ = src;
+        assert_eq!(all_descendants(&src, 10), vec![10, 11]);
     }
 
     #[test]

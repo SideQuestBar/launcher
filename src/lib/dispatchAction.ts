@@ -4,10 +4,8 @@
  * launcher funnels through this function.
  *
  * Pulled out of `App.tsx` so the action matrix can be unit-tested without
- * mounting the SolidJS tree. The original code was a 260-line nested
- * `switch` inside the `onMount` of `LauncherApp`; this rewrite is the
- * verbatim same logic, just lifted to a module-level export with every
- * dependency threaded in via the `DispatchContext` parameter.
+ * mounting the SolidJS tree - every dependency is threaded in via the
+ * `DispatchContext` parameter.
  *
  * Tests construct a `DispatchContext` with stub accessors and `mock()`'d
  * callbacks, then assert on which callbacks fire for each `(action, view)`
@@ -222,8 +220,6 @@ export function dispatchAction(
   // to the playing view so opening settings from the menu hands input
   // to the SettingsMenu's own controller registration.
   if (state.view === 'playing' && state.ingameMenuActive && ctx.playingMenuActive()) {
-    // Sub-views (help / about-game): nav_up/nav_down scrolls the
-    // markdown body, B/Guide returns to the menu.
     if (ctx.playingSubView() !== null) {
       switch (action) {
         case 'nav_up':
@@ -254,7 +250,6 @@ export function dispatchAction(
       }
       case 'b':
       case 'home':
-        // B / Guide closes the menu and returns to the running game.
         ctx.setPlayingMenuActive(false);
         ctx.setPlayingSubView(null);
         ctx.returnToGame();

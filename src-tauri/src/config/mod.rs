@@ -4,8 +4,8 @@
 //! The serde structs themselves live in [`types`]; this module owns the
 //! runtime entry points: the bundled default YAML written on first run, the
 //! `~/`-expansion helper used by every launcher path, and the early-boot
-//! `read_log_level` peek that lets `logging.rs` configure the logger before
-//! the full config has been parsed.
+//! [`read_early_peek`] snapshot that lets `logging.rs` and the autostart
+//! plugin configure themselves before the full config has been parsed.
 
 mod types;
 
@@ -61,7 +61,10 @@ const DEFAULT_CONFIG: &str = r#"# SideLauncher - configuration file
 #   qos: 1                     # 0 / 1 / 2; default 1
 #   discovery: false           # publish Home Assistant MQTT-Discovery messages
 #   discovery_prefix: "homeassistant"  # only used if discovery: true
-#   allow_system_actions: true # honour restart/reboot/shutdown commands
+#   allow_system_actions: false # honour restart/reboot/shutdown commands (opt-in!)
+#   tls:                       # optional; remember to switch port (usually 8883)
+#     enabled: false
+#     ca_cert: ~/certs/mqtt-ca.pem # PEM CA used to verify the broker (required)
 
 # ---------------------------------------------------------------------------
 # Runners - global emulator / compatibility layer configuration
@@ -92,18 +95,22 @@ const DEFAULT_CONFIG: &str = r#"# SideLauncher - configuration file
 # Controller / gamepad (optional)
 # ---------------------------------------------------------------------------
 # controller:
-#   deadzone: 0.2          # 0.0 - 0.99. Stick / trigger values within
-#                          # ±deadzone of rest are treated as no input.
-#                          # Crank higher (e.g. 0.35) to silence drift on
-#                          # worn-out pads.
+#   deadzone: 0.2          # 0.0 - 0.99. Left-stick values within ±deadzone
+#                          # of rest are treated as no input. Crank higher
+#                          # (e.g. 0.35) to silence drift on worn-out pads.
+#   vibration: true        # rumble pulse on carousel/menu navigation
 
 # ---------------------------------------------------------------------------
 # Logging (optional)
 # ---------------------------------------------------------------------------
 # logging:
 #   level: info                 # error / warn / info / debug / trace
-#                               # also overridable via --log-level / RUST_LOG
-#   file: ~/sidequest.log       # absolute path; defaults to <appDataDir>/sidequest-launcher.log
+#                               # also overridable via --log-level / RUST_LOG /
+#                               # SIDELAUNCHER_LOG_LEVEL
+#   file: ~/sidequest.log       # absolute path; a per-launch -YYYYMMDD-HHMMSS
+#                               # suffix is appended to the stem. Defaults to
+#                               # <appDataDir>/sidequest-launcher-<timestamp>.log
+#   retentionDays: 7            # prune launcher logs older than this on boot
 #
 # Both backend (Rust) and frontend (SolidJS) logs land in the same file via
 # tauri-plugin-log. Frontend log lines are tagged with `webview` in the
@@ -112,8 +119,8 @@ const DEFAULT_CONFIG: &str = r#"# SideLauncher - configuration file
 # ---------------------------------------------------------------------------
 # Auto-updater (optional)
 # ---------------------------------------------------------------------------
-# Auto-updates are off by default. Only release builds include the updater
-# plugin; `bun run tauri dev` is always a no-op.
+# Auto-updates are off by default. The updater runs in both dev and release
+# builds; `enabled` is the only gate.
 # updater:
 #   enabled: false              # set true to check for updates on boot
 #   channel: stable             # "stable" (default) or "prerelease"
@@ -132,10 +139,10 @@ const DEFAULT_CONFIG: &str = r#"# SideLauncher - configuration file
 #   args: []                    # e.g. ["--log-level=info"]
 
 # ---------------------------------------------------------------------------
-# UI feature flags (optional - all default to enabled)
+# UI feature flags (optional - values shown are the defaults)
 # ---------------------------------------------------------------------------
 # ui:
-#   languages: [en, fr, de, es]  # restrict available languages (default: all)
+#   languages: [en, fr, de]       # restrict available languages (default: all)
 #   allowVolumeControl: true      # show volume slider in Settings
 #   allowRestart: true            # show system Restart in main Settings menu
 #   allowRestartLauncher: true    # show "Restart launcher" in main Settings menu (never shown in-game)
@@ -315,8 +322,22 @@ pub fn ensure_config(app_data_dir: &Path) -> PathBuf {
     let config_path = app_data_dir.join("config.yaml");
     if !config_path.exists() {
         log::info!("Creating default config at {}", config_path.display());
-        if let Err(e) = std::fs::write(&config_path, DEFAULT_CONFIG) {
-            log::error!("Failed to write default config: {}", e);
+        // 0600: the config may later hold MQTT credentials, so don't leave
+        // it readable by other local users.
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&config_path)
+        {
+            Ok(mut f) => {
+                if let Err(e) = f.write_all(DEFAULT_CONFIG.as_bytes()) {
+                    log::error!("Failed to write default config: {}", e);
+                }
+            }
+            Err(e) => log::error!("Failed to create default config: {}", e),
         }
     }
     config_path
@@ -332,63 +353,61 @@ pub fn load_config(path: &Path) -> Result<LauncherConfig, String> {
         .map_err(|e| format!("Failed to parse {}: {}", path.display(), e))
 }
 
-/// Lightweight, fault-tolerant peek at just the `logging.level` field from a
-/// config file. Used during early launcher boot so the logger can be
-/// configured before the full config is parsed (and before any errors in the
-/// rest of the file would prevent boot). Returns `None` if the file is
-/// missing, unreadable, or doesn't contain a `logging.level` key.
-pub fn read_log_level(path: &Path) -> Option<String> {
-    let content = std::fs::read_to_string(path).ok()?;
-    let value: serde_norway::Value = serde_norway::from_str(&content).ok()?;
-    let level = value.get("logging")?.get("level")?.as_str()?;
-    Some(level.to_string())
-}
-
-/// Companion to [`read_log_level`] - peek the optional `logging.file`
-/// override without parsing the whole config. Returns the user-supplied
-/// path verbatim (tilde expansion is the caller's responsibility); `None`
-/// if missing or unreadable.
-pub fn read_log_file(path: &Path) -> Option<String> {
-    let content = std::fs::read_to_string(path).ok()?;
-    let value: serde_norway::Value = serde_norway::from_str(&content).ok()?;
-    let file = value.get("logging")?.get("file")?.as_str()?;
-    Some(file.to_string())
-}
-
-/// Peek `logging.retentionDays` without parsing the whole config. Used at
-/// startup so the prune step can run before the rest of the launcher boots.
-/// Returns `None` if missing/unreadable; the caller substitutes the
-/// compiled-in default (7).
-pub fn read_log_retention_days(path: &Path) -> Option<u32> {
-    let content = std::fs::read_to_string(path).ok()?;
-    let value: serde_norway::Value = serde_norway::from_str(&content).ok()?;
-    let days = value.get("logging")?.get("retentionDays")?.as_u64()?;
-    u32::try_from(days).ok()
-}
-
-/// Peek the `autostart.args` list without parsing the whole config.
+/// Fault-tolerant early-boot snapshot of the handful of config fields needed
+/// before the full config can be parsed: the logger must be configured
+/// before `load_config` gets a chance to surface YAML errors, and the
+/// autostart plugin registers its `Exec=` args before `setup()` runs.
 ///
-/// The values are baked into the `Exec=` line of the XDG autostart entry
-/// at plugin-init time - which runs before [`load_config`] gets a chance
-/// to surface YAML errors - so we need a fault-tolerant peek for them too.
-/// Returns an empty vec if missing or unreadable.
-pub fn read_autostart_args(path: &Path) -> Vec<String> {
+/// One file read and one YAML parse for all of them - these used to be four
+/// separate peek functions, each re-reading and re-parsing the same file.
+/// Every field falls back to its default when the file is missing,
+/// unreadable, or malformed.
+#[derive(Debug, Default, PartialEq)]
+pub struct EarlyPeek {
+    /// `logging.level`; `None` means use the compiled-in default.
+    pub log_level: Option<String>,
+    /// `logging.file` override, verbatim (tilde expansion is the caller's
+    /// responsibility).
+    pub log_file: Option<String>,
+    /// `logging.retentionDays`; the caller substitutes the default (7).
+    pub log_retention_days: Option<u32>,
+    /// `autostart.args` baked into the XDG autostart `Exec=` line.
+    pub autostart_args: Vec<String>,
+}
+
+pub fn read_early_peek(path: &Path) -> EarlyPeek {
     let Ok(content) = std::fs::read_to_string(path) else {
-        return Vec::new();
+        return EarlyPeek::default();
     };
     let Ok(value) = serde_norway::from_str::<serde_norway::Value>(&content) else {
-        return Vec::new();
+        return EarlyPeek::default();
     };
-    let Some(seq) = value
-        .get("autostart")
-        .and_then(|a| a.get("args"))
-        .and_then(|a| a.as_sequence())
-    else {
-        return Vec::new();
+
+    let logging = value.get("logging");
+    let logging_str = |key: &str| {
+        logging
+            .and_then(|l| l.get(key))
+            .and_then(|v| v.as_str())
+            .map(String::from)
     };
-    seq.iter()
-        .filter_map(|v| v.as_str().map(String::from))
-        .collect()
+    EarlyPeek {
+        log_level: logging_str("level"),
+        log_file: logging_str("file"),
+        log_retention_days: logging
+            .and_then(|l| l.get("retentionDays"))
+            .and_then(|v| v.as_u64())
+            .and_then(|d| u32::try_from(d).ok()),
+        autostart_args: value
+            .get("autostart")
+            .and_then(|a| a.get("args"))
+            .and_then(|a| a.as_sequence())
+            .map(|seq| {
+                seq.iter()
+                    .filter_map(|v| v.as_str().map(String::from))
+                    .collect()
+            })
+            .unwrap_or_default(),
+    }
 }
 
 /// Returns the early-boot app data directory for the launcher identifier.
@@ -495,6 +514,30 @@ games: []
         assert_eq!(cfg.ui.idle_mode.slide_duration_secs, 30);
         assert_eq!(cfg.ui.idle_mode.auto_close_countdown_secs, 120);
         assert_eq!(cfg.ui.idle_mode.post_launch_grace_secs, 300);
+    }
+
+    #[test]
+    fn load_config_mqtt_tls_parses_and_system_actions_default_off() {
+        let dir = TempDir::new().unwrap();
+        let p = write_config(
+            &dir,
+            r#"
+categories: []
+games: []
+mqtt:
+  host: "127.0.0.1"
+  tls:
+    enabled: true
+    ca_cert: /etc/mosquitto/ca.pem
+"#,
+        );
+        let cfg = load_config(&p).expect("mqtt tls config loads");
+        let mqtt = cfg.mqtt.expect("mqtt section present");
+        // Remote shutdown/reboot over MQTT is strictly opt-in.
+        assert!(!mqtt.allow_system_actions);
+        let tls = mqtt.tls.expect("tls section present");
+        assert!(tls.enabled);
+        assert_eq!(tls.ca_cert.as_deref(), Some("/etc/mosquitto/ca.pem"));
     }
 
     #[test]
@@ -661,10 +704,10 @@ categories: []
         assert!(err.contains("Failed to read"));
     }
 
-    // ── read_log_level / read_log_file (UNIT-R-19) ──────────────────────────
+    // ── read_early_peek (UNIT-R-19) ─────────────────────────────────────────
 
     #[test]
-    fn read_log_level_returns_field_when_present() {
+    fn read_early_peek_returns_fields_when_present() {
         let dir = TempDir::new().unwrap();
         let p = write_config(
             &dir,
@@ -673,48 +716,37 @@ categories: []
 games: []
 logging:
   level: debug
+  file: ~/sidequest.log
+  retentionDays: 14
 "#,
         );
-        assert_eq!(read_log_level(&p), Some("debug".into()));
+        let peek = read_early_peek(&p);
+        assert_eq!(peek.log_level, Some("debug".into()));
+        assert_eq!(peek.log_file, Some("~/sidequest.log".into()));
+        assert_eq!(peek.log_retention_days, Some(14));
+        assert!(peek.autostart_args.is_empty());
     }
 
     #[test]
-    fn read_log_level_returns_none_when_absent() {
+    fn read_early_peek_defaults_when_fields_absent() {
         let dir = TempDir::new().unwrap();
         let p = write_config(&dir, "categories: []\ngames: []\n");
-        assert_eq!(read_log_level(&p), None);
+        assert_eq!(read_early_peek(&p), EarlyPeek::default());
     }
 
     #[test]
-    fn read_log_level_returns_none_on_malformed_yaml_without_panic() {
+    fn read_early_peek_defaults_on_malformed_yaml_without_panic() {
         let dir = TempDir::new().unwrap();
         let p = dir.path().join("c.yaml");
         std::fs::write(&p, "{not: valid: yaml [").unwrap();
-        // Must not panic; just yields None.
-        assert_eq!(read_log_level(&p), None);
-        assert_eq!(read_log_file(&p), None);
+        // Must not panic; just yields the defaults.
+        assert_eq!(read_early_peek(&p), EarlyPeek::default());
     }
 
     #[test]
-    fn read_log_level_returns_none_when_file_missing() {
+    fn read_early_peek_defaults_when_file_missing() {
         let p = std::path::Path::new("/nonexistent/sidelauncher-config.yaml");
-        assert_eq!(read_log_level(p), None);
-        assert_eq!(read_log_file(p), None);
-    }
-
-    #[test]
-    fn read_log_file_returns_field_when_present() {
-        let dir = TempDir::new().unwrap();
-        let p = write_config(
-            &dir,
-            r#"
-categories: []
-games: []
-logging:
-  file: ~/sidequest.log
-"#,
-        );
-        assert_eq!(read_log_file(&p), Some("~/sidequest.log".into()));
+        assert_eq!(read_early_peek(p), EarlyPeek::default());
     }
 
     // ── default values (UNIT-R-03 - InGameMenuConfig, TimeFormat, etc.) ────
@@ -830,11 +862,11 @@ autostart:
     }
 
     #[test]
-    fn read_autostart_args_peeks_without_full_parse() {
-        // The peek helper is used at plugin-init time, BEFORE load_config
-        // gets a chance to surface YAML errors elsewhere in the file.
-        // Even if the rest of the file is broken, the args must come back
-        // when their own subtree is valid YAML.
+    fn read_early_peek_returns_autostart_args_without_full_parse() {
+        // The peek is used at plugin-init time, BEFORE load_config gets a
+        // chance to surface YAML errors elsewhere in the file. Even when
+        // mandatory sections are missing, the args must come back when
+        // their own subtree is valid YAML.
         let dir = TempDir::new().unwrap();
         let p = write_config(
             &dir,
@@ -843,20 +875,7 @@ autostart:
   args: ["--foo", "--bar"]
 "#,
         );
-        assert_eq!(read_autostart_args(&p), vec!["--foo", "--bar"]);
-    }
-
-    #[test]
-    fn read_autostart_args_returns_empty_when_field_missing() {
-        let dir = TempDir::new().unwrap();
-        let p = write_config(&dir, "categories: []\ngames: []\n");
-        assert!(read_autostart_args(&p).is_empty());
-    }
-
-    #[test]
-    fn read_autostart_args_returns_empty_when_file_missing() {
-        let p = std::path::Path::new("/nonexistent/sidelauncher-config.yaml");
-        assert!(read_autostart_args(p).is_empty());
+        assert_eq!(read_early_peek(&p).autostart_args, vec!["--foo", "--bar"]);
     }
 
     // ── early_app_data_dir ──────────────────────────────────────────────────

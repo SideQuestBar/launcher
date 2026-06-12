@@ -38,8 +38,6 @@ export async function useControllerCount(args: UseControllerCountArgs): Promise<
     () => actions.adjustControllerCount(-1),
   );
 
-  // Fetch the count after registering listeners so we don't miss events
-  // that fired before the listeners were ready.
   invoke<number>('get_controller_count')
     .then((n) => actions.setControllerCount(n))
     .catch((err) => logError('get_controller_count failed', err));

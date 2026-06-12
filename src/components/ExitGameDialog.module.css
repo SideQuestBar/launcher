@@ -1,20 +1,9 @@
-/* backdropIn and pulse are defined globally in App.css */
-@keyframes dialogIn {
-  from {
-    opacity: 0;
-    transform: translateY(12px) scale(0.97);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0) scale(1);
-  }
-}
-
+/* backdropIn, pulse and dialogIn are defined globally in App.css */
 .overlay {
   position: fixed;
   inset: 0;
   background: rgba(0, 0, 0, 0.92);
-  z-index: 9500;
+  z-index: var(--z-exit-dialog);
   display: flex;
   align-items: center;
   justify-content: center;

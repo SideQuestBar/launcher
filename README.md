@@ -6,7 +6,7 @@ The project is made for [SideQuest Bar](https://side-quest.bar) in Budapest. We 
 
 Built with [Tauri](https://tauri.app), [SolidJS](https://solidjs.com), and Rust.
 
-![License: GPLv3](https://img.shields.io/badge/License-GPLv3-blue.svg)
+![License: GPL-3.0-or-later](https://img.shields.io/badge/License-GPL--3.0--or--later-blue.svg)
 
 ---
 
@@ -15,7 +15,7 @@ Built with [Tauri](https://tauri.app), [SolidJS](https://solidjs.com), and Rust.
 - **Game carousel** - browse by category with cover art, screenshots, description, and metadata. It also includes a screenshot viewer.
 - **Multi-source launcher** - Steam, standalone executables, Proton (Windows), PCSX2 (PS2), DuckStation (PS1).
 - **In-game menu** - Pauses the game (if supported) and gives quick access to settings, help or to exit the game.
-- **Idle mode** - When not interacted with for a while, an idle action will trigger a random slideshow of available games or notify the user that the game will auto-close unless interupted.
+- **Idle mode** - When not interacted with for a while, an idle action will trigger a random slideshow of available games or notify the user that the game will auto-close unless interrupted.
 - **Easily customisable** - Many options allow to change the UI (scaling, menus, ...), controller deadzone and vibration, idle mode, game attributes and more.
 - **MQTT integration** - You can allow the launcher to publish states and receives commands from an MQTT server, allowing you to monitor and control the launcher and machine. It is also possible to set up auto-discovery for Home Assistant.
 - **Per-game playtime tracking** - Displays total and session playtime for games. 
@@ -83,8 +83,9 @@ sudo dnf install webkit2gtk4.1 pulseaudio-libs
 
 1. **Rust** (stable) - [rustup.rs](https://rustup.rs)
 2. **Bun** - [bun.com](https://bun.com)
-3. **Tauri CLI** - `cargo install tauri-cli`
-4. System libraries with dev headers (see [docs/development.md](docs/development.md))
+3. System libraries with dev headers (see [docs/development.md](docs/development.md))
+
+The Tauri CLI is installed automatically as the `@tauri-apps/cli` devDependency by `bun install` - no separate `cargo install tauri-cli` needed.
 
 ### Steps
 
@@ -138,7 +139,7 @@ See [docs/configuration.md](docs/configuration.md) for the full reference, inclu
 | Y or Escape | Open the help window (shortcut - also available from the menu) |
 | Start | Open the menu (settings, help, about, restart, shutdown) |
 | B | Back / close |
-| Guide / Start | Open the in-game menu while a game is running. Inside the menu: D-pad up/down to highlight an item, A to select, B / Guide to return to the game. The menu offers Settings, Help (per-game if defined, otherwise general), About game, Restart launcher (if enabled), and Exit game. |
+| Guide / Start | Open the in-game menu while a game is running. Inside the menu: D-pad up/down to highlight an item, A to select, B / Guide to return to the game. The menu offers Resume, Settings, Help (per-game if defined, otherwise general), About game, and Exit game. |
 
 ---
 
@@ -155,7 +156,7 @@ When MQTT is configured, the launcher publishes retained state, advertises avail
   "state": "idle | menu | pre-launching | launching | playing | overlay | exiting",
   "game": "game-id or null",
   "last_input": "2026-05-03T14:30:45.123Z",
-  "last_launch": "2026-05-03T14:31:02.000Z",
+  "last_launch": "game-id or null",
   "locked": false,
   "locked_category": "category-id or null",
   "only_game": "game-id or null",
@@ -164,7 +165,7 @@ When MQTT is configured, the launcher publishes retained state, advertises avail
 }
 ```
 
-`slideshow` is true while the idle game slideshow is on screen (implies `state == "idle"`). `in_game_idle_prompt_active` is true while the in-game "Still there?" auto-close prompt is shown over a paused game (implies `state == "overlay"`). Each field is also published individually under `state/<field>` for naive subscribers.
+`slideshow` is true while the idle game slideshow is on screen (implies `state == "idle"`). `in_game_idle_prompt_active` is true while the in-game "Still there?" auto-close prompt is shown over a paused game (implies `state == "overlay"`). `last_launch` holds the game id of the most recent MQTT-requested launch - it is set briefly while the launch is dispatched and then cleared. Each field is also published individually under `state/<field>` for naive subscribers.
 
 **Commands:**
 
@@ -178,15 +179,15 @@ When MQTT is configured, the launcher publishes retained state, advertises avail
 | `gamestation/<machine_id>/cmd/close_game` | (ignored) | Stop the running game |
 | `gamestation/<machine_id>/cmd/only_game` | `<game_id>` or empty | Restrict launcher to one game (toggle) |
 | `gamestation/<machine_id>/cmd/clear_only_game` | (ignored) | Lift an `only_game` restriction |
-| `gamestation/<machine_id>/cmd/slideshow` | `ON` / `OFF` | Force the idle slideshow on or off |
+| `gamestation/<machine_id>/cmd/slideshow` | (ignored) | Start the idle slideshow now (alias: `start_slideshow`); there is no force-off - any input on the cabinet dismisses it |
 | `gamestation/<machine_id>/cmd/easter_egg` | (ignored) | Trigger the easter-egg overlay |
 | `gamestation/<machine_id>/cmd/restart` | (ignored) | Restart the launcher process |
 | `gamestation/<machine_id>/cmd/reboot` | (ignored) | Reboot the machine |
 | `gamestation/<machine_id>/cmd/shutdown` | (ignored) | Power off the machine |
 
-Every command produces an acknowledgement on `gamestation/<machine_id>/cmd_result`. Destructive system actions are gated by `mqtt.allow_system_actions` in the config (default: `true`).
+Every command produces an acknowledgement on `gamestation/<machine_id>/cmd_result`. Destructive system actions are gated by `mqtt.allow_system_actions` in the config (default: `false` - opt in deliberately). TLS is supported via `mqtt.tls` (see [docs/mqtt.md](docs/mqtt.md)).
 
-**Home Assistant auto-discovery:** set `mqtt.discovery: true` in the config and the launcher will self-register a single device with sensors, binary sensors, a switch, buttons, and a "Launch game" select on connect - no HA YAML required.
+**Home Assistant auto-discovery:** set `mqtt.discovery: true` in the config and the launcher will self-register a single device with sensors, binary sensors, a switch, buttons, and "Launch game" / "Only-game" / "Locked category" selects on connect - no HA YAML required.
 
 See [docs/mqtt.md](docs/mqtt.md) for the full state machine, discovery topics, manual HA configuration example, and reconnect/backoff behaviour.
 
@@ -207,6 +208,8 @@ See [docs/mqtt.md](docs/mqtt.md) for the full state machine, discovery topics, m
 ---
 
 ## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the full guidelines and [SECURITY.md](SECURITY.md) for how to report vulnerabilities.
 
 1. Fork the repository and create a branch from `master`.
 2. Install dependencies: `bun install`

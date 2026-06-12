@@ -1,28 +1,17 @@
-/* backdropIn is defined globally in App.css */
-@keyframes dialogIn {
-  from {
-    opacity: 0;
-    transform: translateY(12px) scale(0.97);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0) scale(1);
-  }
-}
-
+/* backdropIn and dialogIn are defined globally in App.css */
 .backdrop {
   position: fixed;
   inset: 0;
   background: var(--modal-backdrop-bg);
   backdrop-filter: blur(var(--modal-backdrop-blur));
   /*
-   * Sits above the in-game `PlayingView` overlay (z-index 9000) so that
-   * picking Settings from the in-game menu layers the dialog on top of
-   * the dark playing-context backdrop instead of poking through to the
-   * carousel underneath. Stays below the ExitGameDialog (9500) so the
-   * exit-confirmation always wins focus.
+   * Sits above the in-game `PlayingView` overlay (--z-playing-view) so
+   * that picking Settings from the in-game menu layers the dialog on top
+   * of the dark playing-context backdrop instead of poking through to the
+   * carousel underneath. Stays below the ExitGameDialog (--z-exit-dialog)
+   * so the exit-confirmation always wins focus.
    */
-  z-index: 9200;
+  z-index: var(--z-settings);
   display: flex;
   align-items: center;
   justify-content: center;

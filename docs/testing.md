@@ -1,7 +1,7 @@
 # Testing strategy
 
-> **Status (May 2026):** the test suite is no longer aspirational. The repo
-> ships ~150 Rust unit + integration tests, ~76 Vitest cases on the SolidJS
+> **Status (June 2026):** the test suite is no longer aspirational. The repo
+> ships ~170 Rust unit + integration tests, ~110 Vitest cases on the SolidJS
 > side, and a WebdriverIO + tauri-driver end-to-end suite that drives the
 > real binary with a virtual gamepad. See
 > [`docs/TEST_PLAN.md`](TEST_PLAN.md) for the canonical case list (with
@@ -36,7 +36,7 @@ We explicitly do **not** test:
 
 CI runs Linux (Ubuntu, headless). All tests must pass on CI; tests that need a display, a controller, or an emulator are gated behind `#[ignore]` or test runner skip flags with explicit instructions on how to run them locally.
 
-The Rust suite uses the standard `cargo test` runner with `#[cfg(test)]` modules co-located inside the file under test. The frontend suite uses **Bun's built-in test runner** (`bun test`) - it is fast, requires no extra config, and runs `.test.ts(x)` files anywhere in `src/`. Component tests use `@solidjs/testing-library` on top of jsdom. End-to-end tests use **WebDriverIO** through **tauri-driver**, which is the official Tauri 2 e2e setup. MQTT contract tests stand up a local Mosquitto via `docker compose` in CI and a system Mosquitto when run locally.
+The Rust suite uses the standard `cargo test` runner with `#[cfg(test)]` modules co-located inside the file under test. The frontend suite uses **Vitest** (`bun run test:unit`) and runs `.test.ts(x)` files anywhere in `src/`. Component tests use `@solidjs/testing-library` on top of happy-dom. End-to-end tests use **WebDriverIO** through **tauri-driver**, which is the official Tauri 2 e2e setup. MQTT contract tests stand up a local Mosquitto via `docker compose` in CI and a system Mosquitto when run locally.
 
 Test naming follows existing language conventions: `snake_case_descriptions` for Rust (`fn expand_tilde_passes_through_when_no_tilde`), and `describe`/`it` strings for TypeScript (`it('wraps around at the end of the carousel')`).
 
@@ -51,8 +51,8 @@ A trivial pure function but it sits on the path of every Proton, PCSX2, and Duck
 ```rust
 #[test]
 fn expand_tilde_expands_leading_tilde_slash() {
-    std::env::set_var("HOME", "/home/raf");
-    assert_eq!(expand_tilde("~/games/foo"), "/home/raf/games/foo");
+    std::env::set_var("HOME", "/home/user");
+    assert_eq!(expand_tilde("~/games/foo"), "/home/user/games/foo");
 }
 
 #[test]
@@ -123,8 +123,8 @@ fn map_button_covers_every_documented_input() {
     let cases: &[(gilrs::Button, Option<&str>)] = &[
         (South, Some("a")),
         (East, Some("b")),
-        (West, Some("x")),
-        (North, Some("y")),
+        (West, Some("y")),
+        (North, Some("x")),
         (LeftTrigger, Some("lb")),
         (RightTrigger, Some("rb")),
         (Mode, Some("home")),
@@ -362,7 +362,7 @@ Loom would be more rigorous but is overkill for a kiosk launcher; the std::threa
 
 ## 3. Frontend unit tests
 
-Frontend unit tests run with `bun test` and live next to the file they test (`store/index.tsx` -> `store/index.test.tsx`). Pure-logic tests need no DOM. Tests that touch reactive primitives wrap their assertions in `createRoot(dispose => { ... dispose(); })` so SolidJS's reactivity graph cleans up between cases.
+Frontend unit tests run with Vitest (`bun run test:unit`) and live next to the file they test (`store/index.tsx` -> `store/index.test.tsx`). Pure-logic tests need no DOM. Tests that touch reactive primitives wrap their assertions in `createRoot(dispose => { ... dispose(); })` so SolidJS's reactivity graph cleans up between cases.
 
 ### `store/index.tsx`
 
@@ -545,7 +545,7 @@ it('blocks pointer events on whatever sits beneath it', () => {/* pointer-events
 
 ## 5. End-to-end tests
 
-E2E uses `tauri-driver` (the official Tauri 2 WebDriver shim) plus WebDriverIO. Tests live in `tests/e2e/` and are run from the project root with `bun run test:e2e`. CI builds the binary in release mode once, then drives it.
+E2E uses `tauri-driver` (the official Tauri 2 WebDriver shim) plus WebDriverIO. Tests live in `e2e/` and are run from the project root with `bun run test:e2e`. CI builds the binary in release mode once, then drives it.
 
 The fixture config (`tests/e2e/fixtures/config.yaml`) contains:
 - Two categories, three games per category.
@@ -661,6 +661,11 @@ For each of Hyprland, KDE Plasma (Wayland), and X11 (XFCE or i3):
 - Hyprland with launcher started under systemd (no `HYPRLAND_INSTANCE_SIGNATURE` in env): confirm the `/tmp/hypr` fallback works.
 
 ## 8. Coverage goals and non-goals
+
+> **Historical:** sections 8-10 below capture the original planning document
+> and predate some refactors (file locations, runner choices). For the
+> current state of the suite see §1-§7 and [TEST_PLAN.md](TEST_PLAN.md);
+> for the actual tooling see `package.json` (Vitest, not `bun test`).
 
 Targets are deliberately modest. They exist so PRs notice when they regress an area; they are not the goal in themselves.
 

@@ -11,32 +11,16 @@
 
 import { describe, expect, it, vi } from 'vitest';
 import type { LauncherActions, LauncherState } from '../store';
-import type { Game, PlayingPhase, PlayingSubView, UiConfig } from '../types';
+import {
+  DEFAULT_UI_CONFIG,
+  type Game,
+  type PlayingPhase,
+  type PlayingSubView,
+  type UiConfig,
+} from '../types';
 import { type DispatchContext, dispatchAction } from './dispatchAction';
 
-const makeUiConfig = (): UiConfig => ({
-  languages: null,
-  allowVolumeControl: true,
-  allowRestart: true,
-  allowRestartLauncher: true,
-  allowShutdown: true,
-  enableProfiles: false,
-  showClock: false,
-  timeFormat: '24h',
-  uiScale: 1.0,
-  launchDelaySecs: 5,
-  enablePlaytimeTracking: false,
-  idleMode: {
-    idleTimeoutSecs: 0,
-    startDelaySecs: 0,
-    slideDurationSecs: 30,
-    bottomLabel: '',
-    autoCloseCountdownSecs: 120,
-    postLaunchGraceSecs: 300,
-  },
-  inGameMenu: { showSettings: true, showHelp: true, showAboutGame: true },
-  notch: null,
-});
+const makeUiConfig = (): UiConfig => ({ ...DEFAULT_UI_CONFIG });
 
 const makeGame = (id = 'celeste'): Game => ({
   id,
@@ -94,6 +78,8 @@ const makeActions = (): LauncherActions => ({
   setIngameMenuActive: vi.fn(),
   setPlaytimes: vi.fn(),
   setIdleActive: vi.fn(),
+  filteredGames: vi.fn(() => []),
+  currentGame: vi.fn(() => undefined),
 });
 
 interface CtxBag {

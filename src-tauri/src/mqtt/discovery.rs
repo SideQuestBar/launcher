@@ -181,8 +181,7 @@ pub(super) fn build_discovery_messages(
         };
         button("close_game", "Close game", "mdi:close-circle");
         button("easter_egg", "Easter egg", "mdi:egg-easter");
-        button("slideshow", "Slideshow", "mdi:image-multiple");
-        button("slideshow", "Start slideshow", "mdi:slideshow");
+        button("slideshow", "Start slideshow", "mdi:image-multiple");
         if cfg.allow_system_actions {
             button("restart", "Restart launcher", "mdi:restart");
             button("reboot", "Reboot system", "mdi:restart-alert");
@@ -295,6 +294,7 @@ mod tests {
             discovery: true,
             discovery_prefix: discovery_prefix.into(),
             allow_system_actions: true,
+            tls: None,
         }
     }
 

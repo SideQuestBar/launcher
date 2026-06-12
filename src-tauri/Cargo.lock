@@ -3902,6 +3902,7 @@ dependencies = [
  "filetime",
  "gethostname",
  "gilrs",
+ "libc",
  "log",
  "rumqttc",
  "serde",

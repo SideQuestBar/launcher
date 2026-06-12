@@ -77,7 +77,7 @@ Only install what you need:
    ```bash
    ~/.local/bin/sidequest-launcher.AppImage
    ```
-   You should see an empty carousel; that's expected. Press **Escape** or close the window.
+   You should see an empty carousel; that's expected. To quit, close the window from your desktop environment (e.g. Alt+F4) or kill the process - there is no quit button in the kiosk UI (Escape opens the help window).
 
 ### Option B - Build from source
 
@@ -254,7 +254,7 @@ Each game gets its own Wine prefix under `prefixRoot/<exe-name>/` on first launc
   launcher:
     type: pcsx2
     isoPath: /media/games/thps4.iso
-    # extraArgs:        # uncomment to override the gl—obal defaults
+    # extraArgs:        # uncomment to override the global defaults
     #   - "-bigpicture"
     #   - "-fullscreen"
 ```
@@ -409,7 +409,7 @@ mqtt:
   qos: 1                              # optional, 0/1/2
   discovery: true                     # turn on Home Assistant auto-discovery
   discovery_prefix: "homeassistant"   # default; only used if discovery: true
-  allow_system_actions: true          # accept restart/reboot/shutdown over MQTT
+  allow_system_actions: true          # opt-in (default false): accept restart/reboot/shutdown over MQTT
 ```
 
 After restarting the launcher, watch the broker for traffic:
@@ -431,14 +431,14 @@ With `discovery: true`, Home Assistant auto-creates a single device named `SideL
 - **Sensors** for `Launcher state`, `Current game`, `Only-game restriction`, `Last input`
 - **Binary sensors** for `Slideshow active` and `In-game idle prompt`
 - **Switch** `Lock UI`
-- **Buttons** for `Close game`, `Reset only-game`, `Unlock category`, and (only if `allow_system_actions: true`) `Restart launcher`, `Reboot system`, `Shutdown system`
+- **Buttons** for `Close game`, `Easter egg`, `Start slideshow`, `Reset only-game`, `Unlock category`, and (only if `allow_system_actions: true`) `Restart launcher`, `Reboot system`, `Shutdown system`
 - **Selects** for `Launch game`, `Only-game`, `Locked category`
 
 All entities advertise the launcher's availability topic, so HA shows them as *Unavailable* whenever the launcher disconnects.
 
 ### 8d. Home Assistant - manual YAML (`discovery: false`)
 
-If you'd rather wire the entities yourself, see the full template in [docs/mqtt.md](mqtt.md#option-2--manual-entities-discovery-false). The short version:
+If you'd rather wire the entities yourself, see the full template in [docs/mqtt.md](mqtt.md#option-2---manual-entities-discovery-false). The short version:
 
 ```yaml
 mqtt:
@@ -497,7 +497,7 @@ updater:
 - **`stable`** pulls from the latest tagged `v*.*.*` release.
 - **`prerelease`** follows the rolling `rolling-prerelease` tag that master CI updates on every push. Expect rougher edges.
 
-The updater is **not** compiled into debug builds, so `bun run tauri dev` never touches the network.
+The updater runs in both dev and release builds - the only gate is the `updater.enabled` flag, so with the default `enabled: false` it never touches the network.
 
 If you'd rather update manually, just replace the AppImage:
 

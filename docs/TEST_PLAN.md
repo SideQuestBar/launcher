@@ -35,8 +35,8 @@ Each environment must be tested against at least one Hyprland, one Sway, one KDE
 ### 0.3 Tooling
 
 - **Rust unit tests**: `cargo test --workspace` (`tempfile` + `serial_test` already in `[dev-dependencies]`).
-- **Rust integration tests**: `src-tauri/tests/` (to be created - see §11).
-- **Frontend tests**: `bun test` (or `vitest` + `@solidjs/testing-library`) for store + helpers (to be created - see §11).
+- **Rust integration tests**: `src-tauri/tests/` (see §11).
+- **Frontend tests**: Vitest + `@solidjs/testing-library` (`bun run test:unit`) for store + helpers (see §11).
 - **E2E**: WebDriver via `tauri-driver` for full-app smoke; or an external host script that drives the app via simulated keyboard + the canned MQTT broker.
 - **Lint gates**: `bun run lint`, `bun run typecheck`, `bun run i18n:check`, `cargo clippy --all-targets -- -D warnings`, `cargo fmt --check`. The `.githooks/pre-commit` script runs the staged-files subset locally.
 
@@ -48,8 +48,8 @@ Each environment must be tested against at least one Hyprland, one Sway, one KDE
 
 | ID | Case | Expected | Severity |
 |---|---|---|---|
-| BOOT-01 | First run, no `~/.config/sidequest-launcher/config.yaml` | `DEFAULT_CONFIG` template written; app starts; `<app-data>/games/` created | P0 |
-| BOOT-02 | Debug build with both `./config.yaml` and `~/.config/sidequest-launcher/config.yaml` | `./config.yaml` takes priority; log line confirms which path was used | P1 |
+| BOOT-01 | First run, no `~/.local/share/bar.side-quest.launcher/config.yaml` | `DEFAULT_CONFIG` template written; app starts; `<app-data>/games/` created | P0 |
+| BOOT-02 | Debug build with both `./config.yaml` and `~/.local/share/bar.side-quest.launcher/config.yaml` | `./config.yaml` takes priority; log line confirms which path was used | P1 |
 | BOOT-03 | Release build with `./config.yaml` present | The user-config path is used (cwd lookup is debug-only) | P1 |
 | BOOT-04 | Config path with `~/` in `proton.steamRoot`, `prefixRoot`, game asset URLs | `expand_tilde()` resolves to `$HOME/...` | P1 |
 | BOOT-05 | Config has `mqtt.machine_id` unset | Falls back to `hostname`; MQTT topic uses that value | P1 |
@@ -309,7 +309,7 @@ The in-game menu's item list is gated by `ui.inGameMenu.{showSettings,showHelp,s
 |---|---|---|---|
 | MQTT-20 | `state` field cycles `idle → menu → pre-launching → launching → playing → overlay → exiting → menu` across a typical game session | All transitions observable on subscribed topic; no missed states | P0 |
 | MQTT-21 | `game` field reflects current selected/launched game id | Updates on `notify_selected_game` and `launch_game` | P1 |
-| MQTT-22 | `last_input` is RFC3339 UTC | Validate with `chrono` parser; updates on every controller/keyboard input | P1 |
+| MQTT-22 | `last_input` is RFC3339 UTC | Validate with `chrono` parser; timestamp always updated, but input-driven publishes are throttled to one per ~2 s | P1 |
 | MQTT-23 | `locked: true` on `lock` action | Reflected in next publish | P1 |
 | MQTT-24 | `only_game` reflects `only_game` action | Set on first invoke; cleared on second invoke with same id | P1 |
 | MQTT-25 | Retained flag on state topic | New subscriber gets last value immediately | P1 |
@@ -622,20 +622,20 @@ The backend is now split into per-concern modules - `config/{mod,types}`, `game_
 | UNIT-R-11 | `playtime::PlaytimeStore` | Concurrent `add` calls accumulate correctly |
 | UNIT-R-12 | `proc::find_children` / `all_descendants` / `find_processes_by_cmdline` | Driven by the `ProcSource` trait against a synthetic `FakeProc` fixture: PPid chains; missing entries; recursion termination; deterministic PID sort |
 | UNIT-R-13 | `game_process::kill_process_tree` | All descendants signaled; root signaled last |
-| UNIT-R-13a | `game_process::signal_succeeded` | Returns `false` for non-existent PIDs and on permission denial; returns `true` only when `kill` exited 0 |
+| UNIT-R-13a | `game_process::signal_succeeded` | Returns `false` for non-existent PIDs (ESRCH) and on permission denial (EPERM); returns `true` only when `kill(2)` reports the signal landed |
 | UNIT-R-13b | `game_process::launchers::launch_steam` | `app_id == 0` returns `ProcessSpawnFailed` before any `xdg-open` runs |
 | UNIT-R-14 | `commands::set_volume` | Clamping 0–100; non-zero `pactl` exit surfaces as `LauncherError::Other` |
-| UNIT-R-14a | `commands::system_shutdown` / `system_restart` | `wait()`'d for status; non-zero exit (polkit denial) returns `LauncherError::Other` instead of false-success |
+| UNIT-R-14a | `commands::system_shutdown` / `system_restart` | Routed through the shared `ActionEffects` impl; spawn is deliberately fire-and-forget (`systemctl poweroff`/`reboot` don't return), spawn failure is logged |
 | UNIT-R-14b | `commands::get_help_content` | `locale = Some("de")` reads `help-de.md` when present; falls back to `help.md` when absent; `locale = Some("../etc")` rejected by `normalise_locale` and falls back; `locale = None` and `locale = Some("en")` both go straight to `help.md` |
 | UNIT-R-15 | `types::LauncherError` | Each variant serialises to the documented `{kind, message?}` JSON shape (Rust ↔ TS `LauncherError` type mirror) |
 | UNIT-R-16 | `mqtt_state::SharedLauncherState` | Status transitions are valid (build a state-machine guard) |
 | UNIT-R-17 | `window_utils::detect` | Env-fixture matrix (Hyprland via env-var OR `/tmp/hypr/`, Sway, KDE via `XDG_CURRENT_DESKTOP`/`KDE_FULL_SESSION`, generic Wayland, X11 default) |
 | UNIT-R-18 | `effects::ActionEffects` (test impl) | `RecordingEffects` captures `restart_launcher`/`reboot_system`/`shutdown_system` calls; `mqtt::handle_action` test injects a fake to verify dispatch without hitting `systemctl` |
-| UNIT-R-19 | `config::read_log_level` / `read_log_file` | Peek-only parse: returns the field for a healthy config; `None` for missing field, malformed YAML, or unreadable file (never panics) |
+| UNIT-R-19 | `config::read_early_peek` (log level / file / retention) | Peek-only single parse: returns the fields for a healthy config; defaults for missing fields, malformed YAML, or unreadable file (never panics) |
 | UNIT-R-20 | `logging::resolve_level` | CLI > env (`SIDELAUNCHER_LOG_LEVEL` > `RUST_LOG`) > config > compiled default precedence honoured |
 | UNIT-R-21 | `config::UpdaterConfig` | Defaults (`enabled: false`, `channel: stable`, `checkDelaySecs: 30`); full block parse incl. `channel: prerelease`; rejects unknown channel; missing block uses defaults |
 | UNIT-R-22 | `config::AutostartConfig` | Defaults (`enabled: false`, empty args); full block parse incl. args list |
-| UNIT-R-23 | `config::read_autostart_args` | Peek-only parse: returns args list when present; empty vec for missing field / missing file / unreadable file (never panics) |
+| UNIT-R-23 | `config::read_early_peek` (autostart args) | Peek-only parse: returns args list when present, even when mandatory sections elsewhere are missing; empty vec for missing field / missing file (never panics) |
 | UNIT-R-24 | `config::early_app_data_dir` | `$XDG_DATA_HOME` wins when set; falls back to `$HOME/.local/share/`; returns `None` when neither env var is set |
 | UNIT-R-25 | `updater::endpoint_for` | Stable channel resolves to `releases/latest/download`; prerelease channel resolves to `rolling-prerelease`; both target the canonical repo |
 
@@ -769,6 +769,7 @@ Test each on §9.1 minimum (INPUT-01, INPUT-03, INPUT-08):
 | SEC-11 | Help / licenses files contain `<script>alert(1)</script>` | Sanitiser strips the script tag; `alert` never fires | P0 |
 | SEC-12 | Help file link with `javascript:alert(1)` href | `href` attribute cleared by sanitiser; clicking the (now anchor-less) text is a no-op | P0 |
 | SEC-13 | `get_help_content` called with `locale = "../etc/passwd"` from the WebView | Locale normaliser rejects (non-two-letter-ASCII); falls back to `help.md`; no file outside appdata is read | P0 |
+| SEC-14 | `app-asset://config.yaml` / `app-asset://playtime.json` / a log file requested through either asset scheme | Extension allowlist refuses non-media files with 403; only `png`/`jpg`/`jpeg`/`gif`/`webp`/`avif`/`bmp`/`svg` are served | P0 |
 
 ---
 
@@ -826,7 +827,7 @@ Before any release tag (per `CLAUDE.md` update checklist):
 - [ ] SETT-26..SETT-31 (multi-lingual help) pass
 - [ ] SETT-41..SETT-46 (licenses JSON rendering) pass
 - [ ] SETT-68..SETT-73 (vibration toggle + system-action status checks) pass
-- [ ] SEC-01..SEC-13 pass (path-traversal, markdown sanitiser, CSP)
+- [ ] SEC-01..SEC-14 pass (path-traversal, markdown sanitiser, CSP, asset-scheme allowlist)
 - [ ] PERF-01..PERF-03, PERF-12, PERF-13 pass
 - [ ] `bun run lint` clean
 - [ ] `bun run typecheck` clean
@@ -834,7 +835,7 @@ Before any release tag (per `CLAUDE.md` update checklist):
 - [ ] `cargo clippy --all-targets -- -D warnings` clean
 - [ ] `cargo fmt --check` clean
 - [ ] `cargo test --workspace` green
-- [ ] `bun test` (when added) green
+- [ ] `bun run test:unit` green
 - [ ] `bun run licenses` produces a fresh `src-tauri/licenses.json` (CI's `tauri:build` does this automatically)
 - [ ] `config.yaml.example` matches code (every field present + commented)
 - [ ] `README.md`, `docs/*` match changed behavior
@@ -856,7 +857,7 @@ Before any release tag (per `CLAUDE.md` update checklist):
 
 ---
 
-## 20. Known gaps / out-of-scope (v0.1)
+## 20. Known gaps / out-of-scope
 
 - **Visual regression / snapshot UI tests** - deferred until design stabilizes.
 - **Profiles UI** (`enableProfiles`) - feature is placeholder; no test coverage planned.

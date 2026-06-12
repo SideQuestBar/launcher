@@ -9,11 +9,17 @@ mqtt:
   qos: 1                       # optional, default 1 (one of 0/1/2)
   discovery: false             # optional, publish Home Assistant MQTT-Discovery
   discovery_prefix: "homeassistant"  # optional, only used when discovery: true
-  allow_system_actions: true   # optional, set to false to ignore restart/reboot/shutdown
+  allow_system_actions: false  # optional, default false. Set to true to honour
+                               # restart/reboot/shutdown over MQTT - anyone who can
+                               # publish to the broker can then power this machine off.
+#   tls:                       # optional, TLS for the broker connection
+#     enabled: true            # remember to switch `port` too (brokers use 8883 for TLS)
+#     ca_cert: ~/certs/mqtt-ca.pem  # PEM CA bundle used to verify the broker (required)
 
 # ---------------------------------------------------------------------------
 # Runners - global emulator / compatibility layer configuration
-# All values shown are the built-in defaults; only set what you need to change.
+# Values shown match the built-in defaults unless a comment says otherwise;
+# only set what you need to change.
 # ---------------------------------------------------------------------------
 runners:
   # Proton - run Windows games on Linux via Steam's Proton
@@ -41,7 +47,7 @@ runners:
 # controller:
 #   deadzone: 0.2          # 0.0 - 0.99. Inputs within ±deadzone of stick rest are
 #                          # ignored. Bump higher (e.g. 0.35) to silence stick drift
-#                          # on worn pads. Also applied to analog trigger axes.
+#                          # on worn pads.
 #   vibration: true        # Brief rumble pulse on every navigation event.
 #                          # Users can flip this at runtime in Settings; the
 #                          # localStorage choice overrides this default.
@@ -70,8 +76,8 @@ runners:
 # Auto-updater (optional - defaults shown commented out)
 # ---------------------------------------------------------------------------
 # Off by default - an arcade cabinet operator generally doesn't want the
-# launcher fetching new binaries mid-event. The plugin is only compiled
-# into release builds; `bun run tauri dev` is always a no-op.
+# launcher fetching new binaries mid-event. The updater runs in both dev
+# and release builds; the only gate is the `enabled` flag below.
 # updater:
 #   enabled: false              # set true to check for updates on boot
 #   channel: stable             # "stable" (default) or "prerelease"
@@ -102,7 +108,7 @@ runners:
 #   allowRestart: true             # show system Restart in main Settings menu
 #   allowRestartLauncher: true     # show "Restart launcher" in main Settings menu (never shown in-game)
 #   allowShutdown: true            # show system Shutdown in main Settings menu
-#   enableProfiles: false          # show avatar + sign-in/profile/log-out options
+#   enableProfiles: false          # reserved for a future profiles feature (no-op today)
 #   showClock: false               # show a clock in the bottom-right corner
 #   timeFormat: "24h"              # clock format when showClock is true: "24h" (default) or "12h"
 #   uiScale: 1.0                   # global UI scale multiplier (clamped 0.5–2.0). Lower = smaller; default 1.0
@@ -292,11 +298,10 @@ games:
       - "https://picsum.photos/seed/sdv-ss3/1920/1080"
     qrUrl: "https://store.steampowered.com/app/413150/Stardew_Valley/"
     launcher:
-      type: pcsx2
-      isoPath: /media/games/stardew.iso
-      extraArgs:
+      type: executable
+      path: /media/games/StardewValley/StardewValley
+      args:
         - "--fullscreen"
-        - "--no-gui"
     description:
       - "You've inherited your grandfather's old farm plot in Stardew Valley. Armed
         with hand-me-down tools and a few coins, you set out to begin your new life."

@@ -8,6 +8,6 @@
      8%-translucent overlay used to leave the island and bottom hints
      ghosting through, which read as a floating bottom bar. */
   background: #000;
-  z-index: 9999;
+  z-index: var(--z-lock-overlay);
   animation: fadeIn 200ms ease both;
 }

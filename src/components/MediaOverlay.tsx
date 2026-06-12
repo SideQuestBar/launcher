@@ -5,15 +5,8 @@ import { useLauncherStore } from '../store';
 import s from './MediaOverlay.module.css';
 
 export default function MediaOverlay() {
-  const [state] = useLauncherStore();
-
-  const currentGame = createMemo(() => {
-    const filtered =
-      state.onlyGameId !== null
-        ? state.games.filter((g) => g.id === state.onlyGameId)
-        : state.games.filter((g) => g.categoryId === state.selectedCategoryId);
-    return filtered[state.selectedGameIndex];
-  });
+  const [state, actions] = useLauncherStore();
+  const currentGame = actions.currentGame;
 
   const screenshots = createMemo(() => currentGame()?.screenshotUrls ?? []);
   const currentUrl = createMemo(() => screenshots()[state.selectedScreenshotIndex] ?? null);

@@ -35,6 +35,8 @@ Run tests:
 cd src-tauri && cargo test --workspace          # Rust unit + integration (~7 s)
 bun run test:unit                                # Vitest (SolidJS, happy-dom) (~1 s)
 bun run test:e2e                                 # WebdriverIO + virtual gamepad (needs setup)
+bun run test:container                           # everything in an Ubuntu container via
+                                                 # podman/docker (the only way to run E2E on Arch)
 ```
 
 Full layered breakdown and one-time setup (uinput permissions, tauri-driver, AppImage fixtures, Mosquitto) live in [docs/testing-setup.md](docs/testing-setup.md). The canonical case list with IDs (`UNIT-R-*`, `UNIT-F-*`, `INT-*`, `LAUNCH-*`, etc.) is [docs/TEST_PLAN.md](docs/TEST_PLAN.md).
@@ -47,7 +49,7 @@ Full layered breakdown and one-time setup (uinput permissions, tauri-driver, App
 |---|---|
 | Frontend framework | SolidJS (reactive signals, not React/hooks) |
 | Frontend build | Vite + vite-plugin-solid |
-| Styling | CSS Modules + PandaCSS design tokens |
+| Styling | CSS Modules |
 | Desktop shell | Tauri 2 |
 | Rust async | Tauri's built-in async runtime |
 | Gamepad input | gilrs |
@@ -76,8 +78,8 @@ Full layered breakdown and one-time setup (uinput permissions, tauri-driver, App
 | `src/lib/log.ts` | Frontend logging facade - wraps `@tauri-apps/plugin-log` so SolidJS code writes to the same file as the Rust backend. Falls back to `console.*` in unit tests (no Tauri shell). Prefer `log.info()` / `logError(prefix, err)` over `console.*` in new code. |
 | `src/lib/markdown.ts` | `renderMarkdown` - sandboxed wrapper around `marked.parse` (strips script tags, `on*` attrs, unsafe schemes) |
 | `src/lib/media.ts` | Thin media URL helper (`ClassifiedMedia`, `classifyMedia`). Currently image-only; kept as a wrapper so future video support can re-introduce classification without churning call sites. |
+| `src/lib/formatDuration.ts` | Playtime seconds → localised "Xh Ym played" strings |
 | `src/i18n/` | `en.ts` / `de.ts` / `fr.ts` dictionaries + `countries-*.ts` per-locale tables + the `t` / `tDynamic` runtime |
-| `src/theme/` | PandaCSS tokens, conditions, keyframes, recipes |
 | `src/settingsEvents.ts`, `src/panelEvents.ts`, `src/playingViewEvents.ts` | Custom event dispatchers for menu / panel / playing-view input routing |
 | `src/App.css` | CSS custom properties: colours, z-indices, heights, transitions |
 
@@ -88,9 +90,9 @@ Full layered breakdown and one-time setup (uinput permissions, tauri-driver, App
 | `main.rs` | Thin binary entry point - calls `lib::run()` |
 | `lib.rs` | App setup, plugin registration (single-instance, log, opener, autostart, updater), `AppState` init, thread spawning, `game-asset://` / `app-asset://` URI scheme handlers |
 | `commands.rs` | All `#[tauri::command]` handlers (called from frontend via `invoke()`) |
-| `config/mod.rs`, `config/types.rs` | Config loader (`load_config`, `ensure_config`, early-boot `read_log_level` / `read_log_file` / `read_autostart_args` / `early_app_data_dir` peeks) + the serde structs (incl. `UpdaterConfig`, `AutostartConfig`) |
+| `config/mod.rs`, `config/types.rs` | Config loader (`load_config`, `ensure_config`, early-boot `read_early_peek` / `early_app_data_dir` peeks) + the serde structs (incl. `MqttTlsConfig`, `UpdaterConfig`, `AutostartConfig`) |
 | `logging.rs` | CLI parsing (`--log-level`, `--log-file`) and `tauri-plugin-log` builder configuration - backend + frontend logs share one stderr+file pipeline |
-| `updater.rs` | Auto-update plumbing: channel-aware endpoint selection (`stable`/`prerelease`) and the boot-time check-and-install task. Compiled into release builds only via `cfg(not(debug_assertions))` checks at the call site. |
+| `updater.rs` | Auto-update plumbing: channel-aware endpoint selection (`stable`/`prerelease`) and the boot-time check-and-install task. Runs in both dev and release builds; the only gate is the `updater.enabled` config flag. |
 | `autostart.rs` | Reconciles the XDG `.desktop` autostart entry with `autostart.enabled` on every launcher boot |
 | `types.rs` | Rust structs and Tauri event payload types |
 | `game_process/mod.rs` | `GameProcessManager`: start/stop/pause/resume + signal helpers |
@@ -98,7 +100,9 @@ Full layered breakdown and one-time setup (uinput permissions, tauri-driver, App
 | `proc.rs` | `/proc` scanning (PID lookup by cmdline, process tree walks) |
 | `steam.rs` | Steam appmanifest discovery |
 | `playtime.rs` | Per-game lifetime totals, persisted JSON, atomic + fsynced writes |
-| `effects.rs` | `ActionEffects` trait - frontend-facing side-effects MQTT actions can fire |
+| `effects.rs` | `ActionEffects` trait - destructive system actions (restart/reboot/shutdown) shared by the MQTT dispatcher and the Settings-menu commands |
+| `audio.rs` | Default-sink volume control via `pactl` (PulseAudio / PipeWire) |
+| `util.rs` | `lock_or_recover` (poison-recovering mutex lock) + `signal_pid` / `signal_pgid` (direct `kill(2)`) |
 | `controller.rs` | gilrs gamepad polling loop (8ms), button/axis mapping, event emit |
 | `mqtt/mod.rs` | MQTT client setup + reconnect loop |
 | `mqtt/actions.rs` | Inbound action handlers (launch, lock, system shutdown, …) |
@@ -125,7 +129,7 @@ Full layered breakdown and one-time setup (uinput permissions, tauri-driver, App
 - **No unused imports**: TypeScript strict mode enforces `noUnusedLocals` and `noUnusedParameters`. Biome will flag unused imports.
 - **CSS Modules**: all component styles go in a co-located `.module.css` file. No inline styles. No unused CSS classes.
 - **State mutations**: use `setState` / `produce` from the store - never mutate `state` directly.
-- **Rust error handling**: commands return `Result<T, String>`. Use `.map_err(|e| e.to_string())?` for propagation.
+- **Rust error handling**: commands return `Result<T, LauncherError>` (a typed error serialized to the frontend as `{ kind, message }`). Use `.map_err(LauncherError::from)?` or a specific variant (e.g. `.map_err(|_| LauncherError::LockPoisoned)?`) for propagation.
 - **No comments explaining what the code does**: only add a comment when the *why* is non-obvious.
 - **i18n**: every user-facing string must live in `src/i18n/en.ts` (and matching keys added to `de.ts` and `fr.ts`). Import `t` or `tDynamic` from `../i18n` - never hardcode UI text in components. Template variables use `{{ placeholder }}` syntax (e.g. `"Launching {{ title }}…"`). Run `bun run i18n:countries` after adding a new country code. Run `bun run i18n:check` to assert key parity across the three locale dictionaries.
 
@@ -176,5 +180,4 @@ When making any change, check whether the following also need updating:
 - **Guide button (Xbox logo)** - only reported by the kernel if `xpadneo` is installed. `Button::Start` (≡ Menu) is the reliable fallback and is mapped to the same `"home"` action.
 - **KDE Plasma FSP** - Focus Stealing Prevention must be set to None or Low for the in-game menu to work. See [docs/window-management.md](docs/window-management.md).
 - **Bun, not npm** - running `npm install` in this repo will work (Bun is npm-compatible) but `bun install` is faster and produces a `bun.lock` file. Always commit `bun.lock`.
-- **PandaCSS codegen** - `styled-system/` is generated, gitignored, and regenerated automatically by Bun's `prepare` lifecycle script (i.e. on every `bun install`). Run `bun run prepare` manually after editing `panda.config.ts`.
-- **Dev config lookup** - in debug builds, the launcher checks for `./config.yaml` in the working directory before the standard `~/.config/sidequest-launcher/config.yaml`. Keep a `config.yaml` in the repo root for local testing (it is gitignored).
+- **Dev config lookup** - in debug builds, the launcher checks for `./config.yaml` in the working directory before the standard `~/.local/share/bar.side-quest.launcher/config.yaml`. Keep a `config.yaml` in the repo root for local testing (it is gitignored).

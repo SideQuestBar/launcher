@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Steam install discovery and `appmanifest_<id>.acf` parsing.
 //!
-//! Used by the Steam launcher path to read Steam's authoritative
-//! `StateAppRunning` flag for a given app id without needing a process to
-//! attach to. This is the single most reliable cross-cutting signal we can
-//! get out of Steam on Linux: it's set by Steam itself the moment a game
-//! starts (regardless of whether it's native, Proton-wrapped, or running
-//! inside the pressure-vessel container) and cleared the moment Steam
-//! considers the game gone, even if the game's PID has been hidden by
-//! Flatpak/Snap sandboxing.
+//! Used by the Steam launcher path to read Steam's `StateAppRunning` flag
+//! for a given app id without needing a process to attach to. The flag is
+//! set by Steam itself when a game starts (regardless of whether it's
+//! native, Proton-wrapped, or running inside the pressure-vessel
+//! container), which makes it a useful signal for *discovering* that a
+//! launch succeeded. Exit detection is PID-based instead - see
+//! `game_process/launchers.rs` for why the flag can't be trusted there
+//! (Steam can leave it stale after crashes or when Steam itself is killed).
 //!
 //! We deliberately implement the smallest possible VDF parser inline rather
 //! than pulling in a `vdf` crate - the two fields we read (`"path"` for

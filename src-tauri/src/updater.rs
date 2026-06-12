@@ -40,8 +40,8 @@ pub fn endpoint_for(channel: UpdateChannel) -> &'static str {
 /// `updater.enabled` is true. Errors are logged but never panic - auto-update
 /// is best-effort and must never break the launcher boot path.
 ///
-/// Compiled out in debug builds (`tauri-plugin-updater` is a release-only
-/// dependency).
+/// Present in both dev and release builds; the only gate is the
+/// `updater.enabled` config flag (see the module doc).
 pub fn spawn_auto_check(app: tauri::AppHandle, cfg: UpdaterConfig) {
     use tauri_plugin_updater::UpdaterExt;
 

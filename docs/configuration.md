@@ -3,13 +3,13 @@
 The launcher reads its configuration from:
 
 ```
-~/.config/sidequest-launcher/config.yaml
+~/.local/share/bar.side-quest.launcher/config.yaml
 ```
 
 Copy the bundled example to get started:
 
 ```bash
-cp config.yaml.example ~/.config/sidequest-launcher/config.yaml
+cp config.yaml.example ~/.local/share/bar.side-quest.launcher/config.yaml
 ```
 
 In **development** builds the launcher also checks `./config.yaml` in the working directory first, which makes it easy to iterate without touching your production config.
@@ -76,7 +76,7 @@ stderr-only and prints the underlying error.
 The default location on Linux is the app data directory:
 
 ```
-~/.local/share/sidequest-launcher/sidequest-launcher-<timestamp>.log
+~/.local/share/bar.side-quest.launcher/sidequest-launcher-<timestamp>.log
 ```
 
 (or wherever `tauri::AppHandle::path::app_data_dir()` resolves to on your
@@ -109,7 +109,7 @@ Values outside `[0.0, 0.99]` are clamped at startup so a typo can't silence the 
 
 ## Auto-updates
 
-Optional. Off by default. Release builds embed
+Optional. Off by default. The launcher embeds
 [`tauri-plugin-updater`](https://v2.tauri.app/plugin/updater/) and can pull
 new versions from the GitHub releases on this repo when the `updater.enabled`
 flag is `true`.
@@ -146,8 +146,9 @@ Two GitHub Actions workflows feed the updater (see
   `https://github.com/Side-Quest-Bar/launcher/releases/download/rolling-prerelease/latest.json`,
   so the URL stays stable while the underlying commit rotates.
 
-The updater is **not** compiled into debug builds (`bun run tauri dev` is
-always a no-op), so a missing public key won't break the dev loop.
+The updater runs in **both dev and release builds** - the only gate is the
+`updater.enabled` config flag. With `enabled: false` (the default) no check
+ever runs, so a missing public key won't break the dev loop.
 
 ### Signing keys (one-off setup)
 
@@ -235,7 +236,10 @@ mqtt:
   qos: 1                       # optional, 0/1/2; default 1
   discovery: false             # optional, publish Home Assistant discovery on connect
   discovery_prefix: "homeassistant"  # optional, only used when discovery: true
-  allow_system_actions: true   # optional, gate restart/reboot/shutdown commands
+  allow_system_actions: false  # optional, honour restart/reboot/shutdown commands (default false)
+  tls:                         # optional, TLS for the broker connection
+    enabled: true              # switch `port` too (brokers conventionally use 8883)
+    ca_cert: ~/certs/mqtt-ca.pem  # PEM CA bundle used to verify the broker (required)
 ```
 
 | Field | Type | Default | Description |
@@ -249,7 +253,9 @@ mqtt:
 | `qos` | integer | `1` | Default QoS for publishes and subscriptions (`0`/`1`/`2`) |
 | `discovery` | boolean | `false` | Publish Home Assistant MQTT-Discovery configs on connect |
 | `discovery_prefix` | string | `homeassistant` | Discovery topic prefix; ignored when `discovery: false` |
-| `allow_system_actions` | boolean | `true` | Honour `restart`/`reboot`/`shutdown` commands received over MQTT |
+| `allow_system_actions` | boolean | `false` | Honour `restart`/`reboot`/`shutdown` commands received over MQTT. Opt-in: enabling it hands power control to every broker account |
+| `tls.enabled` | boolean | `false` | Enable TLS for the broker connection |
+| `tls.ca_cert` | string | - | Path to a PEM CA certificate/bundle used to verify the broker. Required when `tls.enabled` is true; without it MQTT is disabled rather than falling back to plain TCP |
 
 See [mqtt.md](mqtt.md) for the full topic and payload reference, including LWT availability semantics, per-command topics, command-result acknowledgements, and discovery entity layout.
 
@@ -266,7 +272,7 @@ ui:
   allowRestart: true            # show Restart option
   allowRestartLauncher: true    # show "Restart launcher" entry in the main menu
   allowShutdown: true           # show Shutdown option
-  enableProfiles: false         # show avatar / profile UI
+  enableProfiles: false         # reserved for a future profiles feature (no-op today)
   showClock: false              # show a clock in the bottom-right corner
   timeFormat: "24h"             # "24h" (default) or "12h" - only used when showClock is true
   uiScale: 1.0                  # global UI scale multiplier (clamped 0.5–2.0)
@@ -295,7 +301,7 @@ ui:
 | `allowRestart` | boolean | `true` | Show the Restart (system reboot) button in the main Settings menu |
 | `allowRestartLauncher` | boolean | `true` | Show the "Restart launcher" entry in the **main** Settings menu (in-process restart, not a system reboot). This is intentionally never shown in the in-game menu - restarting mid-session would lose the player's progress. |
 | `allowShutdown` | boolean | `true` | Show the Shutdown system button in the main Settings menu |
-| `enableProfiles` | boolean | `false` | Show profile/avatar placeholder in the top bar |
+| `enableProfiles` | boolean | `false` | Reserved for a future profiles feature - currently parsed but not consumed by any UI |
 | `showClock` | boolean | `false` | Show a clock in the bottom-right corner of the footer |
 | `timeFormat` | `"24h" \| "12h"` | `"24h"` | Clock format when `showClock` is `true` |
 | `uiScale` | number | `1.0` | Global UI scale multiplier, clamped to `0.5`–`2.0`. Lower = smaller. |
@@ -307,7 +313,10 @@ ui:
 
 ### In-game menu
 
-Toggle visibility of individual entries in the menu shown via Guide while a game is running. The Resume and Exit entries are always present.
+The in-game menu is the modal that opens when the user presses Guide /
+Start while a game is running. It always offers two entries - **Resume
+game** (top, default focus) and **Exit game** (bottom, danger-tinted) - and
+three optional entries between them, each toggle-able via config:
 
 ```yaml
 ui:
@@ -319,9 +328,19 @@ ui:
 
 | Field | Type | Default | Description |
 |---|---|---|---|
-| `showSettings` | boolean | `true` | Show the **Settings** entry |
-| `showHelp` | boolean | `true` | Show the **Help** entry |
-| `showAboutGame` | boolean | `true` | Show the **About game** entry |
+| `showSettings` | boolean | `true` | Show the "Settings" entry (opens the main Settings panel layered over the playing view; closes back to the in-game menu). |
+| `showHelp` | boolean | `true` | Show the "Help" entry. The help text comes from the running game's `helpMd` field if set, otherwise from the launcher-wide `help.md`. |
+| `showAboutGame` | boolean | `true` | Show the "About game" entry, which renders the game's metadata + description. |
+
+**Launcher-wide controls (Restart launcher, Restart PC, Shutdown PC) are
+intentionally never exposed in the in-game menu** - restarting the launcher
+or rebooting the cabinet mid-session would lose the player's progress. They
+live in the main Settings menu, and even there they are suppressed while a
+game is running.
+
+The in-game menu also always shows the **live playtime** (persistent total
+plus the current session, ticking every second) regardless of the
+`enablePlaytimeTracking` flag.
 
 ### Top notch
 
@@ -341,7 +360,7 @@ ui:
 
 Both fields are optional - set one or both. Omit the entire `notch` key (or set it to `null`) to hide the notch entirely.
 
-> **`app-asset://` vs. `game-asset://`** - `app-asset://logo.png` resolves to `<appDataDir>/logo.png` (alongside `config.yaml`); `game-asset://games/<id>/cover.jpg` resolves to `<appDataDir>/games/<id>/cover.jpg`. Use `app-asset://` for launcher-wide branding and `game-asset://` for per-game assets.
+> **`app-asset://` vs. `game-asset://`** - `app-asset://logo.png` resolves to `<appDataDir>/logo.png` (alongside `config.yaml`); `game-asset://games/<id>/cover.jpg` resolves to `<appDataDir>/games/<id>/cover.jpg`. Use `app-asset://` for launcher-wide branding and `game-asset://` for per-game assets. Both schemes only serve media files (`png`, `jpg`/`jpeg`, `gif`, `webp`, `avif`, `bmp`, `svg`); anything else under the appdata dir - including `config.yaml` and the log files - is refused.
 
 ### Idle mode
 
@@ -413,43 +432,12 @@ For `postLaunchGraceSecs` after the game's `game_started` event, the in-game pro
 
 **The right-hand button label tracks where the prompt came from.** It reads "Return to game" when the prompt fired from gameplay, and "Return to menu" when it fired with the in-game menu already up - matching what actually happens when the user picks it (the launcher resumes the game in the first case and keeps it paused on the menu in the second).
 
-### In-game menu
-
-The in-game menu is the modal that opens when the user presses Guide /
-Start while a game is running. It always offers two entries - **Resume
-game** (top, default focus) and **Exit game** (bottom, danger-tinted) - and
-three optional entries between them, each toggle-able via config:
-
-```yaml
-ui:
-  inGameMenu:
-    showSettings: true
-    showHelp: true
-    showAboutGame: true
-```
-
-| Field | Type | Default | Description |
-|---|---|---|---|
-| `showSettings` | boolean | `true` | Show the "Settings" entry (opens the main Settings panel layered over the playing view; closes back to the in-game menu). |
-| `showHelp` | boolean | `true` | Show the "Help" entry. The help text comes from the running game's `helpMd` field if set, otherwise from the launcher-wide `help.md`. |
-| `showAboutGame` | boolean | `true` | Show the "About game" entry, which renders the game's metadata + description. |
-
-**Launcher-wide controls (Restart launcher, Restart PC, Shutdown PC) are
-intentionally never exposed in the in-game menu** - restarting the launcher
-or rebooting the cabinet mid-session would lose the player's progress. They
-live in the main Settings menu, and even there they are suppressed while a
-game is running.
-
-The in-game menu also always shows the **live playtime** (persistent total
-plus the current session, ticking every second) regardless of the
-`enablePlaytimeTracking` flag.
-
 ### Per-game playtime
 
 The launcher records elapsed seconds for every game launch and accumulates the total per game id. Totals are persisted to:
 
 ```
-~/.config/sidequest-launcher/playtime.json
+~/.local/share/bar.side-quest.launcher/playtime.json
 ```
 
 The file is a flat `{ game_id: total_seconds }` map written atomically (temp file + rename). Tracking is always on; the `enablePlaytimeTracking` flag only controls whether the total is shown in the info panel. This means users who later opt in to the display already see meaningful numbers.
@@ -597,13 +585,13 @@ game-asset://games/<game-id>/<filename>
 This resolves to:
 
 ```
-~/.config/sidequest-launcher/games/<game-id>/<filename>
+~/.local/share/bar.side-quest.launcher/games/<game-id>/<filename>
 ```
 
 Recommended directory layout:
 
 ```
-~/.config/sidequest-launcher/
+~/.local/share/bar.side-quest.launcher/
 ├── config.yaml
 ├── help.md              ← default Help page (English / fallback)
 ├── help-de.md           ← optional German translation
@@ -622,7 +610,7 @@ If a cover image is missing the launcher falls back to a built-in default cover.
 
 ## Customising the help page
 
-The in-app Help page renders `~/.config/sidequest-launcher/help.md` as Markdown. The launcher writes a default `help.md` on first run if the file does not exist. Edit it freely to show your own instructions to users - control reminders, house rules, contact info, etc.
+The in-app Help page renders `~/.local/share/bar.side-quest.launcher/help.md` as Markdown. The launcher writes a default `help.md` on first run if the file does not exist. Edit it freely to show your own instructions to users - control reminders, house rules, contact info, etc.
 
 ### Translated help pages
 

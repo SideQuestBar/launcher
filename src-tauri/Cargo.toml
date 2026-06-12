@@ -11,14 +11,14 @@ keywords = ["launcher", "games", "tauri", "kiosk", "arcade"]
 categories = ["games"]
 readme = "../README.md"
 
-# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
-
 [lib]
 # The `_lib` suffix may seem redundant but it is necessary
 # to make the lib name unique and wouldn't conflict with the bin name.
 # This seems to be only an issue on Windows, see https://github.com/rust-lang/cargo/issues/8519
 name = "sidequest_launcher_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
+# Desktop-only: the bin and the test harness link the rlib. (`staticlib` /
+# `cdylib` are only needed for Tauri mobile targets.)
+crate-type = ["rlib"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -42,9 +42,12 @@ log = "0.4"
 # serde_norway is a maintained fork of dtolnay's archived `serde_yaml`.
 # Same API surface; swap is a search-and-replace.
 serde_norway = "0.9"
-rumqttc = "0.24"
+rumqttc = { version = "0.24", features = ["use-rustls"] }
 chrono = { version = "0.4", features = ["serde"] }
 gethostname = "0.5"
+# Direct kill(2) for game-process signalling - avoids a fork+exec of
+# /usr/bin/kill per signal and surfaces real errno values.
+libc = "0.2"
 
 [dev-dependencies]
 # Tempfiles for `config::load_config` round-trip tests, etc.
@@ -54,6 +57,11 @@ serial_test = "3"
 # Set mtimes on fixture files for `logging::prune_old_logs` tests - the
 # stdlib has no portable way to fake an old mtime.
 filetime = "0.2"
-# `serde_json` is already a regular dep - re-listed here is unnecessary.
-# Tests reach it through the same crate handle.
+
+[profile.release]
+# Smaller, faster shipped AppImage. `strip` removes debug symbols the
+# bundler would otherwise carry along; thin LTO is the sweet spot between
+# compile time and binary size for a crate graph this large.
+strip = true
+lto = "thin"
 

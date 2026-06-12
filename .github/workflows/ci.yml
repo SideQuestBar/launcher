@@ -6,9 +6,11 @@
 # the Tauri bundler runs.
 name: CI
 
+# `push` is limited to master so same-repo PR branches don't run the whole
+# pipeline twice (once for push, once for pull_request).
 on:
   push:
-    branches: ["**"]
+    branches: [master]
   pull_request:
     branches: [master]
 
@@ -22,7 +24,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
 
       - name: Set up build environment
         uses: ./.github/actions/setup-build
@@ -50,8 +52,11 @@ jobs:
         working-directory: src-tauri
         run: cargo test --test '*' -- --test-threads=1
 
+      # The unsigned variant: the signed build requires TAURI_SIGNING_PRIVATE_KEY,
+      # which is unavailable to fork PRs (and isn't needed to validate a build).
+      # Release artifacts are signed in the release workflow instead.
       - name: Build Tauri application
-        run: bun run tauri:build
+        run: bun run tauri:build:unsigned
 
       - name: Verify AppImage was produced
         run: |

@@ -9,10 +9,9 @@
 //!
 //! The [`super::GameProcessManager`] state fields are mutated directly via
 //! the `pub(super)` visibility set in [`super::mod`]; that's intentional -
-//! every launcher needs to take the exact same five locks (current_process,
-//! current_game_id, game_running, game_started_at, watched_pid), and an
-//! abstraction over them would be more noise than the four direct call sites
-//! save.
+//! the launchers all juggle the same small set of locks (current_game_id,
+//! game_running, game_started_at, watched_pid, …), and an abstraction over
+//! them would be more noise than the handful of direct call sites save.
 
 use super::GameProcessManager;
 use crate::config::{expand_tilde, RunnersConfig};
@@ -29,17 +28,55 @@ use std::{
 };
 use tauri::Emitter;
 
-/// Lock a mutex, recovering its inner value if the mutex was poisoned by a
-/// panic in a sibling thread. Used by every watcher's cleanup tail - a
-/// poisoned lock there used to crash the watcher silently and leave the UI
-/// stuck on the Playing screen forever. The mqtt module has the same helper
-/// (and used to be the only one); keeping a local copy avoids reaching across
-/// modules for a six-line utility.
-fn lock_or_recover<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(|e| {
-        log::warn!("game_process: recovered from poisoned mutex");
-        e.into_inner()
-    })
+use crate::util::lock_or_recover;
+
+/// Shared cleanup tail for every watcher thread: clears the per-launch
+/// tracking state, persists playtime, flips the launcher back to Menu, and
+/// emits `game_stopped`. Returns the game id and elapsed seconds so each
+/// watcher can add its own context to the exit log line. The three watcher
+/// tails had already drifted apart once (a stale `stop_requested` reset was
+/// missing from one of them) - keep all common steps in here.
+#[allow(clippy::too_many_arguments)]
+fn finish_session(
+    app_handle: &tauri::AppHandle,
+    shared: &SharedLauncherState,
+    running: &Mutex<bool>,
+    game_id: &Mutex<Option<String>>,
+    started: &Mutex<Option<Instant>>,
+    watched: &Mutex<Option<u32>>,
+    process_group: &Mutex<Option<u32>>,
+    playtime: &crate::playtime::PlaytimeStore,
+    exit_code: Option<i32>,
+) -> (String, u64) {
+    *lock_or_recover(watched) = None;
+    *lock_or_recover(process_group) = None;
+
+    let elapsed_secs = lock_or_recover(started)
+        .take()
+        .map(|i| i.elapsed().as_secs())
+        .unwrap_or(0);
+    let gid = lock_or_recover(game_id).take().unwrap_or_default();
+    if !gid.is_empty() && elapsed_secs > 0 {
+        playtime.add(&gid, elapsed_secs);
+    }
+    *lock_or_recover(running) = false;
+
+    shared.set_status_and_game(LauncherStatus::Menu, None);
+    let _ = app_handle.emit(
+        "game_stopped",
+        GameStoppedPayload {
+            game_id: gid.clone(),
+            exit_code,
+        },
+    );
+    (gid, elapsed_secs)
+}
+
+/// Give the compositor a beat to react to the game window disappearing,
+/// then pull focus back to the launcher.
+fn refocus_launcher_after_exit(app_handle: &tauri::AppHandle) {
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    crate::window_utils::focus_launcher(app_handle);
 }
 
 /// Allowlist of environment-variable prefixes that may be set via the
@@ -87,6 +124,7 @@ impl GameProcessManager {
         if *running {
             return Err(LauncherError::AlreadyRunning);
         }
+        self.clear_stale_stop_request();
 
         match launcher {
             Launcher::Steam { app_id } => {
@@ -211,8 +249,6 @@ impl GameProcessManager {
         // user clicking Stop in the brief window between launch and the
         // watcher starting is guaranteed to find `current_steam_app_id`
         // and run a sweep against the just-spawned game.
-        self.stop_requested
-            .store(false, std::sync::atomic::Ordering::SeqCst);
         **running = true;
         *self
             .current_game_id
@@ -266,6 +302,7 @@ impl GameProcessManager {
         let running_arc = Arc::clone(&self.game_running);
         let game_id_arc = Arc::clone(&self.current_game_id);
         let watched_arc = Arc::clone(&self.watched_pid);
+        let process_group_arc = Arc::clone(&self.process_group);
         let steam_app_id_arc = Arc::clone(&self.current_steam_app_id);
         let stop_requested_arc = Arc::clone(&self.stop_requested);
         let shared_arc = Arc::clone(&shared);
@@ -391,39 +428,22 @@ impl GameProcessManager {
                 super::kill_steam_app(app_id);
             }
 
-            if let Ok(mut watched) = watched_arc.lock() {
-                *watched = None;
-            }
             if let Ok(mut sid) = steam_app_id_arc.lock() {
                 *sid = None;
             }
-            // Reset for the next launch; stop() is the only writer that
-            // sets it to true, so doing this here is safe.
-            stop_requested_arc.store(false, std::sync::atomic::Ordering::SeqCst);
-
-            let elapsed_secs = lock_or_recover(&started_arc)
-                .take()
-                .map(|i| i.elapsed().as_secs())
-                .unwrap_or(0);
-            let gid_final = lock_or_recover(&game_id_arc).take().unwrap_or_default();
-            if !gid_final.is_empty() && elapsed_secs > 0 {
-                playtime_arc.add(&gid_final, elapsed_secs);
-            }
-            *lock_or_recover(&running_arc) = false;
-
-            shared_arc.set_status_and_game(LauncherStatus::Menu, None);
-
-            log::info!("Steam game '{gid_final}' stopped after {elapsed_secs}s");
-            let _ = app_handle.emit(
-                "game_stopped",
-                GameStoppedPayload {
-                    game_id: gid_final,
-                    exit_code: None,
-                },
+            let (gid_final, elapsed_secs) = finish_session(
+                &app_handle,
+                &shared_arc,
+                &running_arc,
+                &game_id_arc,
+                &started_arc,
+                &watched_arc,
+                &process_group_arc,
+                &playtime_arc,
+                None,
             );
-
-            std::thread::sleep(std::time::Duration::from_millis(200));
-            crate::window_utils::focus_launcher(&app_handle);
+            log::info!("Steam game '{gid_final}' stopped after {elapsed_secs}s");
+            refocus_launcher_after_exit(&app_handle);
         });
 
         Ok(())
@@ -483,6 +503,7 @@ impl GameProcessManager {
         let running_arc = Arc::clone(&self.game_running);
         let game_id_arc = Arc::clone(&self.current_game_id);
         let watched_arc = Arc::clone(&self.watched_pid);
+        let process_group_arc = Arc::clone(&self.process_group);
         let shared_arc = Arc::clone(&shared);
         let started_arc = Arc::clone(&self.game_started_at);
         let playtime_arc = Arc::clone(&self.playtime);
@@ -516,29 +537,19 @@ impl GameProcessManager {
                 );
             }
 
-            let elapsed_secs = lock_or_recover(&started_arc)
-                .take()
-                .map(|i| i.elapsed().as_secs())
-                .unwrap_or(0);
-            let gid_final = lock_or_recover(&game_id_arc).take().unwrap_or_default();
-            if !gid_final.is_empty() && elapsed_secs > 0 {
-                playtime_arc.add(&gid_final, elapsed_secs);
-            }
-            *lock_or_recover(&running_arc) = false;
-
-            shared_arc.set_status_and_game(LauncherStatus::Menu, None);
-
-            log::info!("Game '{}' stopped after {}s", gid_final, elapsed_secs);
-            let _ = app_handle.emit(
-                "game_stopped",
-                GameStoppedPayload {
-                    game_id: gid_final,
-                    exit_code: None,
-                },
+            let (gid_final, elapsed_secs) = finish_session(
+                &app_handle,
+                &shared_arc,
+                &running_arc,
+                &game_id_arc,
+                &started_arc,
+                &watched_arc,
+                &process_group_arc,
+                &playtime_arc,
+                None,
             );
-
-            std::thread::sleep(std::time::Duration::from_millis(200));
-            crate::window_utils::focus_launcher(&app_handle);
+            log::info!("Game '{}' stopped after {}s", gid_final, elapsed_secs);
+            refocus_launcher_after_exit(&app_handle);
         });
 
         Ok(())
@@ -653,7 +664,6 @@ impl GameProcessManager {
             .lock()
             .map_err(|_| LauncherError::LockPoisoned)? = Some(game_id.to_string());
         **running = true;
-        let _ = running;
 
         shared.set_status_and_game(LauncherStatus::Playing, Some(game_id.to_string()));
         *self
@@ -710,10 +720,14 @@ impl GameProcessManager {
         let started_arc = Arc::clone(&self.game_started_at);
         let playtime_arc = Arc::clone(&self.playtime);
         let watched_arc = Arc::clone(&self.watched_pid);
+        let process_group_arc = Arc::clone(&self.process_group);
         let stop_requested_arc = Arc::clone(&self.stop_requested);
         // Make the pgid visible to `stop()` / `kill_process_tree()` paths
-        // by stashing it as the watched PID alongside the direct child.
+        // by stashing it as the watched PID alongside the direct child, and
+        // record it as the live process group so pause/resume can freeze
+        // the whole tree instead of just the (possibly wrapper) child.
         *lock_or_recover(&watched_arc) = Some(game_pgid);
+        *lock_or_recover(&process_group_arc) = Some(game_pgid);
         std::thread::spawn(move || {
             // Take the Child out of the mutex before waiting on it.
             // Holding `current_process` across `wait()` would block
@@ -743,9 +757,7 @@ impl GameProcessManager {
                         game_pgid
                     );
                     super::kill_process_tree(game_pgid);
-                    let _ = std::process::Command::new("kill")
-                        .args(["-9", &format!("-{game_pgid}")])
-                        .output();
+                    let _ = crate::util::signal_pgid(game_pgid, libc::SIGKILL);
                     break;
                 }
                 if waited_extra_secs == 0 {
@@ -763,29 +775,22 @@ impl GameProcessManager {
                         PGRP_DRAIN_TIMEOUT_SECS
                     );
                     super::kill_process_tree(game_pgid);
-                    let _ = std::process::Command::new("kill")
-                        .args(["-9", &format!("-{game_pgid}")])
-                        .output();
+                    let _ = crate::util::signal_pgid(game_pgid, libc::SIGKILL);
                     break;
                 }
             }
 
-            *lock_or_recover(&watched_arc) = None;
-            // Reset for the next launch; matches the Steam watcher tail.
-            stop_requested_arc.store(false, std::sync::atomic::Ordering::SeqCst);
-
-            let elapsed_secs = lock_or_recover(&started_arc)
-                .take()
-                .map(|i| i.elapsed().as_secs())
-                .unwrap_or(0);
-            let gid = lock_or_recover(&game_id_arc).take().unwrap_or_default();
-            if !gid.is_empty() && elapsed_secs > 0 {
-                playtime_arc.add(&gid, elapsed_secs);
-            }
-            *lock_or_recover(&running_arc) = false;
-
-            shared_arc.set_status_and_game(LauncherStatus::Menu, None);
-
+            let (gid, elapsed_secs) = finish_session(
+                &app_handle,
+                &shared_arc,
+                &running_arc,
+                &game_id_arc,
+                &started_arc,
+                &watched_arc,
+                &process_group_arc,
+                &playtime_arc,
+                exit_code,
+            );
             log::info!(
                 "Game '{}' exited with code {:?} after {}s (extra pgrp wait {}s)",
                 gid,
@@ -793,16 +798,7 @@ impl GameProcessManager {
                 elapsed_secs,
                 waited_extra_secs,
             );
-            let _ = app_handle.emit(
-                "game_stopped",
-                GameStoppedPayload {
-                    game_id: gid,
-                    exit_code,
-                },
-            );
-
-            std::thread::sleep(std::time::Duration::from_millis(200));
-            crate::window_utils::focus_launcher(&app_handle);
+            refocus_launcher_after_exit(&app_handle);
         });
 
         Ok(())

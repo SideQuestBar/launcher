@@ -7,14 +7,14 @@
 // kinder than producing a binary that crashes the moment a user tries to
 // adjust volume or launch a game.
 //
-// Lifting this restriction is intentionally out of scope for the 0.1
-// release; tracked as a follow-up in `docs/REFACTOR_PLAN.md`.
+// Lifting this restriction is intentionally out of scope for now.
 #[cfg(not(target_os = "linux"))]
 compile_error!(
     "SideLauncher currently only supports Linux. \
      See docs/development.md for the platform support matrix."
 );
 
+mod audio;
 mod autostart;
 mod commands;
 // `config`, `playtime`, `proc`, and `steam` are exposed so integration tests
@@ -34,6 +34,7 @@ pub mod proc;
 pub mod steam;
 mod types;
 mod updater;
+mod util;
 mod window_utils;
 
 // Re-export the few types integration tests need at crate root.
@@ -43,7 +44,7 @@ use game_process::GameProcessManager;
 use playtime::PlaytimeStore;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use tauri::Manager;
 
 /// Shared body of the `game-asset://` and `app-asset://` URI scheme
@@ -155,13 +156,21 @@ fn serve_app_data_file(
         return empty(403);
     }
 
-    let mime_type = match canon_path.extension().and_then(|e| e.to_str()) {
-        Some("png") => "image/png",
-        Some("jpg") | Some("jpeg") => "image/jpeg",
-        Some("gif") => "image/gif",
-        Some("webp") => "image/webp",
-        Some("svg") => "image/svg+xml",
-        _ => "application/octet-stream",
+    // Media-extension allowlist doubling as the mime map. Defence in depth:
+    // the appdata root also holds config.yaml (potentially with MQTT
+    // credentials), playtime.json, and the log files - none of which an
+    // `app-asset://` URI has any business serving, even though the CSP
+    // already confines these schemes to img-src/media-src.
+    let mime_type = match asset_mime_type(&canon_path) {
+        Some(m) => m,
+        None => {
+            log::warn!(
+                "asset scheme: refusing non-media file {:?} (request URI: {})",
+                canon_path,
+                request.uri()
+            );
+            return empty(403);
+        }
     };
     if canon_path.is_dir() {
         log::warn!(
@@ -180,6 +189,26 @@ fn serve_app_data_file(
             log::warn!("asset scheme: failed to read {:?}: {}", canon_path, e);
             empty(404)
         }
+    }
+}
+
+/// Maps a media file extension to its mime type; `None` for anything the
+/// asset schemes refuse to serve.
+fn asset_mime_type(path: &std::path::Path) -> Option<&'static str> {
+    match path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("png") => Some("image/png"),
+        Some("jpg") | Some("jpeg") => Some("image/jpeg"),
+        Some("gif") => Some("image/gif"),
+        Some("webp") => Some("image/webp"),
+        Some("avif") => Some("image/avif"),
+        Some("bmp") => Some("image/bmp"),
+        Some("svg") => Some("image/svg+xml"),
+        _ => None,
     }
 }
 
@@ -208,7 +237,7 @@ fn percent_decode(input: &str) -> Option<String> {
 }
 
 pub struct AppState {
-    pub controller_count: Arc<Mutex<usize>>,
+    pub controller_count: std::sync::atomic::AtomicUsize,
     pub game_process: Arc<GameProcessManager>,
     pub games: Vec<Game>,
     pub categories: Vec<Category>,
@@ -234,9 +263,14 @@ pub struct AppState {
     /// drop their handles and return cleanly. Best-effort - process exit
     /// will reap any thread that doesn't notice in time.
     pub shutdown: Arc<AtomicBool>,
+    /// Destructive system actions (launcher restart, reboot, poweroff)
+    /// behind the [`effects::ActionEffects`] trait - the single
+    /// implementation shared by the MQTT dispatcher and the Settings-menu
+    /// commands, so the "don't wait() on systemctl" subtleties live in one
+    /// place.
+    pub effects: Arc<dyn effects::ActionEffects>,
 }
 
-#[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     #[cfg(target_os = "linux")]
     unsafe {
@@ -257,11 +291,11 @@ pub fn run() {
     let _ = std::fs::create_dir_all(&early_app_data_dir);
     let early_config_path = early_app_data_dir.join("config.yaml");
 
-    let pre_log_level =
-        config::read_log_level(&early_config_path).unwrap_or_else(|| "info".to_string());
-    let pre_log_file = config::read_log_file(&early_config_path);
-    let pre_log_retention = config::read_log_retention_days(&early_config_path);
-    let autostart_args = config::read_autostart_args(&early_config_path);
+    let peek = config::read_early_peek(&early_config_path);
+    let pre_log_level = peek.log_level.unwrap_or_else(|| "info".to_string());
+    let pre_log_file = peek.log_file;
+    let pre_log_retention = peek.log_retention_days;
+    let autostart_args = peek.autostart_args;
     // `tauri_plugin_autostart::init` takes `Option<Vec<&'static str>>` because
     // it stores the args inside the plugin state for the whole process. We
     // leak each String into a `'static` slice - fine because there's a fixed
@@ -421,9 +455,11 @@ pub fn run() {
             let autostart_for_setup = launcher_config.autostart.clone();
 
             let playtime = Arc::new(PlaytimeStore::load(app_data_dir.join("playtime.json")));
+            let effects: Arc<dyn effects::ActionEffects> =
+                Arc::new(effects::RealActionEffects::new(app.handle().clone()));
 
             let state = AppState {
-                controller_count: Arc::new(Mutex::new(0)),
+                controller_count: std::sync::atomic::AtomicUsize::new(0),
                 game_process: Arc::new(GameProcessManager::new(Arc::clone(&playtime))),
                 games: launcher_config.games,
                 categories: launcher_config.categories,
@@ -435,6 +471,7 @@ pub fn run() {
                 vibration_enabled: Arc::clone(&vibration_enabled),
                 vibration_suppressed: Arc::clone(&vibration_suppressed),
                 shutdown: Arc::clone(&shutdown),
+                effects: Arc::clone(&effects),
             };
 
             app.manage(state);
@@ -452,8 +489,6 @@ pub fn run() {
             );
 
             if let Some(mqtt_cfg) = mqtt_config {
-                let effects: Arc<dyn effects::ActionEffects> =
-                    Arc::new(effects::RealActionEffects::new(app_handle.clone()));
                 mqtt::spawn_mqtt_thread(
                     mqtt_cfg,
                     Arc::clone(&app_state.shared),
@@ -547,9 +582,9 @@ pub fn run() {
                 // Flip the shutdown flag and give the long-running threads
                 // (controller, foreground enforcer) a brief window to exit
                 // cleanly. We don't `join` - the Tauri runtime is about to
-                // tear down the process anyway - but flushing playtime
-                // state and letting the controller close gilrs handles
-                // tidily is worth the ~50 ms.
+                // tear down the process anyway - but giving the controller
+                // thread a beat to observe the flag and close its gilrs
+                // handles tidily is worth the ~50 ms.
                 if let Some(state) = app_handle.try_state::<AppState>() {
                     state
                         .shutdown
@@ -598,5 +633,33 @@ mod tests {
     fn percent_decode_handles_consecutive_encoded_bytes() {
         // UTF-8 emoji "🎮" = F0 9F 8E AE
         assert_eq!(percent_decode("%F0%9F%8E%AE"), Some("🎮".to_string()));
+    }
+
+    // SEC-14: the asset schemes only serve media extensions - config.yaml,
+    // playtime.json, and log files under the appdata root must never be
+    // reachable through `app-asset://`.
+
+    #[test]
+    fn asset_mime_type_allows_media_extensions_case_insensitively() {
+        use std::path::Path;
+        assert_eq!(asset_mime_type(Path::new("a/cover.png")), Some("image/png"));
+        assert_eq!(
+            asset_mime_type(Path::new("a/shot.JPEG")),
+            Some("image/jpeg")
+        );
+        assert_eq!(
+            asset_mime_type(Path::new("logo.SVG")),
+            Some("image/svg+xml")
+        );
+        assert_eq!(asset_mime_type(Path::new("cover.avif")), Some("image/avif"));
+    }
+
+    #[test]
+    fn asset_mime_type_refuses_non_media_files() {
+        use std::path::Path;
+        assert_eq!(asset_mime_type(Path::new("config.yaml")), None);
+        assert_eq!(asset_mime_type(Path::new("playtime.json")), None);
+        assert_eq!(asset_mime_type(Path::new("logs/launcher.log")), None);
+        assert_eq!(asset_mime_type(Path::new("no_extension")), None);
     }
 }

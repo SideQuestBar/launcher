@@ -4,7 +4,7 @@
 //! Each MQTT message lands in [`handle_message`], which figures out the
 //! action verb based on the topic + payload and forwards to
 //! [`dispatch_action`]. The big match in `dispatch_action` is the canonical
-//! list of supported actions; the test plan in `docs/TEST_PLAN.md` § 6.2
+//! list of supported actions; the test plan in `docs/TEST_PLAN.md` § 5.3
 //! pins the verb table.
 //!
 //! All side-effecting system actions (`restart`, `reboot`, `shutdown`) go
@@ -27,13 +27,13 @@ use serde_json::{json, Value};
 use std::sync::Arc;
 use tauri::Emitter;
 
-/// Try to extract a `gameId` from various per-command payload shapes:
-/// - JSON object `{"gameId":"..."}`
+/// Try to extract an id under `key` from various per-command payload shapes:
+/// - JSON object `{"<key>":"..."}`
 /// - JSON string `"celeste"`
 /// - Plain string `celeste` (what HA `select` sends)
-fn extract_game_id(payload: &[u8], parsed: &Option<Value>) -> Option<String> {
+fn extract_id(payload: &[u8], parsed: &Option<Value>, key: &str) -> Option<String> {
     if let Some(v) = parsed {
-        if let Some(s) = v.get("gameId").and_then(|x| x.as_str()) {
+        if let Some(s) = v.get(key).and_then(|x| x.as_str()) {
             return Some(s.to_string());
         }
         if let Some(s) = v.as_str() {
@@ -45,6 +45,10 @@ fn extract_game_id(payload: &[u8], parsed: &Option<Value>) -> Option<String> {
         return None;
     }
     Some(raw.trim_matches('"').to_string())
+}
+
+fn extract_game_id(payload: &[u8], parsed: &Option<Value>) -> Option<String> {
+    extract_id(payload, parsed, "gameId")
 }
 
 /// Sentinel strings on the `only_game` topic that explicitly clear the
@@ -92,32 +96,8 @@ pub(super) fn dispatch_action(
     };
 
     match action {
-        "restart" => {
-            if !cfg.allow_system_actions {
-                log::warn!("MQTT: restart blocked (allow_system_actions=false)");
-                publish_result(action, false, "blocked: allow_system_actions=false");
-                return;
-            }
-            publish_result(action, true, "restarting launcher");
-            effects.restart_launcher();
-        }
-        "reboot" => {
-            if !cfg.allow_system_actions {
-                log::warn!("MQTT: reboot blocked (allow_system_actions=false)");
-                publish_result(action, false, "blocked: allow_system_actions=false");
-                return;
-            }
-            effects.reboot_system();
-            publish_result(action, true, "system reboot requested");
-        }
-        "shutdown" => {
-            if !cfg.allow_system_actions {
-                log::warn!("MQTT: shutdown blocked (allow_system_actions=false)");
-                publish_result(action, false, "blocked: allow_system_actions=false");
-                return;
-            }
-            effects.shutdown_system();
-            publish_result(action, true, "system shutdown requested");
+        "restart" | "reboot" | "shutdown" => {
+            run_system_action(action, cfg.allow_system_actions, effects, &publish_result);
         }
         "lock" | "lock_toggle" => {
             let new_locked = {
@@ -373,21 +353,46 @@ pub(super) fn dispatch_action(
     }
 }
 
-/// Like [`extract_game_id`] but for `categoryId` payloads.
 fn extract_category_id(payload: &[u8], parsed: &Option<Value>) -> Option<String> {
-    if let Some(v) = parsed {
-        if let Some(s) = v.get("categoryId").and_then(|x| x.as_str()) {
-            return Some(s.to_string());
+    extract_id(payload, parsed, "categoryId")
+}
+
+/// Gate and run one of the three destructive system verbs. Factored out of
+/// `dispatch_action` (which needs an `AppHandle` and a live MQTT client) so
+/// the verb table is unit-testable with a `RecordingEffects` fake.
+///
+/// Ordering matters for `restart`: the ack must be published *before*
+/// calling [`ActionEffects::restart_launcher`], because the production impl
+/// never returns.
+fn run_system_action(
+    action: &str,
+    allowed: bool,
+    effects: &dyn ActionEffects,
+    publish_result: &dyn Fn(&str, bool, &str),
+) {
+    if !allowed {
+        log::warn!("MQTT: {action} blocked (allow_system_actions=false)");
+        publish_result(action, false, "blocked: allow_system_actions=false");
+        return;
+    }
+    match action {
+        "restart" => {
+            publish_result(action, true, "restarting launcher");
+            effects.restart_launcher();
         }
-        if let Some(s) = v.as_str() {
-            return Some(s.to_string());
+        "reboot" => {
+            effects.reboot_system();
+            publish_result(action, true, "system reboot requested");
+        }
+        "shutdown" => {
+            effects.shutdown_system();
+            publish_result(action, true, "system shutdown requested");
+        }
+        other => {
+            log::error!("run_system_action called with non-system verb '{other}'");
+            publish_result(other, false, "unknown action");
         }
     }
-    let raw = std::str::from_utf8(payload).ok()?.trim();
-    if raw.is_empty() {
-        return None;
-    }
-    Some(raw.trim_matches('"').to_string())
 }
 
 /// Handle an inbound message. Resolves the action verb from the topic
@@ -442,6 +447,59 @@ mod tests {
 
     fn parse(raw: &[u8]) -> Option<Value> {
         serde_json::from_slice(raw).ok()
+    }
+
+    // ── run_system_action (UNIT-R-18) ───────────────────────────────────────
+
+    #[test]
+    fn system_actions_route_to_matching_effects() {
+        let fx = crate::effects::RecordingEffects::new();
+        let acks = std::sync::Mutex::new(Vec::<(String, bool)>::new());
+        let publish = |a: &str, ok: bool, _m: &str| acks.lock().unwrap().push((a.to_string(), ok));
+
+        run_system_action("reboot", true, &fx, &publish);
+        run_system_action("shutdown", true, &fx, &publish);
+        run_system_action("restart", true, &fx, &publish);
+
+        assert_eq!(
+            fx.snapshot(),
+            vec!["reboot_system", "shutdown_system", "restart_launcher"]
+        );
+        let acks = acks.lock().unwrap();
+        assert_eq!(acks.len(), 3);
+        assert!(acks.iter().all(|(_, ok)| *ok));
+    }
+
+    #[test]
+    fn restart_acks_before_invoking_the_never_returning_effect() {
+        // Interleaved recorder: pushes into one log from both the ack
+        // closure and the effect, pinning the publish-before-restart order.
+        struct OrderedEffects<'a>(&'a std::sync::Mutex<Vec<&'static str>>);
+        impl ActionEffects for OrderedEffects<'_> {
+            fn restart_launcher(&self) {
+                self.0.lock().unwrap().push("effect");
+            }
+            fn reboot_system(&self) {}
+            fn shutdown_system(&self) {}
+        }
+        let log = std::sync::Mutex::new(Vec::new());
+        let fx = OrderedEffects(&log);
+        let publish = |_: &str, _: bool, _: &str| log.lock().unwrap().push("ack");
+        run_system_action("restart", true, &fx, &publish);
+        assert_eq!(*log.lock().unwrap(), vec!["ack", "effect"]);
+    }
+
+    #[test]
+    fn system_actions_blocked_when_not_allowed() {
+        let fx = crate::effects::RecordingEffects::new();
+        let publish = |_: &str, ok: bool, m: &str| {
+            assert!(!ok);
+            assert!(m.contains("allow_system_actions"));
+        };
+        run_system_action("restart", false, &fx, &publish);
+        run_system_action("reboot", false, &fx, &publish);
+        run_system_action("shutdown", false, &fx, &publish);
+        assert!(fx.snapshot().is_empty());
     }
 
     // ── extract_game_id (UNIT-R-06) ─────────────────────────────────────────

@@ -36,7 +36,6 @@ const fr = {
     licenses: 'Licences',
   },
   licenses: {
-    title: 'Licences tierces',
     sectionAssets: 'Ressources',
     sectionJs: 'JavaScript / TypeScript',
     sectionRust: 'Rust / Cargo',
@@ -82,7 +81,7 @@ const fr = {
     cancel: 'Annuler',
     licenses: 'Licences',
     launch: 'Lancer',
-    videoScreenshots: 'Vidéo / Captures',
+    videoScreenshots: 'Captures d’écran',
     category: 'Catégorie',
     help: 'Aide',
     returnToGame: 'Retour au jeu',
@@ -109,6 +108,14 @@ const fr = {
   },
   controls: {
     guideAlt: 'Bouton Guide',
+    dpadH: 'Croix directionnelle gauche/droite',
+    dpadV: 'Croix directionnelle haut/bas',
+    lsH: 'Stick gauche (gauche/droite)',
+    lsV: 'Stick gauche (haut/bas)',
+    rsH: 'Stick droit (gauche/droite)',
+    rsV: 'Stick droit (haut/bas)',
+    guide: 'Guide',
+    start: 'Start',
   },
   gamepad: {
     alt: 'Manette {{ n }}',

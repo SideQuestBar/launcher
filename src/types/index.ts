@@ -131,6 +131,39 @@ export interface UiConfig {
   notch: NotchConfig | null;
 }
 
+/**
+ * Canonical pre-boot `UiConfig`. The store seeds itself with this object
+ * until `get_ui_config` resolves at startup; test fixtures spread it
+ * (`{ ...DEFAULT_UI_CONFIG, <overrides> }`) instead of hand-rolling copies.
+ */
+export const DEFAULT_UI_CONFIG: UiConfig = {
+  languages: null,
+  allowVolumeControl: true,
+  allowRestart: true,
+  allowRestartLauncher: true,
+  allowShutdown: true,
+  enableProfiles: false,
+  showClock: false,
+  timeFormat: '24h',
+  uiScale: 1,
+  launchDelaySecs: 5,
+  enablePlaytimeTracking: false,
+  idleMode: {
+    idleTimeoutSecs: 0,
+    startDelaySecs: 0,
+    slideDurationSecs: 30,
+    bottomLabel: '',
+    autoCloseCountdownSecs: 120,
+    postLaunchGraceSecs: 300,
+  },
+  inGameMenu: {
+    showSettings: true,
+    showHelp: true,
+    showAboutGame: true,
+  },
+  notch: null,
+};
+
 export interface ControllerInputPayload {
   action: ControllerAction;
   gamepadId: number;

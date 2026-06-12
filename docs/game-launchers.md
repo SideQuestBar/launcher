@@ -25,7 +25,7 @@ The launcher opens `steam://rungameid/<appId>` via `xdg-open`. Steam handles the
 1. **Cmdline scan**: poll `/proc` for any process whose `cmdline` contains `AppId=<appId>\0` (NUL-terminated to avoid prefix collisions like `AppId=4801` matching `AppId=480`). Catches the Steam reaper, `pressure-vessel-wrap`, and any other Steam helper that argv-stamps the app id.
 2. **`StateAppRunning` flag**: read Steam's own `appmanifest_<appId>.acf` and check bit 6 of `StateFlags`. This works even when the reaper PID is hidden by Flatpak/Snap sandboxing, because it's set by Steam itself based on its internal state machine.
 
-The discovery phase polls both signals every 500 ms for up to **120 seconds** (covers cold-start Steam booting from scratch). The first positive signal puts the launcher into the monitoring phase, which polls every second and only declares the game stopped after **5 consecutive idle polls** with no `AppId=<id>` PIDs and `StateAppRunning` clear (or the manifest missing).
+The discovery phase polls both signals every 500 ms for up to **120 seconds** (covers cold-start Steam booting from scratch). The first positive signal puts the launcher into the monitoring phase, which polls every second and only declares the game stopped after **5 consecutive idle polls** with no `AppId=<id>` PIDs. Exit detection is deliberately **PID-only** - the `StateAppRunning` flag is used for discovery only, not for deciding when the game has stopped.
 
 `stop()` for Steam games does a comprehensive sweep: snapshots every PID with `AppId=<id>\0` in cmdline plus all of their descendants, sends `SIGTERM` to each PID and the corresponding process groups, waits 3 seconds, then sends `SIGKILL` to any survivors. This works whether or not discovery ever managed to attach to a reaper, so an orphan game can always be killed from the UI.
 
@@ -61,7 +61,7 @@ launcher:
 
 ### How it works
 
-The process is spawned directly. stdout and stderr are captured and emitted as `game_log` Tauri events (visible in the terminal during dev). The launcher monitors the process and emits `game_stopped` when it exits. `SIGSTOP`/`SIGCONT` are sent to the process PID for in-game menu pause/resume.
+The process is spawned directly into its own process group. stdout and stderr are captured and emitted as `game_log` Tauri events (visible in the terminal during dev). The launcher monitors the process and emits `game_stopped` when it exits. `SIGSTOP`/`SIGCONT` are sent to the whole process group for in-game menu pause/resume, so wrapper-script launches freeze the actual game rather than just the wrapper.
 
 ---
 
@@ -104,7 +104,7 @@ The launcher sets `STEAM_COMPAT_DATA_PATH` to the prefix directory and `STEAM_CO
 <steamRoot>/steamapps/common/<version>/proton run <exe> [extraArgs]
 ```
 
-The prefix directory is created automatically on first launch. The working directory is set to the parent of the exe path if it exists. `extraEnv` variables are merged into the process environment.
+The prefix directory is created automatically on first launch. The working directory is set to the parent of the exe path if it exists. `extraEnv` variables are merged into the process environment, but only names matching an allowlist of prefixes are accepted: `DXVK_`, `PROTON_`, `PROTONFIXES_`, `VKD3D_`, `VK_`, `WINE`, `STEAM_`, `MANGOHUD`, `SDL_`, `RADV_`, `MESA_`, `__GL`, `__NV_`, `GAMEMODE`, `GAMESCOPE_`. Variables outside the allowlist are dropped with a warning in the log.
 
 ---
 
@@ -131,7 +131,7 @@ launcher:
 | Field | Default | Description |
 |---|---|---|
 | `appImage` | `pcsx2-qt` | Path to the PCSX2 binary or AppImage |
-| `defaultArgs` | `[]` | Args passed to every PCSX2 game unless a game sets `extraArgs` |
+| `defaultArgs` | `["-bigpicture", "-fullscreen"]` | Args passed to every PCSX2 game unless a game sets `extraArgs` |
 
 ### How it works
 
@@ -197,6 +197,8 @@ launch()
   ↓ focus_launcher()
 ```
 
+After the direct child exits, the watcher keeps polling the game's process group for up to **60 seconds** before emitting `game_stopped` - wrapper scripts and launchers that re-fork (Wine helpers, mono bootstrappers) would otherwise flip the launcher back to the menu while the actual game is still running. Survivors past the 60 s cap are killed.
+
 ### `pcsx2` / `duckstation`
 
 These launchers use `/proc` scanning rather than monitoring a direct child, because the AppImage wrappers may re-fork internally and the spawned process exits immediately.
@@ -222,7 +224,7 @@ launch()
   ↓     either a PID with cmdline containing AppId=<id>\0
   ↓     or appmanifest_<id>.acf StateAppRunning bit set
   ↓ monitoring (every 1s):
-  ↓     consecutive 5x [no matching PIDs AND ACF clear] → done
+  ↓     consecutive 5x [no matching PIDs] → done (PID-only; ACF not consulted)
   ↓ emit game_stopped
   ↓ clear current_steam_app_id
   ↓ 200ms delay
@@ -239,7 +241,7 @@ stop()  // Steam-specific path
 
 When the user presses the Guide/Home button while a game is running:
 
-1. `SIGSTOP` is sent to the game process (or Steam reaper / emulator process).
+1. `SIGSTOP` is sent to the game's process group (executable/Proton launches), or to the Steam reaper / emulator process for the other launcher types.
 2. The launcher window is raised to the foreground.
 3. The in-game menu overlay appears.
 4. User chooses **Resume**: `SIGCONT` is sent, then the game window is re-focused after a brief delay.

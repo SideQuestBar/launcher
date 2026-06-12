@@ -43,12 +43,12 @@ swaymsg '[pid=<pid>] focus'
 
 KWin blocks focus requests from background processes via its **Focus Stealing Prevention** (FSP) policy. To work around this, the launcher injects a small JavaScript snippet into KWin via DBus:
 
-1. Writes a temporary JS file to `$XDG_RUNTIME_DIR/.sidequest-kwin-focus.js` (falls back to `/tmp`).
+1. Writes a temporary JS file to `$XDG_RUNTIME_DIR/.sidequest-kwin-focus-<pid>-<seq>.js` (falls back to `/tmp`). The name is unique per call - a per-process sequence counter plus the launcher PID - so concurrent invocations can't stomp each other's script.
 2. Loads the script via `qdbus6 org.kde.KWin /Scripting loadScript <path>`.
 3. Runs the script: `qdbus6 org.kde.KWin /Scripting start`.
 4. Unloads the script and deletes the temp file.
 
-The JS uses the KWin scripting API to find and activate the target window by title or PID.
+The JS uses the KWin scripting API to find and activate the target window by title or PID. When raising the launcher window on KDE, `xdotool` (for the XWayland case) and `wmctrl -a SideLauncher` are also tried as fallbacks.
 
 **Prerequisite:** FSP must be set to **None** or **Low** in KDE System Settings → Window Management → Window Behavior → Advanced. Without this, KWin silently drops the focus request.
 
@@ -56,16 +56,18 @@ The JS uses the KWin scripting API to find and activate the target window by tit
 
 ### X11
 
-Uses `xdotool`:
+Uses `xdotool`, always searching by PID (never by window name):
 
 ```bash
-xdotool search --name "SideLauncher" windowactivate
-xdotool search --pid <pid> windowactivate
+xdotool search --pid <launcher-pid> windowactivate --sync   # raising the launcher
+xdotool search --pid <game-pid> windowactivate              # raising a game window
 ```
 
 ### Generic Wayland / fallback
 
-Attempts `swaymsg` (in case the compositor is Sway-compatible) then `xdotool` (for XWayland windows), then falls back to Tauri's `window.show()` and `window.set_focus()`.
+Attempts `xdotool` (for XWayland windows) then `swaymsg` (in case the compositor is Sway-compatible).
+
+On **every** compositor, raising the launcher additionally falls through to Tauri's `window.show()` and `window.set_focus()` as a final best-effort step.
 
 ---
 

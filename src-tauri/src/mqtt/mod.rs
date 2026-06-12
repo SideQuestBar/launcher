@@ -8,8 +8,9 @@
 //! - [`actions`] - inbound message routing and the action verb dispatch.
 //! - [`discovery`] - Home Assistant MQTT-Discovery configs.
 //!
-//! Two helpers - [`parse_qos`] and [`lock_or_recover`] - and the two
-//! `AVAILABILITY_*` constants live here because every submodule needs them.
+//! The [`parse_qos`] helper and the two `AVAILABILITY_*` constants live here
+//! because every submodule needs them; `lock_or_recover` is re-exported from
+//! [`crate::util`].
 
 mod actions;
 mod discovery;
@@ -21,8 +22,8 @@ use crate::effects::ActionEffects;
 use crate::game_process::GameProcessManager;
 use crate::mqtt_state::SharedLauncherState;
 use crate::types::{Category, Game};
-use rumqttc::{Client, Event, LastWill, MqttOptions, Packet, QoS};
-use std::sync::{Arc, Mutex};
+use rumqttc::{Client, Event, LastWill, MqttOptions, Packet, QoS, TlsConfiguration, Transport};
+use std::sync::Arc;
 use std::time::Duration;
 
 use actions::handle_message;
@@ -33,17 +34,7 @@ use topics::Topics;
 const AVAILABILITY_ONLINE: &str = "online";
 const AVAILABILITY_OFFLINE: &str = "offline";
 
-/// Lock helper that recovers from a poisoned mutex instead of panicking.
-///
-/// MQTT actions can fire at any moment from the network thread; if a panic
-/// elsewhere left a state mutex poisoned, we'd rather log and keep going than
-/// drag the whole launcher down.
-fn lock_or_recover<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(|e| {
-        log::warn!("MQTT: recovered from poisoned mutex");
-        e.into_inner()
-    })
-}
+pub(super) use crate::util::lock_or_recover;
 
 /// Map a `0`/`1`/`2` config value to a [`rumqttc::QoS`]. Any other input
 /// falls back to `AtLeastOnce` (QoS 1), which is also the documented default.
@@ -68,7 +59,6 @@ pub fn spawn_mqtt_thread(
     effects: Arc<dyn ActionEffects>,
 ) {
     std::thread::spawn(move || {
-        // Resolve machine ID (config value, else system hostname).
         let machine_id = config
             .machine_id
             .clone()
@@ -116,6 +106,32 @@ pub fn spawn_mqtt_thread(
         ));
         if let (Some(u), Some(p)) = (&config.username, &config.password) {
             mqttoptions.set_credentials(u, p);
+        }
+
+        if let Some(tls) = config.tls.as_ref().filter(|t| t.enabled) {
+            // Fail closed: a TLS request without a verifiable CA must not
+            // silently degrade to plain TCP (the whole point is to keep
+            // credentials and shutdown commands off the wire in cleartext).
+            let Some(ca_path) = &tls.ca_cert else {
+                log::error!("MQTT: tls.enabled is set but tls.ca_cert is missing - MQTT disabled");
+                return;
+            };
+            let ca_path = crate::config::expand_tilde(ca_path);
+            let ca = match std::fs::read(&ca_path) {
+                Ok(bytes) => bytes,
+                Err(e) => {
+                    log::error!(
+                        "MQTT: failed to read tls.ca_cert '{ca_path}': {e} - MQTT disabled"
+                    );
+                    return;
+                }
+            };
+            mqttoptions.set_transport(Transport::Tls(TlsConfiguration::Simple {
+                ca,
+                alpn: None,
+                client_auth: None,
+            }));
+            log::info!("MQTT: TLS enabled (CA: {ca_path})");
         }
 
         // Cap on the bounded request channel between `Client::publish()` /
@@ -194,9 +210,7 @@ pub fn spawn_mqtt_thread(
                         }
 
                         let payload = build_state_payload(&shared_net);
-                        if let Err(e) = publish_state(&client_net, &topics_net, qos, &payload) {
-                            log::warn!("MQTT initial state publish failed: {}", e);
-                        }
+                        publish_state(&client_net, &topics_net, qos, &payload);
                     }
                     Ok(Event::Incoming(Packet::Publish(p))) => {
                         handle_message(
@@ -239,7 +253,6 @@ pub fn spawn_mqtt_thread(
         // payload back-to-back.
         let mut last_payload_json: Option<String> = None;
         loop {
-            // Block waiting for the first signal; exit when senders are gone.
             if publish_rx.recv().is_err() {
                 break;
             }
@@ -257,9 +270,7 @@ pub fn spawn_mqtt_thread(
             if last_payload_json.as_deref() == Some(json.as_str()) {
                 continue;
             }
-            if let Err(e) = publish_state(&publisher, &topics, qos, &payload) {
-                log::warn!("MQTT publish error: {}", e);
-            } else {
+            if publish_state(&publisher, &topics, qos, &payload) {
                 last_payload_json = Some(json);
             }
         }

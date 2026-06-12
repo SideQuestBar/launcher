@@ -2,7 +2,7 @@
   position: fixed;
   inset: 0;
   background: #000;
-  z-index: 95;
+  z-index: var(--z-idle-overlay);
   display: block;
   animation: fadeIn 600ms ease forwards;
   pointer-events: auto;
@@ -27,7 +27,7 @@
 }
 
 .emptyText {
-  color: var(--demo-neutral-fg-muted, rgba(255, 255, 255, 0.6));
+  color: rgba(255, 255, 255, 0.6);
   font-size: 1.4rem;
   letter-spacing: 0.05em;
   text-transform: uppercase;

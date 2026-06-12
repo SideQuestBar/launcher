@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 /**
- * Generates src/i18n/countries-{en,de,fr}.ts from the ISO codes already
- * present in CenterPanel.tsx, using the built-in Intl.DisplayNames API so
- * we never have to hand-write politically sensitive country names.
+ * Generates src/i18n/countries-{en,de,fr}.ts from the ISO code list below
+ * (the canonical list lives in this script), using the built-in
+ * Intl.DisplayNames API so we never have to hand-write politically
+ * sensitive country names.
  *
  * Run with:  bun run scripts/generate-i18n-countries.ts
  */
@@ -10,7 +11,7 @@
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-// All ISO 3166-1 alpha-2 codes used in CenterPanel.tsx (order preserved).
+// All supported ISO 3166-1 alpha-2 codes (order preserved in the output).
 const ISO_CODES = [
   'AD','AE','AF','AG','AI','AL','AM','AO','AQ','AR','AS','AT','AU','AW','AX','AZ',
   'BA','BB','BD','BE','BF','BG','BH','BI','BJ','BL','BM','BN','BO','BQ','BR','BS',

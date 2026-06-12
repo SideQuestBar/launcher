@@ -119,29 +119,22 @@ function LauncherApp() {
   // prompt is suppressed for `postLaunchGraceSecs` after this so loading
   // screens don't trip the auto-close.
   const [gameStartedAt, setGameStartedAt] = createSignal(0);
-  // In-game menu state (lives inside the `playing` view). When `menuActive`
-  // is true the consolidated PlayingView shows the menu list; A/B nav cycles
-  // selectedMenuIndex.
+  // In-game menu state (lives inside the `playing` view). When
+  // `playingMenuActive` is true the consolidated PlayingView shows the menu
+  // list; A/B nav cycles selectedMenuIndex.
   const [playingMenuActive, setPlayingMenuActive] = createSignal(false);
   const [playingMenuIndex, setPlayingMenuIndex] = createSignal(0);
-  // Sub-view inside the playing menu: 'help' / 'about-game' / null (root).
   const [playingSubView, setPlayingSubView] = createSignal<PlayingSubView>(null);
   // Cached general help markdown (rendered once, reused for the
   // playing-view help fallback).
   const [generalHelpHtml, setGeneralHelpHtml] = createSignal('');
   // The id of the game currently being displayed by the IdleOverlay. Updated
   // on every slide change; consumed when the slideshow is dismissed by
-  // keyboard or controller input (the direct-click path also passes the id
-  // through `onDismiss` for free).
+  // keyboard or controller input.
   const [idleCurrentGameId, setIdleCurrentGameId] = createSignal<string | null>(null);
   let closeTimeout: ReturnType<typeof setTimeout> | null = null;
 
-  const filteredGames = createMemo(() => {
-    if (state.onlyGameId !== null) return state.games.filter((g) => g.id === state.onlyGameId);
-    return state.games.filter((g) => g.categoryId === state.selectedCategoryId);
-  });
-
-  const currentGame = createMemo(() => filteredGames()[state.selectedGameIndex]);
+  const currentGame = actions.currentGame;
 
   const runningGame = createMemo(
     () => state.games.find((g) => g.id === state.runningGameId) ?? null,
@@ -218,6 +211,20 @@ function LauncherApp() {
       .catch((err) => logError('get_playtimes failed', err));
   }
 
+  /**
+   * Wake the launcher from the idle slideshow: hide the overlay, start the
+   * post-dismiss input cooldown, and drop the user on the carousel pointing
+   * at whichever game was on screen at the moment of dismissal. Shared by
+   * the keyboard handler, the controller listener and IdleOverlay's own
+   * dismiss path (which passes the slide's game id explicitly).
+   */
+  function dismissIdleOverlay(gameId: string | null = idleCurrentGameId()) {
+    actions.setIdleActive(false);
+    setIdleDismissedAt(Date.now());
+    setLastInputAt(performance.now());
+    if (gameId) actions.selectGameById(gameId);
+  }
+
   // Pre-fetch + render the general help markdown. Re-runs whenever the
   // user changes language so the in-game menu's help fallback follows the
   // locale - `get_help_content` reads `help-<locale>.md` and falls back to
@@ -229,358 +236,379 @@ function LauncherApp() {
       .catch((err) => logError('get_help_content failed', err));
   });
 
-  onMount(async () => {
-    try {
-      const [games, categories, uiConfig] = await Promise.all([
-        invoke<Game[]>('get_games'),
-        invoke<Category[]>('get_categories'),
-        invoke<UiConfig>('get_ui_config'),
-      ]);
-
-      actions.setData(games, categories);
-      actions.setUiConfig(uiConfig);
-      refetchPlaytimes();
-      await preloadImages(games);
-      actions.setView('main');
-    } catch (err) {
-      logError('Failed to load launcher data', err);
-    }
-
-    // Shared Konami sequence (keyboard keys are mapped to their controller-action equivalents)
-    const KONAMI: ControllerAction[] = [
-      'nav_up',
-      'nav_up',
-      'nav_down',
-      'nav_down',
-      'nav_left',
-      'nav_right',
-      'nav_left',
-      'nav_right',
-      'b',
-      'a',
-    ];
-    let konamiStep = 0;
-
-    function advanceKonami(action: ControllerAction): boolean {
-      if (action === KONAMI[konamiStep]) {
-        konamiStep++;
-        if (konamiStep === KONAMI.length) {
-          konamiStep = 0;
-          return true;
-        }
-      } else {
-        konamiStep = action === KONAMI[0] ? 1 : 0;
-      }
-      return false;
-    }
-
-    function startLaunchOrCountdown(game: Game) {
-      if (state.uiConfig.launchDelaySecs > 0) {
-        actions.setLaunchingGame(game);
-        invoke('notify_pre_launching', { gameId: game.id }).catch((err) =>
-          logError('notify_pre_launching failed', err),
-        );
-      } else {
-        actions.setLaunching(true);
-        invoke('launch_game', { id: game.id }).catch((err) => logError('launch_game failed', err));
-      }
-    }
-
-    function cancelPreLaunch() {
-      actions.setLaunchingGame(null);
-      invoke('cancel_pre_launching').catch((err) => logError('cancel_pre_launching failed', err));
-    }
-
-    // Build the dispatcher context once and reuse for every input event.
-    // The accessors close over the LauncherApp signals; the callbacks
-    // close over the in-onMount and module-level helpers above. Keeping
-    // the heavy dispatch logic in `lib/dispatchAction.ts` lets unit tests
-    // drive it with mock callbacks.
-    const dispatchCtx: DispatchContext = {
-      state,
-      actions,
-      closeConfirmActive,
-      closeConfirmFocusIndex,
-      inGameIdlePromptActive,
-      inGameIdleFocusIndex,
-      idleCountdownActive,
-      playingMenuActive,
-      playingMenuIndex,
-      playingSubView,
-      idleDismissedAt,
-      idleDismissCooldownMs: IDLE_DISMISS_COOLDOWN_MS,
-      idleCurrentGameId,
-      playingPhase,
-      currentGame,
-      playingMenuItems,
-      setIdleDismissedAt,
-      setLastInputAt,
-      setCloseConfirmActive,
-      setCloseConfirmFocusIndex,
-      setInGameIdlePromptActive,
-      setInGameIdleFocusIndex,
-      setIdleCountdownActive,
-      setPlayingMenuActive,
-      setPlayingMenuIndex,
-      setPlayingSubView,
-      startLaunchOrCountdown,
-      cancelPreLaunch,
-      doCloseGame,
-      resolveIngameIdlePrompt,
-      returnToGame,
-      handlePlayingMenuItem,
-      advanceKonami,
-      openSettingsAt: setSettingsInitialSubView,
-    };
-
-    const dispatch = (action: ControllerAction, source: 'kb' | 'pad') =>
-      dispatchAction(action, source, dispatchCtx);
-
-    // Keyboard → ControllerAction map. Tab is handled separately because key
-    // maps can't represent the Shift modifier (Shift+Tab → lb, Tab → rb).
-    // 'a' and 'b' lowercase are intentionally absent: they're konami-only on
-    // the keyboard and must not trigger the launch / cancel actions.
-    const KB_TO_ACTION: Partial<Record<string, ControllerAction>> = {
-      ArrowLeft: 'nav_left',
-      ArrowRight: 'nav_right',
-      ArrowUp: 'nav_up',
-      ArrowDown: 'nav_down',
-      Enter: 'a',
-      ' ': 'x',
-      Escape: 'y',
-      Backspace: 'b',
-    };
-
-    // Keys that don't map to a dispatched action but should still advance the
-    // konami sequence (preserves the legacy keyboard behaviour where pressing
-    // 'a' / 'b' silently advances konami without launching a game).
-    const KB_KONAMI_ONLY: Partial<Record<string, ControllerAction>> = {
-      a: 'a',
-      b: 'b',
-    };
-
-    // Keys whose default browser action must be suppressed (arrow scroll,
-    // space scroll, Tab focus traversal).
-    const KB_PREVENT_DEFAULT = new Set<string>([
-      'ArrowLeft',
-      'ArrowRight',
-      'ArrowUp',
-      'ArrowDown',
-      ' ',
-    ]);
-
-    const handleKeyDown = (e: KeyboardEvent) => {
-      // Lock is the most-restrictive gate: when the launcher is locked
-      // we want absolutely no input to be observable - not idle dismiss,
-      // not easter-egg dismiss, not the lastInputAt bump (which could
-      // mask "lock fired while user happened to be pressing keys" as a
-      // valid wake event). Just drop the event entirely.
-      if (state.locked) {
-        e.preventDefault();
-        return;
-      }
-
-      // Bump activity timestamp BEFORE any gating, so even ignored inputs
-      // count for the idle-mode timer (matches screensaver behaviour).
-      setLastInputAt(performance.now());
-
-      // Idle overlay dismissal: any key dismisses it and is then swallowed.
-      // This sits above the easter-egg gate so the screensaver wakes the
-      // launcher reliably regardless of what view we left it on. We also
-      // start the post-dismiss cooldown so the next keys are ignored, and
-      // hand the user the game that was on screen at the moment of dismissal.
-      if (state.idleActive) {
-        actions.setIdleActive(false);
-        setIdleDismissedAt(Date.now());
-        const gameId = idleCurrentGameId();
-        if (gameId) actions.selectGameById(gameId);
-        return;
-      }
-
-      // During the post-dismiss cooldown, swallow every key.
-      if (Date.now() - idleDismissedAt() < IDLE_DISMISS_COOLDOWN_MS) {
-        e.preventDefault();
-        return;
-      }
-
-      // Easter-egg overlay: only Escape/Backspace (the keyboard equivalent
-      // of B) dismisses. Every other key is swallowed so accidental
-      // presses don't kick the user out while they're rotating the model.
-      if (state.view === 'easter-egg') {
-        if (e.key === 'Escape' || e.key === 'Backspace') {
-          actions.setView('main');
-        }
-        e.preventDefault();
-        return;
-      }
-
-      // During gameplay the launcher has no OS focus - but the in-game idle
-      // prompt and the in-game menu overlay both re-focus it, so allow
-      // keyboard input through specifically for those overlays.
-      if (
-        state.gameRunning &&
-        !inGameIdlePromptActive() &&
-        !state.ingameMenuActive &&
-        !closeConfirmActive()
-      )
-        return;
-      if (state.launching) return;
-      if (closingGame()) return;
-
-      // Konami-only keys: advance the sequence but don't dispatch as an action.
-      const ko = KB_KONAMI_ONLY[e.key];
-      if (ko !== undefined) {
-        if (advanceKonami(ko)) actions.setView('easter-egg');
-        return;
-      }
-
-      if (e.code === 'Tab') {
-        e.preventDefault();
-        e.stopPropagation();
-        dispatch(e.shiftKey ? 'lb' : 'rb', 'kb');
-        return;
-      }
-
-      const action = KB_TO_ACTION[e.key];
-      if (action === undefined) return;
-
-      if (KB_PREVENT_DEFAULT.has(e.key)) e.preventDefault();
-      dispatch(action, 'kb');
-    };
-    window.addEventListener('keydown', handleKeyDown, { capture: true });
-
-    // Controller input
-    const unlistenInput = await listen<ControllerInputPayload>(
-      'controller_input',
-      ({ payload }) => {
-        // Lock is the most-restrictive gate - when the launcher is
-        // locked, swallow every controller event silently. We also skip
-        // the lastInputAt bump so the locked window doesn't accidentally
-        // count as activity for the idle timer (which is gated by lock
-        // anyway, but symmetry helps).
-        if (state.locked) return;
-
-        // Bump activity timestamp BEFORE any gating, so even ignored controller
-        // inputs reset the idle timer.
-        setLastInputAt(performance.now());
-
-        // Idle overlay dismissal: any controller input dismisses it and is
-        // then swallowed (acts like a screensaver wake-up press). The
-        // cooldown timestamp is set here too so the next inputs are ignored.
-        // We also navigate the carousel to whichever game was on screen.
-        if (state.idleActive) {
-          actions.setIdleActive(false);
-          setIdleDismissedAt(Date.now());
-          const gameId = idleCurrentGameId();
-          if (gameId) actions.selectGameById(gameId);
-          return;
-        }
-
-        // Post-dismiss cooldown: swallow controller events for a short
-        // window after the slideshow is dismissed.
-        if (Date.now() - idleDismissedAt() < IDLE_DISMISS_COOLDOWN_MS) {
-          return;
-        }
-
-        // Ignore inputs when this window isn't focused (e.g. user alt-tabbed, ingame menu is open)
-        // Exception: while a game is running the launcher window has no OS focus,
-        // but we still need the 'home' action to reach us so the in-game menu can be opened.
-        if (import.meta.env.DEV) {
-          log.debug(
-            `[input] ${payload.action} hasFocus=${document.hasFocus()} gameRunning=${state.gameRunning} ingameMenuActive=${state.ingameMenuActive} closingGame=${closingGame()} closeConfirmActive=${closeConfirmActive()}`,
-          );
-        }
-
-        if (!document.hasFocus() && !state.gameRunning) return;
-        if (state.launching) return;
-        if (closingGame()) return;
-
-        // While a game is running but the launcher isn't focused (the game
-        // window has OS focus), only `home` is allowed - it's the wake
-        // signal that pauses the game and brings the launcher forward.
-        // Everything else MUST be blocked here, even when stale frontend
-        // flags (`ingameMenuActive`, `closeConfirmActive`, …) still claim
-        // the launcher's menu is up. Otherwise controller events the user
-        // is sending TO THE GAME also fire actions on a menu they can't
-        // see, which is the bug being fixed.
-        if (state.gameRunning && !document.hasFocus() && payload.action !== 'home') return;
-
-        // While a game is running and the launcher IS focused, only 'home'
-        // and the active modals are meaningful. The dispatcher handles
-        // the modal cases internally; the in-game idle prompt is one of
-        // those modals - when it's active we want every controller input
-        // to reach the dispatcher.
-        if (
-          state.gameRunning &&
-          payload.action !== 'home' &&
-          !state.ingameMenuActive &&
-          !closeConfirmActive() &&
-          !inGameIdlePromptActive()
-        )
-          return;
-
-        dispatch(payload.action, 'pad');
-      },
-    );
-
-    const unlistenControllerCount = await useControllerCount({ actions });
-
-    const unlistenLifecycle = await useGameLifecycle({
-      state,
-      actions,
-      setGameStartedAt,
-      setPlayingMenuActive,
-      setPlayingSubView,
-      setCloseConfirmActive,
-      setInGameIdlePromptActive,
-      setIdleCountdownActive,
-      setIdlePromptOpenedOverMenu,
-      setClosingGame,
-      closedByIdle,
-      setClosedByIdle,
-      bumpLastInput: () => setLastInputAt(performance.now()),
-      refetchPlaytimes,
-      clearCloseTimeout: () => {
-        if (closeTimeout !== null) {
-          clearTimeout(closeTimeout);
-          closeTimeout = null;
-        }
-      },
-    });
-
-    const unlistenMqttState = await useMqttStateListeners({ state, actions });
-
-    // Idle-mode timer: ticks every 2 s and decides whether to fire the
-    // slideshow (no game running) or the in-game "still there?" prompt
-    // (game running). Centralised in `useIdleController`; everything it
-    // touches is exposed via the args below.
-    const stopIdleInterval = useIdleController({
-      state,
-      actions,
-      lastInputAt,
-      closeConfirmActive,
-      closingGame,
-      inGameIdlePromptActive,
-      idleCountdownActive,
-      gameStartedAt,
-      setIdleCountdownActive,
-      setInGameIdleFocusIndex,
-      setIdlePromptOpenedOverMenu,
-      setInGameIdlePromptActive,
-    });
-
+  onMount(() => {
+    // onCleanup must be registered synchronously - after the first await
+    // SolidJS has lost the reactive owner and the cleanup would never run
+    // (see the same hazard documented in SettingsMenu.tsx). Each listener /
+    // interval pushes its teardown as it is created; if the component is
+    // disposed while an awaited registration is still in flight, `register`
+    // tears it down immediately instead.
+    const cleanups: (() => void)[] = [];
+    let disposed = false;
     onCleanup(() => {
-      window.removeEventListener('keydown', handleKeyDown, { capture: true });
-      stopIdleInterval();
+      disposed = true;
+      for (const f of cleanups) f();
       if (closeTimeout !== null) {
         clearTimeout(closeTimeout);
         closeTimeout = null;
       }
-      unlistenInput();
-      unlistenControllerCount();
-      unlistenLifecycle();
-      unlistenMqttState();
     });
+    const register = (cleanup: () => void) => {
+      if (disposed) cleanup();
+      else cleanups.push(cleanup);
+    };
+
+    void (async () => {
+      try {
+        const [games, categories, uiConfig] = await Promise.all([
+          invoke<Game[]>('get_games'),
+          invoke<Category[]>('get_categories'),
+          invoke<UiConfig>('get_ui_config'),
+        ]);
+
+        actions.setData(games, categories);
+        actions.setUiConfig(uiConfig);
+        refetchPlaytimes();
+        await preloadImages(games);
+        actions.setView('main');
+      } catch (err) {
+        logError('Failed to load launcher data', err);
+      }
+
+      // Shared Konami sequence (keyboard keys are mapped to their controller-action equivalents)
+      const KONAMI: ControllerAction[] = [
+        'nav_up',
+        'nav_up',
+        'nav_down',
+        'nav_down',
+        'nav_left',
+        'nav_right',
+        'nav_left',
+        'nav_right',
+        'b',
+        'a',
+      ];
+      let konamiStep = 0;
+
+      function advanceKonami(action: ControllerAction): boolean {
+        if (action === KONAMI[konamiStep]) {
+          konamiStep++;
+          if (konamiStep === KONAMI.length) {
+            konamiStep = 0;
+            return true;
+          }
+        } else {
+          konamiStep = action === KONAMI[0] ? 1 : 0;
+        }
+        return false;
+      }
+
+      function startLaunchOrCountdown(game: Game) {
+        if (state.uiConfig.launchDelaySecs > 0) {
+          actions.setLaunchingGame(game);
+          invoke('notify_pre_launching', { gameId: game.id }).catch((err) =>
+            logError('notify_pre_launching failed', err),
+          );
+        } else {
+          actions.setLaunching(true);
+          invoke('launch_game', { id: game.id }).catch((err) =>
+            logError('launch_game failed', err),
+          );
+        }
+      }
+
+      function cancelPreLaunch() {
+        actions.setLaunchingGame(null);
+        invoke('cancel_pre_launching').catch((err) => logError('cancel_pre_launching failed', err));
+      }
+
+      // Build the dispatcher context once and reuse for every input event.
+      // The accessors close over the LauncherApp signals; the callbacks
+      // close over the in-onMount and module-level helpers above. Keeping
+      // the heavy dispatch logic in `lib/dispatchAction.ts` lets unit tests
+      // drive it with mock callbacks.
+      const dispatchCtx: DispatchContext = {
+        state,
+        actions,
+        closeConfirmActive,
+        closeConfirmFocusIndex,
+        inGameIdlePromptActive,
+        inGameIdleFocusIndex,
+        idleCountdownActive,
+        playingMenuActive,
+        playingMenuIndex,
+        playingSubView,
+        idleDismissedAt,
+        idleDismissCooldownMs: IDLE_DISMISS_COOLDOWN_MS,
+        idleCurrentGameId,
+        playingPhase,
+        currentGame,
+        playingMenuItems,
+        setIdleDismissedAt,
+        setLastInputAt,
+        setCloseConfirmActive,
+        setCloseConfirmFocusIndex,
+        setInGameIdlePromptActive,
+        setInGameIdleFocusIndex,
+        setIdleCountdownActive,
+        setPlayingMenuActive,
+        setPlayingMenuIndex,
+        setPlayingSubView,
+        startLaunchOrCountdown,
+        cancelPreLaunch,
+        doCloseGame,
+        resolveIngameIdlePrompt,
+        returnToGame,
+        handlePlayingMenuItem,
+        advanceKonami,
+        openSettingsAt: setSettingsInitialSubView,
+      };
+
+      const dispatch = (action: ControllerAction, source: 'kb' | 'pad') =>
+        dispatchAction(action, source, dispatchCtx);
+
+      // Keyboard → ControllerAction map. Tab is handled separately because key
+      // maps can't represent the Shift modifier (Shift+Tab → lb, Tab → rb).
+      // 'a' and 'b' lowercase are intentionally absent: they're konami-only on
+      // the keyboard and must not trigger the launch / cancel actions.
+      const KB_TO_ACTION: Partial<Record<string, ControllerAction>> = {
+        ArrowLeft: 'nav_left',
+        ArrowRight: 'nav_right',
+        ArrowUp: 'nav_up',
+        ArrowDown: 'nav_down',
+        Enter: 'a',
+        ' ': 'x',
+        Escape: 'y',
+        Backspace: 'b',
+      };
+
+      // Keys that don't map to a dispatched action but should still advance the
+      // konami sequence (preserves the legacy keyboard behaviour where pressing
+      // 'a' / 'b' silently advances konami without launching a game).
+      const KB_KONAMI_ONLY: Partial<Record<string, ControllerAction>> = {
+        a: 'a',
+        b: 'b',
+      };
+
+      // Keys whose default browser action must be suppressed (arrow scroll,
+      // space scroll, Tab focus traversal).
+      const KB_PREVENT_DEFAULT = new Set<string>([
+        'ArrowLeft',
+        'ArrowRight',
+        'ArrowUp',
+        'ArrowDown',
+        ' ',
+      ]);
+
+      const handleKeyDown = (e: KeyboardEvent) => {
+        // Lock is the most-restrictive gate: when the launcher is locked
+        // we want absolutely no input to be observable - not idle dismiss,
+        // not easter-egg dismiss, not the lastInputAt bump (which could
+        // mask "lock fired while user happened to be pressing keys" as a
+        // valid wake event). Just drop the event entirely.
+        if (state.locked) {
+          e.preventDefault();
+          return;
+        }
+
+        // Bump activity timestamp BEFORE any gating, so even ignored inputs
+        // count for the idle-mode timer (matches screensaver behaviour).
+        setLastInputAt(performance.now());
+
+        // Idle overlay dismissal: any key dismisses it and is then swallowed.
+        // This sits above the easter-egg gate so the screensaver wakes the
+        // launcher reliably regardless of what view we left it on. We also
+        // start the post-dismiss cooldown so the next keys are ignored, and
+        // hand the user the game that was on screen at the moment of dismissal.
+        if (state.idleActive) {
+          e.preventDefault();
+          dismissIdleOverlay();
+          return;
+        }
+
+        if (Date.now() - idleDismissedAt() < IDLE_DISMISS_COOLDOWN_MS) {
+          e.preventDefault();
+          return;
+        }
+
+        // Easter-egg overlay: only Escape/Backspace (the keyboard equivalent
+        // of B) dismisses. Every other key is swallowed so accidental
+        // presses don't kick the user out while they're rotating the model.
+        if (state.view === 'easter-egg') {
+          if (e.key === 'Escape' || e.key === 'Backspace') {
+            actions.setView('main');
+          }
+          e.preventDefault();
+          return;
+        }
+
+        // During gameplay the launcher has no OS focus - but the in-game idle
+        // prompt and the in-game menu overlay both re-focus it, so allow
+        // keyboard input through specifically for those overlays.
+        if (
+          state.gameRunning &&
+          !inGameIdlePromptActive() &&
+          !state.ingameMenuActive &&
+          !closeConfirmActive()
+        )
+          return;
+        if (state.launching) return;
+        if (closingGame()) return;
+
+        // SettingsMenu owns the keyboard while it is open: it registers its
+        // own capture-phase keydown listener covering every key it handles.
+        // Dispatching here too would double-fire each action (both listeners
+        // sit on `window` in the capture phase, and stopPropagation() can't
+        // suppress a same-phase listener on the same target) - e.g. Enter on
+        // the shutdown confirm would invoke system_shutdown twice. Tab and
+        // Space still need their browser defaults swallowed here, otherwise
+        // Tab walks WebKit focus across the real <button> elements behind
+        // the overlay and Enter/Space could activate them.
+        if (state.view === 'settings') {
+          if (e.code === 'Tab' || KB_PREVENT_DEFAULT.has(e.key)) e.preventDefault();
+          return;
+        }
+
+        const ko = KB_KONAMI_ONLY[e.key];
+        if (ko !== undefined) {
+          if (advanceKonami(ko)) actions.setView('easter-egg');
+          return;
+        }
+
+        if (e.code === 'Tab') {
+          e.preventDefault();
+          e.stopPropagation();
+          dispatch(e.shiftKey ? 'lb' : 'rb', 'kb');
+          return;
+        }
+
+        const action = KB_TO_ACTION[e.key];
+        if (action === undefined) return;
+
+        if (KB_PREVENT_DEFAULT.has(e.key)) e.preventDefault();
+        dispatch(action, 'kb');
+      };
+      window.addEventListener('keydown', handleKeyDown, { capture: true });
+      register(() => window.removeEventListener('keydown', handleKeyDown, { capture: true }));
+
+      // Controller input
+      const unlistenInput = await listen<ControllerInputPayload>(
+        'controller_input',
+        ({ payload }) => {
+          // Lock is the most-restrictive gate - when the launcher is
+          // locked, swallow every controller event silently. We also skip
+          // the lastInputAt bump so the locked window doesn't accidentally
+          // count as activity for the idle timer (which is gated by lock
+          // anyway, but symmetry helps).
+          if (state.locked) return;
+
+          // Bump activity timestamp BEFORE any gating, so even ignored controller
+          // inputs reset the idle timer.
+          setLastInputAt(performance.now());
+
+          // Idle overlay dismissal: any controller input dismisses it and is
+          // then swallowed (acts like a screensaver wake-up press). The
+          // cooldown timestamp is set here too so the next inputs are ignored.
+          // We also navigate the carousel to whichever game was on screen.
+          if (state.idleActive) {
+            dismissIdleOverlay();
+            return;
+          }
+
+          if (Date.now() - idleDismissedAt() < IDLE_DISMISS_COOLDOWN_MS) {
+            return;
+          }
+
+          // Ignore inputs when this window isn't focused (e.g. user alt-tabbed, ingame menu is open)
+          // Exception: while a game is running the launcher window has no OS focus,
+          // but we still need the 'home' action to reach us so the in-game menu can be opened.
+          if (import.meta.env.DEV) {
+            log.debug(
+              `[input] ${payload.action} hasFocus=${document.hasFocus()} gameRunning=${state.gameRunning} ingameMenuActive=${state.ingameMenuActive} closingGame=${closingGame()} closeConfirmActive=${closeConfirmActive()}`,
+            );
+          }
+
+          if (!document.hasFocus() && !state.gameRunning) return;
+          if (state.launching) return;
+          if (closingGame()) return;
+
+          // While a game is running but the launcher isn't focused (the game
+          // window has OS focus), only `home` is allowed - it's the wake
+          // signal that pauses the game and brings the launcher forward.
+          // Everything else MUST be blocked here, even when stale frontend
+          // flags (`ingameMenuActive`, `closeConfirmActive`, …) still claim
+          // the launcher's menu is up. Otherwise controller events the user
+          // is sending TO THE GAME also fire actions on a menu they can't
+          // see, which is the bug being fixed.
+          if (state.gameRunning && !document.hasFocus() && payload.action !== 'home') return;
+
+          // While a game is running and the launcher IS focused, only 'home'
+          // and the active modals are meaningful. The dispatcher handles
+          // the modal cases internally; the in-game idle prompt is one of
+          // those modals - when it's active we want every controller input
+          // to reach the dispatcher.
+          if (
+            state.gameRunning &&
+            payload.action !== 'home' &&
+            !state.ingameMenuActive &&
+            !closeConfirmActive() &&
+            !inGameIdlePromptActive()
+          )
+            return;
+
+          dispatch(payload.action, 'pad');
+        },
+      );
+      register(unlistenInput);
+
+      register(await useControllerCount({ actions }));
+
+      const unlistenLifecycle = await useGameLifecycle({
+        state,
+        actions,
+        setGameStartedAt,
+        setPlayingMenuActive,
+        setPlayingSubView,
+        setCloseConfirmActive,
+        setInGameIdlePromptActive,
+        setIdleCountdownActive,
+        setIdlePromptOpenedOverMenu,
+        setClosingGame,
+        closedByIdle,
+        setClosedByIdle,
+        bumpLastInput: () => setLastInputAt(performance.now()),
+        refetchPlaytimes,
+        clearCloseTimeout: () => {
+          if (closeTimeout !== null) {
+            clearTimeout(closeTimeout);
+            closeTimeout = null;
+          }
+        },
+      });
+      register(unlistenLifecycle);
+
+      register(await useMqttStateListeners({ state, actions }));
+
+      // Idle-mode timer: ticks every 2 s and decides whether to fire the
+      // slideshow (no game running) or the in-game "still there?" prompt
+      // (game running). Centralised in `useIdleController`; everything it
+      // touches is exposed via the args below.
+      const stopIdleInterval = useIdleController({
+        state,
+        actions,
+        lastInputAt,
+        closeConfirmActive,
+        closingGame,
+        inGameIdlePromptActive,
+        idleCountdownActive,
+        gameStartedAt,
+        setIdleCountdownActive,
+        setInGameIdleFocusIndex,
+        setIdlePromptOpenedOverMenu,
+        setInGameIdlePromptActive,
+      });
+      register(stopIdleInterval);
+    })();
   });
 
   const backgroundUrl = createMemo(() => currentGame()?.backgroundUrl ?? '');
@@ -805,12 +833,11 @@ function LauncherApp() {
             idlePromptOpenedOverMenu() ? t('playing.returnToMenu') : t('idle.returnToGame')
           }
           /*
-           * User-initiated Close Game (mouse click on the danger button OR
-           * 'a' on focusIndex=0). They gave input, so we leave
-           * `closedByIdle` false and the post-game flow treats this like
-           * any normal close - the slideshow won't slam on, and the
-           * lastInputAt bump runs so a subsequent input doesn't get
-           * swallowed by the slideshow's wake-up cooldown.
+           * User-initiated Close Game ('a' on focusIndex=0). They gave
+           * input, so we leave `closedByIdle` false and the post-game flow
+           * treats this like any normal close - the slideshow won't slam
+           * on, and the lastInputAt bump runs so a subsequent input doesn't
+           * get swallowed by the slideshow's wake-up cooldown.
            */
           onClose={() => {
             setInGameIdlePromptActive(false);
@@ -850,15 +877,7 @@ function LauncherApp() {
           startDelaySecs={state.uiConfig.idleMode.startDelaySecs}
           bottomLabel={state.uiConfig.idleMode.bottomLabel}
           onSlideChange={(gameId) => setIdleCurrentGameId(gameId)}
-          onDismiss={(gameId) => {
-            actions.setIdleActive(false);
-            setIdleDismissedAt(Date.now());
-            setLastInputAt(performance.now());
-            // Drop the user back on the carousel pointing at whichever game
-            // happened to be on screen when they wake the launcher up. This
-            // turns the slideshow into a passive discovery surface.
-            if (gameId) actions.selectGameById(gameId);
-          }}
+          onDismiss={dismissIdleOverlay}
         />
       </Show>
 

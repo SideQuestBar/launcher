@@ -2,35 +2,55 @@
 use crate::types::LauncherStatus;
 use chrono::{DateTime, Utc};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
-/// Cross-thread launcher state used for MQTT publish payloads and action handlers.
-/// Each field is individually Arc<Mutex<_>> so threads lock only what they need.
+/// Minimum interval between MQTT publishes triggered purely by controller
+/// input. Status / lock / game changes always publish immediately; only the
+/// `last_input` bump is throttled - a held stick auto-repeats every 100 ms,
+/// which would otherwise produce ~10 full state publishes per second and,
+/// with the broker down, grow the publish queue without bound.
+const LAST_INPUT_PUBLISH_MIN_INTERVAL: Duration = Duration::from_secs(2);
+
+/// Cross-thread launcher state used for MQTT publish payloads and action
+/// handlers. The struct is shared as a single `Arc<SharedLauncherState>`;
+/// each field is its own `Mutex` so threads lock only what they need.
+///
+/// Ownership rules: commands.rs (frontend notifications) and the
+/// game-process watcher threads write `launcher_status` / `current_game_id`;
+/// the controller thread writes `last_input`; mqtt/actions.rs writes the
+/// lock / only-game / category / last-launch fields. The MQTT publish loop
+/// only ever reads. `GameProcessManager::game_running` is the source of
+/// truth for "is a game process alive" - `launcher_status` is the
+/// user-facing state machine layered on top and may briefly disagree during
+/// transitions.
 pub struct SharedLauncherState {
-    /// idle / menu / playing
-    pub launcher_status: Arc<Mutex<LauncherStatus>>,
+    /// Current top-level launcher state; see [`LauncherStatus`].
+    pub launcher_status: Mutex<LauncherStatus>,
     /// The currently selected game (menu) or running game (playing). None when idle.
-    pub current_game_id: Arc<Mutex<Option<String>>>,
+    pub current_game_id: Mutex<Option<String>>,
     /// Timestamp of last controller input received by the backend.
-    pub last_input: Arc<Mutex<DateTime<Utc>>>,
+    pub last_input: Mutex<DateTime<Utc>>,
     /// Whether the UI is locked (dark overlay, inputs ignored).
-    pub locked: Arc<Mutex<bool>>,
+    pub locked: Mutex<bool>,
     /// When Some(id), the carousel is restricted to that game only.
-    pub only_game_id: Arc<Mutex<Option<String>>>,
+    pub only_game_id: Mutex<Option<String>>,
     /// When Some(id), the carousel is restricted to games in that category
     /// and the category-cycle controls are hidden - the launcher behaves
     /// as if only that category exists. Cleared via `unlock_category` / an
     /// empty `lock_category` payload.
-    pub locked_category_id: Arc<Mutex<Option<String>>>,
+    pub locked_category_id: Mutex<Option<String>>,
     /// Last `launch_game` request received over MQTT. Set briefly during
     /// dispatch, then cleared so HA's launch-game select widget visually
     /// resets to blank - without this the widget stays "stuck" on the
     /// last-launched id and the user can't re-trigger the same game by
     /// reselecting it.
-    pub last_launch_request: Arc<Mutex<Option<String>>>,
+    pub last_launch_request: Mutex<Option<String>>,
     /// True while the idle screensaver / game slideshow is on screen.
-    pub slideshow_active: Arc<Mutex<bool>>,
+    pub slideshow_active: Mutex<bool>,
     /// True while the in-game "still there?" auto-close prompt is visible.
-    pub in_game_idle_prompt_active: Arc<Mutex<bool>>,
+    pub in_game_idle_prompt_active: Mutex<bool>,
+    /// Instant of the last publish triggered by [`Self::bump_last_input`].
+    last_input_published_at: Mutex<Option<Instant>>,
     /// Sending () here signals the MQTT thread to publish the current state immediately.
     pub publish_tx: std::sync::mpsc::Sender<()>,
 }
@@ -38,15 +58,16 @@ pub struct SharedLauncherState {
 impl SharedLauncherState {
     pub fn new(publish_tx: std::sync::mpsc::Sender<()>) -> Arc<Self> {
         Arc::new(Self {
-            launcher_status: Arc::new(Mutex::new(LauncherStatus::Idle)),
-            current_game_id: Arc::new(Mutex::new(None)),
-            last_input: Arc::new(Mutex::new(Utc::now())),
-            locked: Arc::new(Mutex::new(false)),
-            only_game_id: Arc::new(Mutex::new(None)),
-            locked_category_id: Arc::new(Mutex::new(None)),
-            last_launch_request: Arc::new(Mutex::new(None)),
-            slideshow_active: Arc::new(Mutex::new(false)),
-            in_game_idle_prompt_active: Arc::new(Mutex::new(false)),
+            launcher_status: Mutex::new(LauncherStatus::Idle),
+            current_game_id: Mutex::new(None),
+            last_input: Mutex::new(Utc::now()),
+            locked: Mutex::new(false),
+            only_game_id: Mutex::new(None),
+            locked_category_id: Mutex::new(None),
+            last_launch_request: Mutex::new(None),
+            slideshow_active: Mutex::new(false),
+            in_game_idle_prompt_active: Mutex::new(false),
+            last_input_published_at: Mutex::new(None),
             publish_tx,
         })
     }
@@ -54,6 +75,32 @@ impl SharedLauncherState {
     /// Signal the MQTT thread to publish the latest state snapshot.
     pub fn trigger_publish(&self) {
         let _ = self.publish_tx.send(());
+    }
+
+    /// Record a controller input timestamp and trigger a (throttled) MQTT
+    /// publish. The timestamp itself is always updated; only the publish is
+    /// rate-limited (see [`LAST_INPUT_PUBLISH_MIN_INTERVAL`]), so the
+    /// published `last_input` may lag real input by up to that interval.
+    pub fn bump_last_input(&self) {
+        if let Ok(mut t) = self.last_input.lock() {
+            *t = Utc::now();
+        } else {
+            log::warn!("mqtt_state: last_input mutex poisoned; skipping bump");
+        }
+        let should_publish = match self.last_input_published_at.lock() {
+            Ok(mut last) => {
+                if last.is_none_or(|i| i.elapsed() >= LAST_INPUT_PUBLISH_MIN_INTERVAL) {
+                    *last = Some(Instant::now());
+                    true
+                } else {
+                    false
+                }
+            }
+            Err(_) => false,
+        };
+        if should_publish {
+            self.trigger_publish();
+        }
     }
 
     /// Update only the launcher status, then trigger an MQTT publish.
@@ -68,6 +115,22 @@ impl SharedLauncherState {
     /// Update only the current game id, then trigger an MQTT publish.
     /// Poisoned-mutex errors are silently ignored (fire-and-forget).
     pub fn set_current_game(&self, game_id: Option<String>) {
+        if let Ok(mut g) = self.current_game_id.lock() {
+            *g = game_id;
+        }
+        self.trigger_publish();
+    }
+
+    /// Record the frontend's selected game, promoting Idle → Menu when a
+    /// selection arrives while idle. The read-check-write runs under a
+    /// single acquisition of the status lock so a concurrent status change
+    /// can't slip between the check and the promotion.
+    pub fn select_game(&self, game_id: Option<String>) {
+        if let Ok(mut s) = self.launcher_status.lock() {
+            if *s == LauncherStatus::Idle && game_id.is_some() {
+                *s = LauncherStatus::Menu;
+            }
+        }
         if let Ok(mut g) = self.current_game_id.lock() {
             *g = game_id;
         }
@@ -188,6 +251,44 @@ mod tests {
         assert_eq!(count_publishes(&rx), 1);
         s.set_in_game_idle_prompt_active(false);
         assert_eq!(count_publishes(&rx), 1);
+    }
+
+    #[test]
+    fn bump_last_input_throttles_publishes_but_always_updates_timestamp() {
+        let (s, rx) = fresh();
+        let before = *s.last_input.lock().unwrap();
+        s.bump_last_input();
+        assert_eq!(count_publishes(&rx), 1);
+        // Bumps inside the throttle window update the timestamp without
+        // triggering further publishes.
+        s.bump_last_input();
+        s.bump_last_input();
+        assert_eq!(count_publishes(&rx), 0);
+        assert!(*s.last_input.lock().unwrap() >= before);
+    }
+
+    #[test]
+    fn select_game_promotes_idle_to_menu_under_one_lock() {
+        let (s, rx) = fresh();
+        s.select_game(Some("celeste".into()));
+        assert_eq!(*s.launcher_status.lock().unwrap(), LauncherStatus::Menu);
+        assert_eq!(
+            s.current_game_id.lock().unwrap().as_deref(),
+            Some("celeste")
+        );
+        assert_eq!(count_publishes(&rx), 1);
+
+        // A selection while already in Menu (or Playing) must not demote
+        // or otherwise change the status.
+        s.set_status(LauncherStatus::Playing);
+        let _ = count_publishes(&rx);
+        s.select_game(Some("hk".into()));
+        assert_eq!(*s.launcher_status.lock().unwrap(), LauncherStatus::Playing);
+
+        // Clearing the selection while idle stays idle.
+        s.set_status(LauncherStatus::Idle);
+        s.select_game(None);
+        assert_eq!(*s.launcher_status.lock().unwrap(), LauncherStatus::Idle);
     }
 
     #[test]

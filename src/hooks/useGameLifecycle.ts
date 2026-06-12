@@ -109,7 +109,6 @@ export async function useGameLifecycle(args: UseGameLifecycleArgs): Promise<() =
     // Reset the session clock so the live playtime memo doesn't carry
     // forward into a subsequent session before `game_started` re-arms it.
     setGameStartedAt(0);
-    // Game session is over - the playing view is no longer meaningful.
     // Switch back to the main carousel so the user can pick the next one.
     if (state.view === 'playing') actions.setView('main');
 

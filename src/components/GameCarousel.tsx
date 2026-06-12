@@ -1,16 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import cx from 'clsx';
 import { createMemo, For, Show } from 'solid-js';
 import { useLauncherStore } from '../store';
 import s from './GameCarousel.module.css';
 
 export default function GameCarousel() {
   const [state, actions] = useLauncherStore();
-
-  const filteredGames = createMemo(() => {
-    if (state.onlyGameId !== null) return state.games.filter((g) => g.id === state.onlyGameId);
-    return state.games.filter((g) => g.categoryId === state.selectedCategoryId);
-  });
+  const filteredGames = actions.filteredGames;
 
   const translateX = createMemo(() => {
     const idx = state.selectedGameIndex;
@@ -34,9 +29,8 @@ export default function GameCarousel() {
               {(cat) => (
                 <button
                   type="button"
-                  class={cx(s.categoryTab, {
-                    [s.active]: state.selectedCategoryId === cat.id,
-                  })}
+                  class={s.categoryTab}
+                  classList={{ [s.active]: state.selectedCategoryId === cat.id }}
                   aria-pressed={state.selectedCategoryId === cat.id}
                   onClick={() => actions.setSelectedCategory(cat.id)}
                 >
@@ -53,9 +47,8 @@ export default function GameCarousel() {
               {(game, i) => (
                 <button
                   type="button"
-                  class={cx(s.carouselItem, {
-                    [s.selected]: i() === state.selectedGameIndex,
-                  })}
+                  class={s.carouselItem}
+                  classList={{ [s.selected]: i() === state.selectedGameIndex }}
                   onClick={() => actions.setSelectedGameIndex(i())}
                   aria-label={game.title}
                 >

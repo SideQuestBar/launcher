@@ -13,10 +13,15 @@ mqtt:
   qos: 1                       # optional, 0/1/2; default 1
   discovery: false             # optional, publish Home Assistant discovery on connect
   discovery_prefix: "homeassistant"  # optional, only used when discovery: true
-  allow_system_actions: true   # optional, honour restart/reboot/shutdown commands
+  allow_system_actions: false  # optional, honour restart/reboot/shutdown commands (default false)
+  tls:                         # optional, TLS for the broker connection
+    enabled: true              # switch `port` too - brokers conventionally use 8883 for TLS
+    ca_cert: ~/certs/mqtt-ca.pem  # PEM CA bundle used to verify the broker (required)
 ```
 
 The `machine_id` defaults to the system hostname when not set. All topics are namespaced under `<topic_prefix>/<machine_id>/…`.
+
+> **Security:** without `tls`, credentials and all traffic travel in cleartext - enable TLS or stay on a trusted network. `allow_system_actions` is opt-in (default `false`); once enabled, anyone who can publish to the broker can shut down or reboot the machine. See [SECURITY.md](../SECURITY.md) and the [security notes](#security-notes) below.
 
 ---
 
@@ -47,7 +52,7 @@ gamestation/cab-01/availability  →  "online"  | "offline"
 
 ## State payload
 
-The launcher publishes its state to the state topic whenever it changes. Messages are published with `QoS 1` and the **retained** flag set, so a new subscriber immediately receives the current state. All field names are `snake_case`.
+The launcher publishes its state to the state topic whenever it changes. Messages are published with the configured `mqtt.qos` (default `1`) and the **retained** flag set, so a new subscriber immediately receives the current state. All field names are `snake_case`.
 
 ```json
 {
@@ -67,7 +72,7 @@ The launcher publishes its state to the state topic whenever it changes. Message
 |---|---|---|---|
 | `state` | string | see table below | Current launcher status |
 | `game` | string \| null | game `id` or `null` | Currently selected or running game |
-| `last_input` | string | ISO 8601 UTC | Timestamp of the last controller or keyboard input |
+| `last_input` | string | ISO 8601 UTC | Timestamp of the last controller or keyboard input. Input-driven publishes are throttled to one per ~2 s, so this can lag real input by up to that interval |
 | `locked` | boolean | - | Whether user input is locked |
 | `only_game` | string \| null | game `id` or `null` | Active single-game restriction |
 | `locked_category` | string \| null | category `id` or `null` | When set, the launcher hides the category-cycle controls and only shows games in this category |
@@ -111,12 +116,12 @@ Send the payload directly to a dedicated per-command topic:
 
 | Topic | Payload | Description |
 |---|---|---|
-| `<prefix>/<machine_id>/cmd/lock` | (ignored) | Toggle UI lock |
+| `<prefix>/<machine_id>/cmd/lock` | (ignored) | Toggle UI lock. Alias: `lock_toggle` |
 | `<prefix>/<machine_id>/locked/set` | `ON` / `OFF` (or `true`/`false`) | Set UI lock to a specific state (HA switch convention) |
 | `<prefix>/<machine_id>/cmd/launch_game` | `<game_id>` (plain string) or `{"gameId":"…"}` | Launch a game |
 | `<prefix>/<machine_id>/cmd/close_game` | (ignored) | Stop the running game |
 | `<prefix>/<machine_id>/cmd/only_game` | `<game_id>` or empty / `all` / `reset` / `clear` / `none` | Set or clear the only-game restriction. Sending the same id again toggles off; sending one of the sentinel words clears explicitly. Unknown game ids are rejected with `cmd_result.ok=false` |
-| `<prefix>/<machine_id>/cmd/clear_only_game` | (ignored) | Explicit reset - clears the only-game restriction unconditionally. Equivalent to publishing an empty payload to `cmd/only_game`, but easier to wire as an HA `button` |
+| `<prefix>/<machine_id>/cmd/clear_only_game` | (ignored) | Explicit reset - clears the only-game restriction unconditionally. Equivalent to publishing an empty payload to `cmd/only_game`, but easier to wire as an HA `button`. Alias: `reset_only_game` |
 | `<prefix>/<machine_id>/cmd/lock_category` | `<category_id>` or empty / `all` / `reset` / `clear` / `none` | Lock the launcher to a single category - hides the category-cycle controls and the category tab strip, keeps only games in that category visible. Same toggle-off + sentinel-clear semantics as `only_game`. Unknown category ids are rejected |
 | `<prefix>/<machine_id>/cmd/unlock_category` | (ignored) | Explicit reset - clears the locked category. Alias: `clear_locked_category` |
 | `<prefix>/<machine_id>/cmd/easter_egg` | (ignored) | Open the easter-egg overlay |
@@ -151,7 +156,7 @@ When `discovery: true`, the launcher publishes a set of MQTT-Discovery configs o
 - **Sensor** `Current game`, `Only-game restriction`, `Last input` (timestamp device class)
 - **Binary sensor** `Slideshow active`, `In-game idle prompt`
 - **Switch** `Lock UI` (uses the `locked/set` topic)
-- **Buttons** `Close game`, `Reset only-game (show all)`, `Unlock category`, plus `Restart launcher` / `Reboot system` / `Shutdown system` (only if `allow_system_actions: true`)
+- **Buttons** `Close game`, `Easter egg`, `Start slideshow`, `Reset only-game (show all)`, `Unlock category`, plus `Restart launcher` / `Reboot system` / `Shutdown system` (only if `allow_system_actions: true`)
 - **Select** `Launch game` - pick any configured game ID and HA sends it on the launch command topic; the widget snaps back to the empty option as soon as the launcher dispatches the launch
 - **Select** `Only-game` - same, plus an empty option to clear the restriction
 - **Select** `Locked category` - pick a configured category to lock the launcher to it, or the empty option to unlock
@@ -276,7 +281,7 @@ When `locked_category` is set to a category ID:
 
 ## Connection, reconnect and backoff
 
-The MQTT client connects at startup if configured. On the underlying eventloop's first reconnect attempts, the launcher logs the error and sleeps with exponential backoff (1, 2, 4, 8, … capped at 60s). Subsequent identical errors are not logged on every iteration to avoid log spam.
+The MQTT client connects at startup if configured. On the underlying connection's first reconnect attempts, the launcher logs the error and sleeps with exponential backoff (2, 4, 8, 16, 32, then capped at 60s). Subsequent identical errors are not logged on every iteration to avoid log spam.
 
 On every successful connection (CONNACK):
 
@@ -291,6 +296,6 @@ Subscriptions are re-established on every reconnect (the client uses MQTT's defa
 
 ## Security notes
 
-- `allow_system_actions: false` blocks `restart`, `reboot`, and `shutdown` regardless of how they are received (per-command topic or HA button). Setting this to `false` is recommended on cabs reachable from broker accounts you don't fully trust.
-- Username/password is sent in plaintext over MQTT unless TLS is configured at the broker level. (TLS support inside the launcher is not yet implemented.)
+- `allow_system_actions` defaults to `false`, which blocks `restart`, `reboot`, and `shutdown` regardless of how they are received (per-command topic or HA button). Only enable it if every account on the broker is trusted with power control of the machine.
+- Username/password travel in plaintext unless TLS is enabled. Set `mqtt.tls.enabled: true` with a `ca_cert` PEM bundle (the broker's CA, e.g. your local Mosquitto CA) to encrypt the connection; the launcher refuses to start an unverifiable TLS session rather than silently fall back to plain TCP.
 - Setting only `username` without `password` (or vice versa) is silently ignored; the launcher logs a warning at startup so you can spot the misconfiguration.

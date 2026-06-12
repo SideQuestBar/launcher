@@ -24,7 +24,7 @@ import { logError } from '../lib/log';
 import { renderMarkdown } from '../lib/markdown';
 import { consumeSettingsInitialSubView, registerSettingsInputHandler } from '../settingsEvents';
 import { useLauncherStore } from '../store';
-import type { LicensesData, UiConfig } from '../types';
+import type { LicensesData } from '../types';
 import ControlHint from './ControlHint';
 import s from './SettingsMenu.module.css';
 
@@ -85,33 +85,6 @@ export default function SettingsMenu() {
   const [licensesData, setLicensesData] = createSignal<LicensesData | null>(null);
   const [licensesError, setLicensesError] = createSignal(false);
   const [version, setVersion] = createSignal('');
-  const [uiConfig, setUiConfig] = createSignal<UiConfig>({
-    languages: null,
-    allowVolumeControl: true,
-    allowRestart: true,
-    allowRestartLauncher: true,
-    allowShutdown: true,
-    enableProfiles: false,
-    showClock: false,
-    timeFormat: '24h',
-    uiScale: 1,
-    launchDelaySecs: 0,
-    enablePlaytimeTracking: false,
-    idleMode: {
-      idleTimeoutSecs: 0,
-      startDelaySecs: 0,
-      slideDurationSecs: 30,
-      bottomLabel: '',
-      autoCloseCountdownSecs: 120,
-      postLaunchGraceSecs: 300,
-    },
-    inGameMenu: {
-      showSettings: true,
-      showHelp: true,
-      showAboutGame: true,
-    },
-    notch: null,
-  });
 
   let scrollRef: HTMLDivElement | undefined;
   const setScrollRef = (el: HTMLDivElement) => {
@@ -119,14 +92,13 @@ export default function SettingsMenu() {
   };
 
   const availableLangs = createMemo(() => {
-    const cfg = uiConfig();
-    if (!cfg.languages) return ALL_LANGUAGES;
-    const allowed = cfg.languages;
+    const allowed = state.uiConfig.languages;
+    if (!allowed) return ALL_LANGUAGES;
     return ALL_LANGUAGES.filter((l) => allowed.includes(l.code));
   });
 
   const menuItems = createMemo<MenuItem[]>(() => {
-    const cfg = uiConfig();
+    const cfg = state.uiConfig;
     const items: MenuItem[] = [
       {
         id: 'help',
@@ -240,7 +212,7 @@ export default function SettingsMenu() {
    */
   const prefsList = createMemo<PrefKey[]>(() => {
     const items: PrefKey[] = ['lang'];
-    if (uiConfig().allowVolumeControl) items.push('volume');
+    if (state.uiConfig.allowVolumeControl) items.push('volume');
     items.push('vibration');
     return items;
   });
@@ -341,7 +313,9 @@ export default function SettingsMenu() {
           e.stopPropagation();
           scrollContent(1);
           break;
+        // Space mirrors the controller X button (App.tsx maps ' ' → 'x').
         case 'x':
+        case ' ':
           if (sv === 'about') {
             e.preventDefault();
             e.stopPropagation();
@@ -502,37 +476,8 @@ export default function SettingsMenu() {
       unregisterController();
     });
 
-    const defaultConfig: UiConfig = {
-      languages: null,
-      allowVolumeControl: true,
-      allowRestart: true,
-      allowRestartLauncher: true,
-      allowShutdown: true,
-      enableProfiles: false,
-      showClock: false,
-      timeFormat: '24h',
-      uiScale: 1,
-      launchDelaySecs: 0,
-      enablePlaytimeTracking: false,
-      idleMode: {
-        idleTimeoutSecs: 0,
-        startDelaySecs: 0,
-        slideDurationSecs: 30,
-        bottomLabel: '',
-        autoCloseCountdownSecs: 120,
-        postLaunchGraceSecs: 300,
-      },
-      inGameMenu: {
-        showSettings: true,
-        showHelp: true,
-        showAboutGame: true,
-      },
-      notch: null,
-    };
-
     void (async () => {
-      const [cfg, helpContent, licensesContent, vol, ver, backendVibration] = await Promise.all([
-        invoke<UiConfig>('get_ui_config').catch(() => defaultConfig),
+      const [helpContent, licensesContent, vol, ver, backendVibration] = await Promise.all([
         invoke<string>('get_help_content', { locale: currentLocale() }).catch(() => ''),
         invoke<string>('get_licenses_content').catch(() => ''),
         invoke<number>('get_volume').catch(() => 50),
@@ -540,7 +485,6 @@ export default function SettingsMenu() {
         invoke<boolean>('get_vibration_enabled').catch(() => true),
       ]);
 
-      setUiConfig(cfg);
       setHelpHtml(renderMarkdown(helpContent));
       try {
         setLicensesData(licensesContent ? (JSON.parse(licensesContent) as LicensesData) : null);
@@ -552,10 +496,7 @@ export default function SettingsMenu() {
       setVolume(vol);
 
       const savedLang = localStorage.getItem('lang') ?? 'en';
-      const langs = cfg.languages
-        ? ALL_LANGUAGES.filter((l) => cfg.languages?.includes(l.code) ?? false)
-        : ALL_LANGUAGES;
-      const savedIdx = langs.findIndex((l) => l.code === savedLang);
+      const savedIdx = availableLangs().findIndex((l) => l.code === savedLang);
       if (savedIdx >= 0) setLangIndex(savedIdx);
 
       // Vibration: localStorage takes precedence over the backend's

@@ -57,12 +57,10 @@ impl ActionEffects for RealActionEffects {
     }
 }
 
-/// Records every method invocation against itself. Used by tests that want
-/// to verify `mqtt::dispatch_action` selects the right side-effect for a
-/// given action verb without rebooting the test runner. Public so tests in
-/// `mqtt/actions.rs` (sibling module) and downstream integration suites can
-/// share the same fake - kept behind `#[cfg(test)]` so it never reaches a
-/// production binary.
+/// Records every method invocation against itself - a test-only fake for
+/// unit tests in this crate, letting them assert which side-effect was
+/// selected without rebooting the test runner. Kept behind `#[cfg(test)]`
+/// so it never reaches a production binary.
 #[cfg(test)]
 #[derive(Default)]
 pub struct RecordingEffects {

@@ -133,7 +133,21 @@ fn kwin_run_script(body: &str) {
         .map(|d| format!("{d}/.sidequest-kwin-focus-{suffix}.js"))
         .unwrap_or_else(|_| format!("/tmp/.sidequest-kwin-focus-{suffix}.js"));
 
-    if std::fs::write(&tmp, body).is_err() {
+    // `create_new` + 0600 instead of `fs::write`: in the world-writable /tmp
+    // fallback a pre-planted symlink or file at a predicted name could
+    // otherwise redirect the write (and KWin would then execute attacker JS
+    // as this user). Unlink first so a leftover from a crashed run doesn't
+    // wedge focus forever; `create_new` still fails closed on a race.
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let _ = std::fs::remove_file(&tmp);
+    let written = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&tmp)
+        .and_then(|mut f| f.write_all(body.as_bytes()));
+    if written.is_err() {
         log::warn!("kwin_run_script: failed to write {tmp}");
         return;
     }
