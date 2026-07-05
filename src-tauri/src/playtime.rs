@@ -72,7 +72,6 @@ impl PlaytimeStore {
     }
 
     /// Returns the total seconds played for `game_id`, or 0 if unknown.
-    #[allow(dead_code)]
     pub fn total(&self, game_id: &str) -> u64 {
         self.totals
             .lock()

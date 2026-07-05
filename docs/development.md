@@ -65,7 +65,7 @@ Bypass once for WIP commits with `git commit --no-verify`.
 | `bun run lint` | Lint TypeScript / SolidJS (Biome, no fixes) |
 | `bun run lint:fix` | Lint and auto-fix with Biome |
 | `bun run typecheck` | TypeScript type-check without emitting (`tsc --noEmit`) |
-| `bun run test` | Run the Vitest suite (frontend) |
+| `bun run test:unit` | Run the Vitest suite (frontend) |
 | `bun run test:coverage` | Run tests with coverage |
 | `bun run i18n:countries` | Regenerate `src/i18n/countries-*.ts` |
 | `bun run i18n:check` | Assert key parity across `en.ts`, `de.ts`, `fr.ts` |

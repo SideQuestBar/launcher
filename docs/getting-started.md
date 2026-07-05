@@ -123,7 +123,7 @@ The example file is annotated and covers every option. The full reference (every
 
 ### Minimum viable config
 
-A working `config.yaml` only needs **`categories`** and **`games`** - everything else is optional. The smallest sensible file looks like:
+A working `config.yaml` only needs **`categories`** and **`games`** - all other top-level sections are optional. Each game entry does have a few required metadata fields (`developer`, `players`, `country`, `releaseDate`, and at least one `description` paragraph). The smallest sensible file looks like:
 
 ```yaml
 categories:
@@ -135,6 +135,12 @@ games:
   - id: celeste
     title: Celeste
     categoryId: indie
+    developer: "Maddy Makes Games"
+    players: "1"
+    country: CA
+    releaseDate: "2018"
+    description:
+      - "A tight precision platformer about climbing a mountain."
     launcher:
       type: steam
       appId: 504230
@@ -178,7 +184,9 @@ The launcher reconciles `~/.config/autostart/*.desktop` on every boot, so flippi
 
 ## 4. Adding games
 
-Every game lives under the top-level `games:` list and points at a category. The shape of the `launcher:` block depends on what kind of game it is. There are five types: `steam`, `executable`, `proton`, `pcsx2`, `duckstation`. The full reference is [docs/game-launchers.md](game-launchers.md); the four types you'll use most often are below.
+Every game lives under the top-level `games:` list and points at a category. The shape of the `launcher:` block depends on what kind of game it is. There are five types: `steam`, `executable`, `proton`, `pcsx2`, `duckstation`. The full reference is [docs/game-launchers.md](game-launchers.md); each type is shown below.
+
+> The snippets below focus on the `launcher:` block - remember that every entry also needs the required metadata fields from the minimum viable config above (`developer`, `players`, `country`, `releaseDate`, `description`).
 
 ### 4a. Steam games
 
@@ -282,6 +290,7 @@ runners:
     type: duckstation
     isoPath: /media/games/crash-bandicoot.bin
     # extraArgs:        # uncomment to override the global defaults
+    #   - "-batch"
     #   - "-fullscreen"
 ```
 
@@ -292,6 +301,7 @@ runners:
   duckstation:
     appImage: ~/.local/bin/DuckStation.AppImage   # or `duckstation-qt` if on PATH
     defaultArgs:
+      - "-batch"        # exit DuckStation when the game powers off so the launcher regains focus
       - "-fullscreen"
 ```
 
@@ -371,8 +381,10 @@ Almost identical to PCSX2.
      duckstation:
        appImage: ~/.local/bin/DuckStation.AppImage
        defaultArgs:
+         - "-batch"
          - "-fullscreen"
    ```
+   `-batch` makes DuckStation quit when the game is powered off, so the launcher regains focus instead of DuckStation sitting on its own UI.
 6. **Smoke-test** from the carousel.
 
 The launcher accepts `.bin`, `.cue`, `.iso`, `.chd`, and `.img` - anything DuckStation itself accepts as a command-line argument.

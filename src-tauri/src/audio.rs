@@ -10,6 +10,12 @@ pub fn get_sink_volume() -> Result<u32, LauncherError> {
     let output = std::process::Command::new("pactl")
         .args(["get-sink-volume", "@DEFAULT_SINK@"])
         .output()?;
+    if !output.status.success() {
+        return Err(LauncherError::Other(format!(
+            "pactl get-sink-volume exited with status {}",
+            output.status
+        )));
+    }
     let stdout = String::from_utf8_lossy(&output.stdout);
     parse_pactl_volume(&stdout).ok_or_else(|| {
         LauncherError::Other(format!(

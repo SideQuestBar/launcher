@@ -387,11 +387,9 @@ pub fn run() {
             commands::get_vibration_enabled,
             commands::set_vibration_enabled,
             commands::set_vibration_suppressed,
-            // ── Debug-only E2E hooks (stripped from release builds) ──────
+            // ── Debug-only inspection hook (stripped from release builds) ──
             #[cfg(debug_assertions)]
             commands::_test_inspect_state,
-            #[cfg(debug_assertions)]
-            commands::_test_emit_controller_action,
         ])
         .setup(move |app| {
             // Tauri's resolved appdata path will usually match

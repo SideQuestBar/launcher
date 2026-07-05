@@ -12,16 +12,16 @@
 //! processes and read `/proc`; parallel execution makes assertions about
 //! "exactly the children we just spawned" less stable.
 
+use sidequest_launcher_lib::game_process::kill_steam_app;
 use sidequest_launcher_lib::proc::{
-    all_descendants, find_children, find_process_by_cmdline, find_processes_by_cmdline,
-    process_exists, LinuxProcSource,
+    all_descendants, find_process_by_cmdline, find_processes_by_cmdline, process_exists,
+    LinuxProcSource,
 };
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-/// Sleeper child that prints a marker to stderr and then `sleep`s for a
-/// while. Used so we have a process whose cmdline we can deterministically
-/// match against in `/proc/<pid>/cmdline`.
+/// Long-lived sleeper child carrying a unique marker in its argv, so the
+/// test can deterministically match it in `/proc/<pid>/cmdline`.
 struct Sleeper {
     child: Child,
 }
@@ -35,9 +35,7 @@ impl Sleeper {
         // shell - at which point the comment (and the marker) are gone.
         //
         // Python doesn't do that optimisation, accepts arbitrary trailing
-        // argv items, and is on every test machine that runs the rest of
-        // this suite (we already require python3 for the E2E gamepad
-        // daemon).
+        // argv items, and is present on any machine that runs this suite.
         let child = Command::new("python3")
             .arg("-c")
             .arg("import sys, time; time.sleep(30)")
@@ -119,8 +117,9 @@ fn find_processes_by_cmdline_returns_all_matches() {
     std::thread::sleep(Duration::from_millis(100));
 
     let matches = find_processes_by_cmdline(&src, &marker);
-    // At least 2 (one per sleeper). The sh wrapper may double-count
-    // depending on how quickly exec() replaces the cmdline, so we use ≥2.
+    // ≥2 rather than ==2 (one per sleeper): a fork caught mid-flight by the
+    // /proc scan could briefly produce an extra match, and that shouldn't
+    // flake the test.
     assert!(
         matches.len() >= 2,
         "expected ≥2 matches for marker {marker:?}, got {matches:?}"
@@ -143,9 +142,9 @@ fn all_descendants_includes_root() {
 // than `child.wait()` which would block. clippy::zombie_processes is the
 // right concern in production code, but not here.
 #[allow(clippy::zombie_processes)]
-fn find_children_walks_real_proc() {
+fn descendant_walk_covers_real_proc_parent_child() {
     // Spawn `sh -c "sleep 30 & wait"` so we have a real parent/child
-    // relationship in /proc. find_children should report the inner sleep.
+    // relationship in /proc; the descendant walk should report the inner sleep.
     let child = Command::new("sh")
         .arg("-c")
         .arg("exec sh -c 'sleep 30 & wait' >/dev/null 2>&1")
@@ -164,11 +163,59 @@ fn find_children_walks_real_proc() {
     let _ = Command::new("kill")
         .args(["-9", &parent_pid.to_string()])
         .output();
-    // Also try to reap.
-    let _ = find_children(&src, parent_pid);
 
     assert!(
         !descendants.is_empty(),
         "expected at least the root in descendants, got {descendants:?}"
     );
+}
+
+#[test]
+// INT-14: kill_steam_app must not block its caller for the SIGKILL grace
+// period (it runs on Tauri command handlers and the MQTT network thread),
+// while the deferred escalation still reaps processes that ignore SIGTERM.
+fn kill_steam_app_returns_fast_and_still_escalates_to_sigkill() {
+    // Fake AppId derived from our PID so the cmdline sweep only ever matches
+    // this test's sleeper, even across parallel test runs.
+    let app_id = 4_000_000_000u64 + u64::from(std::process::id());
+    let mut child = Command::new("python3")
+        .arg("-c")
+        .arg("import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(30)")
+        .arg(format!("AppId={app_id}"))
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn python3 sleeper");
+    let pid = child.id();
+    // Wait for python to install the SIGTERM handler (and for /proc to
+    // populate) - sweeping earlier would let the SIGTERM pass through and
+    // void the escalation half of the test.
+    std::thread::sleep(Duration::from_millis(500));
+
+    let src = LinuxProcSource;
+    let start = Instant::now();
+    kill_steam_app(app_id);
+    let elapsed = start.elapsed();
+
+    let survived_term = process_exists(&src, pid);
+
+    // The sleeper ignores SIGTERM, so only the deferred SIGKILL (3 s grace)
+    // can reap it.
+    let deadline = Instant::now() + Duration::from_secs(6);
+    while child.try_wait().expect("try_wait sleeper").is_none() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let reaped = child.try_wait().expect("try_wait sleeper").is_some();
+    // Always clean up before asserting so a failure doesn't leak the child.
+    if !reaped {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+
+    assert!(
+        elapsed < Duration::from_secs(2),
+        "kill_steam_app should return before the 3 s grace period, took {elapsed:?}"
+    );
+    assert!(survived_term, "sleeper should survive the SIGTERM pass");
+    assert!(reaped, "sleeper should be SIGKILLed by the deferred pass");
 }

@@ -9,7 +9,7 @@
  *
  * Tests construct a `DispatchContext` with stub accessors and `mock()`'d
  * callbacks, then assert on which callbacks fire for each `(action, view)`
- * input pair. See `docs/TEST_PLAN.md` § 3 for the matrix.
+ * input pair. See `dispatchAction.test.ts` for the matrix.
  */
 
 import type { PlayingMenuItem } from '../components/PlayingView';

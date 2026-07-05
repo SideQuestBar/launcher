@@ -20,7 +20,9 @@ Built with [Tauri](https://tauri.app), [SolidJS](https://solidjs.com), and Rust.
 - **MQTT integration** - You can allow the launcher to publish states and receives commands from an MQTT server, allowing you to monitor and control the launcher and machine. It is also possible to set up auto-discovery for Home Assistant.
 - **Per-game playtime tracking** - Displays total and session playtime for games. 
 - **Lock/Launch/Close actions** - Via MQTT, it's possible to lock the launcher, launch a game or close it.
-- **Single-game (`only_game`) or Single-category (`only-category`) mode** - Ideal for showcases, you can lock the launcher down to display a single game or only one category via an MQTT action.
+- **Single-game (`only_game`) or Single-category (`lock_category`) mode** - Ideal for showcases, you can lock the launcher down to display a single game or only one category via an MQTT action.
+- **Multi-language UI** - English, German, and French out of the box, with per-locale help pages (`help-<locale>.md`) falling back to `help.md`.
+- **Autostart on login** - optional XDG autostart entry managed from the config (`autostart.enabled`), for boot-to-launcher kiosk setups.
 - **Auto-updates (opt-in)** - Launcher can self-update from a GitHub release on the configured channel (`stable` or `prerelease`). Off by default; see [docs/configuration.md](docs/configuration.md#auto-updates)
 
 ---

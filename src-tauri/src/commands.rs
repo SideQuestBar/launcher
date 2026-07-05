@@ -382,14 +382,13 @@ pub async fn restart_launcher(app_handle: tauri::AppHandle) -> Result<(), Launch
 
 // ─── Debug-only test hooks ──────────────────────────────────────────────────
 //
-// These are compiled in ONLY for debug builds (`cargo build`, `tauri dev`)
-// and used by the E2E harness in `e2e/` to inspect Rust-side state without
-// having to scrape DOM. They are stripped from release artefacts via
-// `#[cfg(debug_assertions)]`, so a shipping AppImage exposes nothing.
+// Compiled in ONLY for debug builds (`cargo build`, `tauri dev`) and used for
+// manual state inspection from devtools without scraping the DOM. Stripped
+// from release artefacts via `#[cfg(debug_assertions)]`, so a shipping
+// AppImage exposes nothing.
 
-/// Snapshot of every cross-thread mutable bit of state the E2E suite cares
-/// about. Kept JSON-serialisable so the test code can read it with a plain
-/// `invoke('_test_inspect_state')` and `JSON.stringify`-compare.
+/// Snapshot of every cross-thread mutable bit of Rust-side state, readable
+/// from devtools with a plain `invoke('_test_inspect_state')`.
 #[cfg(debug_assertions)]
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -410,8 +409,8 @@ pub struct DebugStateSnapshot {
     pub playtime_totals: HashMap<String, u64>,
 }
 
-/// Debug-only: returns a coherent snapshot of every cross-thread Rust state
-/// the E2E suite checks. Stripped from release builds.
+/// Debug-only: returns a coherent snapshot of the cross-thread Rust state.
+/// Stripped from release builds.
 #[cfg(debug_assertions)]
 #[tauri::command]
 pub async fn _test_inspect_state(
@@ -480,30 +479,6 @@ pub async fn _test_inspect_state(
         current_running_game_id,
         playtime_totals,
     })
-}
-
-/// Debug-only: emit a synthetic controller-input event to the frontend as
-/// if it came from the gilrs thread. Useful for E2E specs that don't want
-/// to spin up the uinput virtual pad (e.g. assertions about `dispatchAction`
-/// gating that don't need the real gilrs round-trip).
-#[cfg(debug_assertions)]
-#[tauri::command]
-pub async fn _test_emit_controller_action(
-    action: String,
-    app_handle: tauri::AppHandle,
-) -> Result<(), LauncherError> {
-    use crate::types::ControllerInputPayload;
-    use tauri::Emitter;
-    app_handle
-        .emit(
-            "controller_input",
-            ControllerInputPayload {
-                action,
-                gamepad_id: 99,
-            },
-        )
-        .map_err(|e| LauncherError::Other(format!("emit failed: {e}")))?;
-    Ok(())
 }
 
 #[cfg(test)]

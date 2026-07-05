@@ -34,12 +34,10 @@ Run tests:
 ```bash
 cd src-tauri && cargo test --workspace          # Rust unit + integration (~7 s)
 bun run test:unit                                # Vitest (SolidJS, happy-dom) (~1 s)
-bun run test:e2e                                 # WebdriverIO + virtual gamepad (needs setup)
-bun run test:container                           # everything in an Ubuntu container via
-                                                 # podman/docker (the only way to run E2E on Arch)
+bun run test:coverage                            # Vitest with v8 coverage report
 ```
 
-Full layered breakdown and one-time setup (uinput permissions, tauri-driver, AppImage fixtures, Mosquitto) live in [docs/testing-setup.md](docs/testing-setup.md). The canonical case list with IDs (`UNIT-R-*`, `UNIT-F-*`, `INT-*`, `LAUNCH-*`, etc.) is [docs/TEST_PLAN.md](docs/TEST_PLAN.md).
+The two automated layers are Rust (`cargo test`) and the Vitest frontend suite (unit + SolidJS component tests). Full-session smoke (boot → select → launch → in-game menu → close → quit) is a manual release-gate check; the automated E2E suite has been retired. The case IDs in test comments (`UNIT-R-*`, `UNIT-F-*`, `INT-*`, `LAUNCH-*`, etc.) map to an internally maintained test plan.
 
 ---
 
@@ -143,21 +141,21 @@ Every behaviour change should land with tests in the layer that exercises the ac
 |---|---|
 | A pure Rust function (config parsing, /proc walk, mqtt topic, playtime persist, controller axis math, locale validation, error JSON shape) | Inline `#[cfg(test)] mod tests` in the same module |
 | A Rust function that needs `/proc`, real binaries, or disk I/O | `src-tauri/tests/*.rs` (integration). Use `tempfile::TempDir` for filesystem state; gate launcher-binary tests with `#[ignore]` and document the env var / install they need |
-| A `#[tauri::command]` or anything touching `AppHandle` | E2E spec in `e2e/test/specs/`; assert via `getFrontendState()` / `getRustState()` |
+| A `#[tauri::command]` or anything touching `AppHandle` | Rust integration test in `src-tauri/tests/*.rs` for the backend behaviour; for the frontend side that invokes it, a co-located `*.test.ts(x)` that mocks `@tauri-apps/api/core`'s `invoke` |
 | A SolidJS hook, the store, `dispatchAction`, `lib/markdown`, `lib/country`, `i18n` runtime, `eventBus` | Co-located `*.test.ts(x)` in `src/`, run via `vitest` (happy-dom + `@solidjs/testing-library`) |
 | Input dispatch / gating order, view transitions, controller mapping | `src/lib/dispatchAction.test.ts` (matrix already covers INPUT-70..77, RT-*, IDLE-*; extend it) |
-| A new component | Smoke render test minimum; add a real interaction test if the component owns nontrivial state |
+| A new component | Smoke render test minimum; add a real interaction test if the component owns nontrivial state (render via `@solidjs/testing-library`, wrap in `LauncherStoreProvider` if it reads the store) |
 | MQTT contract (topic name, payload shape, action verb) | Unit test the helper (`extract_*`, `is_*_sentinel`, `Topics::new`); manual broker test for the full handler |
 | A controller button / axis mapping | `src-tauri/src/controller.rs::tests` (button table + axis matrix) and `src/lib/dispatchAction.test.ts` (downstream routing) |
-| Anything user-visible going through the carousel, settings, in-game menu, or idle prompt | E2E spec - drive via `pad().press(...)` and assert with `getFrontendState()` |
+| Anything user-visible going through the carousel, settings, in-game menu, or idle prompt | Component test (`@solidjs/testing-library`) plus `src/lib/dispatchAction.test.ts` for the input routing; full-session smoke is verified manually before a release |
 
 Bug fixes should add the regression test before the fix. If a test catches the bug (like `markdown.test.ts` caught the `DocumentFragment.tagName` issue), prefer fixing the production code over deleting the test.
 
-Tests must stay aligned with the canonical case list in [docs/TEST_PLAN.md](docs/TEST_PLAN.md). If you add coverage for a new case ID, leave a comment with the ID (`// UNIT-R-XX:`) so a refactor can trace forward.
+Case-ID comments in tests (`// UNIT-R-XX:`, `// INT-XX:`, etc.) map to an internally maintained test plan - keep existing IDs intact when refactoring so cases can be traced forward.
 
-If you change a debug-only hook (`_test_inspect_state`, `window.__APP_STATE__`), update the E2E `e2e/test/support/state.ts` types and any spec that reads the changed field.
+The debug-only hooks `_test_inspect_state` (Rust, behind `#[cfg(debug_assertions)]`) and `window.__APP_STATE__` / `window.__APP_ACTIONS__` (frontend, DEV only) remain available for manual inspection; `store.test.tsx` asserts the frontend hooks are exposed in DEV.
 
-The release gate in [docs/TEST_PLAN.md §18](docs/TEST_PLAN.md) lists which tests must be green before tagging. `bun run test:rust && bun run test:unit && bun run test:e2e` covers most of it; the rest is manual (perf, soak, compositor matrix).
+Before tagging a release, `bun run test:rust && bun run test:unit` must be green; the rest of the gate is manual (full-session smoke, perf, soak, compositor matrix).
 
 ---
 

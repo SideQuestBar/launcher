@@ -168,7 +168,7 @@ function LauncherApp() {
   // view substitutes the general help) when the game doesn't ship its own.
   const perGameHelpHtml = createMemo(() => {
     const g = runningGame();
-    const md = (g as Game | null)?.helpMd ?? '';
+    const md = g?.helpMd ?? '';
     if (!md.trim()) return '';
     return renderMarkdown(md);
   });

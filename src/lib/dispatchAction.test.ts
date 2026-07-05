@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // UNIT-F-08 - `dispatchAction` gating order. Drives the full input matrix
-// from `docs/TEST_PLAN.md` § 9.4 (INPUT-70..INPUT-77) with stub callbacks.
+// (INPUT-70..INPUT-77) with stub callbacks.
 //
 // The dispatcher receives every keyboard and controller event in the
 // launcher and routes to one of: idle dismiss → in-game idle prompt →

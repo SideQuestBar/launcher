@@ -215,9 +215,9 @@ build). Before merging, do at least:
    (`package.json`, `Cargo.toml`, `tauri.conf.json`). The release workflow
    asserts this too, but catching it pre-merge avoids a failed release run.
 
-The [docs/TEST_PLAN.md §18 release gate](TEST_PLAN.md) lists the manual
-checks that don't fit into CI (perf, soak, compositor matrix). Treat that
-as the canonical "is it shippable?" list.
+Beyond CI, the release gate includes manual checks (full-session smoke,
+perf, soak, compositor matrix); the manual smoke checklist in
+[docs/testing.md](testing.md) covers the core flow.
 
 ---
 

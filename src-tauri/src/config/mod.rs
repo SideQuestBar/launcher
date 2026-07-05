@@ -89,6 +89,7 @@ const DEFAULT_CONFIG: &str = r#"# SideLauncher - configuration file
 #   duckstation:
 #     appImage: duckstation-qt         # path to binary or AppImage
 #     defaultArgs:                     # default CLI args (per-game extraArgs override these)
+#       - "-batch"
 #       - "-fullscreen"
 
 # ---------------------------------------------------------------------------
@@ -147,7 +148,7 @@ const DEFAULT_CONFIG: &str = r#"# SideLauncher - configuration file
 #   allowRestart: true            # show system Restart in main Settings menu
 #   allowRestartLauncher: true    # show "Restart launcher" in main Settings menu (never shown in-game)
 #   allowShutdown: true           # show Shutdown option in main Settings menu
-#   enableProfiles: false         # show avatar + sign-in/profile/log-out options
+#   enableProfiles: false         # reserved for a future profiles feature (no-op today)
 #   showClock: false              # show a clock in the bottom-right corner
 #   timeFormat: "24h"             # clock format when showClock is true: "24h" (default) or "12h"
 #   uiScale: 1.0                  # global UI scale multiplier (clamped 0.5–2.0); lower = smaller
@@ -497,7 +498,10 @@ games: []
             cfg.runners.pcsx2.default_args,
             vec!["-bigpicture", "-fullscreen"]
         );
-        assert_eq!(cfg.runners.duckstation.default_args, vec!["-fullscreen"]);
+        assert_eq!(
+            cfg.runners.duckstation.default_args,
+            vec!["-batch", "-fullscreen"]
+        );
         assert_eq!(cfg.runners.proton.version, "Proton - Experimental");
         assert!(cfg.ui.allow_volume_control);
         assert!(cfg.ui.allow_restart);

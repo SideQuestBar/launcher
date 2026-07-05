@@ -489,13 +489,14 @@ runners:
   duckstation:
     appImage: ~/.local/bin/DuckStation.AppImage
     defaultArgs:
+      - "-batch"
       - "-fullscreen"
 ```
 
 | Field | Default | Description |
 |---|---|---|
 | `appImage` | `duckstation-qt` | Path to the DuckStation binary or AppImage. The example path is illustrative. |
-| `defaultArgs` | `["-fullscreen"]` | Args passed to DuckStation for every game (overridden per-game by `extraArgs`) |
+| `defaultArgs` | `["-batch", "-fullscreen"]` | Args passed to DuckStation for every game (overridden per-game by `extraArgs`). `-batch` makes DuckStation exit when the game powers off so the launcher regains focus. |
 
 ---
 

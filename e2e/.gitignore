@@ -1,6 +1,0 @@
-node_modules/
-allure-results/
-allure-report/
-.wdio-vscode-service/
-logs/
-.e2e-appdata/

@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! End-to-end persistence tests for `PlaytimeStore`.
 //!
-//! Covers the LAUNCH-77 / UNIT-R-10 / UNIT-R-11 cases in `docs/TEST_PLAN.md`:
-//! atomic write via `.json.tmp` + rename, sync_all before rename, and
-//! concurrent accumulation across threads.
+//! Covers the LAUNCH-77 / UNIT-R-10 / UNIT-R-11 cases: atomic write via
+//! `.json.tmp` + rename, sync_all before rename, and concurrent
+//! accumulation across threads.
 
 use sidequest_launcher_lib::playtime::PlaytimeStore;
 use std::sync::Arc;

@@ -160,7 +160,7 @@ impl Default for DuckStationConfig {
     fn default() -> Self {
         Self {
             app_image: default_duckstation_app_image(),
-            default_args: vec!["-fullscreen".into()],
+            default_args: vec!["-batch".into(), "-fullscreen".into()],
         }
     }
 }

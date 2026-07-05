@@ -112,15 +112,6 @@ impl SharedLauncherState {
         self.trigger_publish();
     }
 
-    /// Update only the current game id, then trigger an MQTT publish.
-    /// Poisoned-mutex errors are silently ignored (fire-and-forget).
-    pub fn set_current_game(&self, game_id: Option<String>) {
-        if let Ok(mut g) = self.current_game_id.lock() {
-            *g = game_id;
-        }
-        self.trigger_publish();
-    }
-
     /// Record the frontend's selected game, promoting Idle → Menu when a
     /// selection arrives while idle. The read-check-write runs under a
     /// single acquisition of the status lock so a concurrent status change
@@ -289,14 +280,5 @@ mod tests {
         s.set_status(LauncherStatus::Idle);
         s.select_game(None);
         assert_eq!(*s.launcher_status.lock().unwrap(), LauncherStatus::Idle);
-    }
-
-    #[test]
-    fn current_game_id_set_via_setter() {
-        let (s, _rx) = fresh();
-        s.set_current_game(Some("a".into()));
-        assert_eq!(s.current_game_id.lock().unwrap().as_deref(), Some("a"));
-        s.set_current_game(None);
-        assert_eq!(s.current_game_id.lock().unwrap().clone(), None);
     }
 }

@@ -4,7 +4,7 @@
 //! The shape of [`MqttStatePayload`] is an external contract - `docs/mqtt.md`
 //! and any Home Assistant / dashboard subscriber depend on the exact field
 //! names. Adding a field is fine; renaming or removing one is a breaking
-//! change. Tests in `docs/TEST_PLAN.md` § 5.2 pin the JSON schema.
+//! change. The unit tests below pin the JSON schema.
 
 use super::lock_or_recover;
 use super::topics::Topics;

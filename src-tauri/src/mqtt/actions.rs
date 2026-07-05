@@ -4,8 +4,7 @@
 //! Each MQTT message lands in [`handle_message`], which figures out the
 //! action verb based on the topic + payload and forwards to
 //! [`dispatch_action`]. The big match in `dispatch_action` is the canonical
-//! list of supported actions; the test plan in `docs/TEST_PLAN.md` § 5.3
-//! pins the verb table.
+//! list of supported actions; the unit tests below pin the verb table.
 //!
 //! All side-effecting system actions (`restart`, `reboot`, `shutdown`) go
 //! through the [`crate::effects::ActionEffects`] trait so unit tests can

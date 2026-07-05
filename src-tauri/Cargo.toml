@@ -42,9 +42,9 @@ log = "0.4"
 # serde_norway is a maintained fork of dtolnay's archived `serde_yaml`.
 # Same API surface; swap is a search-and-replace.
 serde_norway = "0.9"
-rumqttc = { version = "0.24", features = ["use-rustls"] }
+rumqttc = { version = "0.25", features = ["use-rustls"] }
 chrono = { version = "0.4", features = ["serde"] }
-gethostname = "0.5"
+gethostname = "1"
 # Direct kill(2) for game-process signalling - avoids a fork+exec of
 # /usr/bin/kill per signal and surfaces real errno values.
 libc = "0.2"

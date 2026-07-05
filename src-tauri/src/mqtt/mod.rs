@@ -233,7 +233,7 @@ pub fn spawn_mqtt_thread(
                         // Exponential backoff capped at 60s. The blocking eventloop already
                         // retries internally, so sleeping here just throttles error spam.
                         let delay_secs = std::cmp::min(60u64, 1u64 << consecutive_errors.min(6));
-                        if consecutive_errors == 1 || consecutive_errors.is_power_of_two() {
+                        if consecutive_errors.is_power_of_two() {
                             log::warn!(
                                 "MQTT connection error ({}x): {} - retrying in {}s",
                                 consecutive_errors,

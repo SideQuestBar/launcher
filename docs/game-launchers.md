@@ -25,9 +25,9 @@ The launcher opens `steam://rungameid/<appId>` via `xdg-open`. Steam handles the
 1. **Cmdline scan**: poll `/proc` for any process whose `cmdline` contains `AppId=<appId>\0` (NUL-terminated to avoid prefix collisions like `AppId=4801` matching `AppId=480`). Catches the Steam reaper, `pressure-vessel-wrap`, and any other Steam helper that argv-stamps the app id.
 2. **`StateAppRunning` flag**: read Steam's own `appmanifest_<appId>.acf` and check bit 6 of `StateFlags`. This works even when the reaper PID is hidden by Flatpak/Snap sandboxing, because it's set by Steam itself based on its internal state machine.
 
-The discovery phase polls both signals every 500 ms for up to **120 seconds** (covers cold-start Steam booting from scratch). The first positive signal puts the launcher into the monitoring phase, which polls every second and only declares the game stopped after **5 consecutive idle polls** with no `AppId=<id>` PIDs. Exit detection is deliberately **PID-only** - the `StateAppRunning` flag is used for discovery only, not for deciding when the game has stopped.
+The discovery phase polls both signals every 500 ms with **no deadline**: Steam may cold-boot or sit installing an update for many minutes before the game actually starts, and a timeout would flip the launcher back to the menu while the game later comes up untracked. A heartbeat is logged every 30 seconds while waiting, and the user can always cancel via the in-game menu (Guide → Exit game), which aborts discovery within one poll interval. The first positive signal puts the launcher into the monitoring phase, which polls every second and only declares the game stopped after **5 consecutive idle polls** with no `AppId=<id>` PIDs. Exit detection is deliberately **PID-only** - the `StateAppRunning` flag is used for discovery only, not for deciding when the game has stopped.
 
-`stop()` for Steam games does a comprehensive sweep: snapshots every PID with `AppId=<id>\0` in cmdline plus all of their descendants, sends `SIGTERM` to each PID and the corresponding process groups, waits 3 seconds, then sends `SIGKILL` to any survivors. This works whether or not discovery ever managed to attach to a reaper, so an orphan game can always be killed from the UI.
+`stop()` for Steam games does a comprehensive sweep: snapshots every PID with `AppId=<id>\0` in cmdline plus all of their descendants, sends `SIGTERM` to each PID and the corresponding process groups, then returns. A background thread waits 3 seconds and sends `SIGKILL` to any survivors - the caller (a Tauri command handler or the MQTT thread) is never blocked for the grace period, and "the game is gone" is signalled by the watcher's `game_stopped` event rather than by `stop()` returning. This works whether or not discovery ever managed to attach to a reaper, so an orphan game can always be killed from the UI.
 
 ### Steam install detection
 
@@ -35,8 +35,8 @@ The appmanifest lookup walks all known Steam install paths (native, Flatpak `com
 
 ### Limitations
 
-- Requires Steam to be installed (Steam doesn't have to be running - the 120 s window covers cold-start).
-- If discovery times out at 120 s the launcher returns to the menu. The Steam app id is cleared, so subsequent stops won't sweep that app id; in practice this is the right call (the launcher gave up, the user moved on). If the game does eventually appear, it will run untracked. To handle this correctly the user can simply select the game and stop it again - `stop()` works against any in-flight `AppId=<id>` processes.
+- Requires Steam to be installed (Steam doesn't have to be running - discovery has no deadline, so cold-start and pre-launch updates are covered).
+- If the game never actually starts (wrong app id, dismissed Steam dialog, …) the launcher stays in the Playing view until the user cancels via the in-game menu (Guide → Exit game). The cancel aborts discovery within 500 ms and sweeps any `AppId=<id>` processes that did appear, so nothing is left running. The in-game idle auto-close prompt (if enabled) is the backstop for a launch nobody is waiting on.
 - `SIGSTOP`/`SIGCONT` for the in-game menu pause/resume targets the first AppId-matching process (typically the Steam reaper); child game processes may or may not honour the signal depending on the game.
 
 ---
@@ -154,6 +154,7 @@ launcher:
   type: duckstation
   isoPath: /media/games/crash-bandicoot.bin
   extraArgs:                              # optional: overrides runners.duckstation.defaultArgs
+    - "-batch"
     - "-fullscreen"
 ```
 
@@ -167,17 +168,33 @@ launcher:
 | Field | Default | Description |
 |---|---|---|
 | `appImage` | `duckstation-qt` | Path to the DuckStation binary or AppImage |
-| `defaultArgs` | `["-fullscreen"]` | Args passed to every DuckStation game unless a game sets `extraArgs` |
+| `defaultArgs` | `["-batch", "-fullscreen"]` | Args passed to every DuckStation game unless a game sets `extraArgs` |
 
 ### How it works
 
 The launcher runs:
 
 ```
-<appImage> [extraArgs or defaultArgs] <isoPath>
+<appImage> [extraArgs or defaultArgs] -- <isoPath>
 ```
 
-`extraArgs` is a full replacement of `defaultArgs` when set. BIOS configuration is managed within DuckStation itself.
+DuckStation documents its command line as `[parameters] [--] [boot filename]`, so the disc path is **always** passed after a `--` separator. Without it, a path containing spaces or a leading dash is not recognised as the disc to boot and DuckStation comes up sitting on its own UI instead of starting the game. The separator is added automatically regardless of `extraArgs`/`defaultArgs`.
+
+`-batch` is included in the defaults so DuckStation exits when the game is powered off and the launcher regains focus and returns to the carousel — without it DuckStation stays open on its own screen after you quit the game. `extraArgs` is a full replacement of `defaultArgs` when set, so include `-batch` yourself if you override it. BIOS configuration is managed within DuckStation itself.
+
+---
+
+## Spawned-process environment
+
+Every launched game inherits the launcher's environment **minus** a small set of
+runtime variables that a bundle/AppImage exports for its own use:
+`LD_LIBRARY_PATH`, `LD_PRELOAD`, `APPDIR`, `APPIMAGE`, `ARGV0`, `OWD`. When the
+launcher itself runs from an AppImage or Tauri bundle these point at the
+launcher's own libraries; left in place they make a spawned game (especially an
+emulator AppImage) resolve the launcher's libraries instead of its own, which
+shows up as a dynamic-linker crash such as `undefined symbol: png_get_num_frames`.
+Stripping them lets each game start from a clean library search path. This is why
+an emulator can launch fine from a terminal but fail when started by the launcher.
 
 ---
 
@@ -201,13 +218,13 @@ After the direct child exits, the watcher keeps polling the game's process group
 
 ### `pcsx2` / `duckstation`
 
-These launchers use `/proc` scanning rather than monitoring a direct child, because the AppImage wrappers may re-fork internally and the spawned process exits immediately.
+These launchers use `/proc` scanning rather than monitoring a direct child, because the AppImage wrappers may re-fork internally and the spawned process exits immediately. The scan has **no deadline** - first-run AppImage/FUSE extraction or a slow disk can push emulator startup past any small timeout - and polls a cancel flag every 500 ms, so the user can always back out via the in-game menu (Guide → Exit game); a cancel also sweeps any emulator process that appeared in the race window. The emulator's own stdout/stderr are captured and written to the log (and emitted as `game_log` events), so a boot that fails immediately - missing BIOS, an unreadable disc image, or an AppImage/FUSE error - is visible in the log rather than silent.
 
 ```
 launch()
   ↓ spawn / open process
   ↓ emit game_started
-  ↓ scan /proc for the target process (up to 15s)
+  ↓ scan /proc for the target process (no deadline, cancellable via Exit game)
   ↓ poll /proc/<pid> until it disappears
   ↓ emit game_stopped
   ↓ 200ms delay
@@ -220,7 +237,7 @@ launch()
 launch()
   ↓ xdg-open steam://rungameid/<appId>
   ↓ emit game_started, store current_steam_app_id
-  ↓ discovery (≤ 120s, every 500ms):
+  ↓ discovery (no deadline, every 500ms, cancellable via Exit game):
   ↓     either a PID with cmdline containing AppId=<id>\0
   ↓     or appmanifest_<id>.acf StateAppRunning bit set
   ↓ monitoring (every 1s):
@@ -233,8 +250,8 @@ launch()
 stop()  // Steam-specific path
   ↓ snapshot all PIDs with AppId=<id>\0 in cmdline + descendants
   ↓ SIGTERM each + each pgrp
-  ↓ wait 3s
-  ↓ SIGKILL survivors
+  ↓ return (caller is not blocked)
+  ↓ background thread: wait 3s → SIGKILL survivors
 ```
 
 ### In-game menu (Guide button)

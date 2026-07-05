@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // UNIT-F-13 - `useIdleController` interval logic. Drives the idle-mode
-// decision matrix from `docs/TEST_PLAN.md` § 8 (IDLE-04, IDLE-05, IDLE-07,
-// IDLE-30, IDLE-37, IDLE-37a/b, IDLE-37c). The hook itself is just a 2-second
+// decision matrix (IDLE-04, IDLE-05, IDLE-07, IDLE-30, IDLE-37,
+// IDLE-37a/b, IDLE-37c). The hook itself is just a 2-second
 // `setInterval` - the test mocks `vi.useFakeTimers()` and feeds in a
 // controllable `lastInputAt` accessor so we can deterministically step over
 // the idle threshold.

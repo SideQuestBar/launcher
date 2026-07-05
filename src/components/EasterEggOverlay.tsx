@@ -125,10 +125,18 @@ export default function EasterEggOverlay() {
     scene.add(pivot);
 
     let model: THREE.Object3D | null = null;
+    let disposed = false;
     const loader = new GLTFLoader();
     loader.load(
       modelUrl,
       (gltf) => {
+        // The overlay may unmount before the GLB arrives; the cleanup's
+        // disposeObject(scene) has already run by then, so free the model
+        // here instead of leaking its GPU resources.
+        if (disposed) {
+          disposeObject(gltf.scene);
+          return;
+        }
         const root = gltf.scene;
         const box = new THREE.Box3().setFromObject(root);
         const size = box.getSize(new THREE.Vector3());
@@ -217,6 +225,7 @@ export default function EasterEggOverlay() {
     rafId = requestAnimationFrame(tick);
 
     onCleanup(() => {
+      disposed = true;
       cancelAnimationFrame(rafId);
       window.removeEventListener('resize', handleResize);
       disposeObject(scene);

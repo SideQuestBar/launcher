@@ -151,7 +151,7 @@ fn duckstation_spawns_with_expected_cmdline() {
     };
 
     let child = Command::new("duckstation-qt")
-        .args(["-fullscreen", &iso])
+        .args(["-batch", "-fullscreen", "--", &iso])
         .spawn()
         .expect("spawn duckstation-qt");
     let pid = child.id();

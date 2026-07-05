@@ -47,9 +47,9 @@ pub struct GameProcessManager {
     /// recover from.
     pub(super) current_steam_app_id: Arc<Mutex<Option<u64>>>,
     /// Set by [`stop`] to tell long-running watcher threads to abort early.
-    /// The Steam watcher's discovery loop polls this every iteration so a
-    /// user clicking Stop during the 120 s discovery window doesn't have to
-    /// wait it out.
+    /// The Steam and iso-scan discovery loops (both unbounded) poll this
+    /// every iteration, so a user cancelling a launch is honoured within
+    /// one 500 ms poll interval.
     pub(super) stop_requested: Arc<AtomicBool>,
     /// Wall-clock instant the current game entered the Playing state. Cleared on stop.
     pub(super) game_started_at: Arc<Mutex<Option<Instant>>>,
@@ -319,9 +319,17 @@ pub(super) fn kill_process_tree(root_pid: u32) {
 /// SIGKILL) so well-behaved processes (most Steam Linux Runtime helpers)
 /// can flush state cleanly while runaways still get force-killed.
 ///
+/// Returns after the SIGTERM pass; the SIGKILL escalation runs on a spawned
+/// thread 3 s later. Callers include async Tauri commands and the MQTT
+/// network thread, neither of which can afford to block for the grace
+/// period - and "the game is gone" is signalled by the Steam watcher's
+/// `game_stopped` event, not by this function returning. Best-effort by
+/// design: if the launcher exits within the grace period the escalation
+/// never runs, same as any other kill the launcher didn't live to finish.
+///
 /// The cmdline needle is NUL-terminated (`AppId=480\0`) so partial-prefix
 /// collisions (e.g. `AppId=4801`) don't return spurious matches.
-pub(super) fn kill_steam_app(app_id: u64) {
+pub fn kill_steam_app(app_id: u64) {
     let needle = format!("AppId={app_id}\0");
     let src = crate::proc::LinuxProcSource;
     let roots = crate::proc::find_processes_by_cmdline(&src, &needle);
@@ -365,21 +373,24 @@ pub(super) fn kill_steam_app(app_id: u64) {
         }
     }
 
-    std::thread::sleep(std::time::Duration::from_secs(3));
+    std::thread::spawn(move || {
+        let src = crate::proc::LinuxProcSource;
+        std::thread::sleep(std::time::Duration::from_secs(3));
 
-    for pid in &all_pids {
-        if crate::proc::process_exists(&src, *pid) {
-            let _ = crate::util::signal_pid(*pid, libc::SIGKILL);
+        for pid in &all_pids {
+            if crate::proc::process_exists(&src, *pid) {
+                let _ = crate::util::signal_pid(*pid, libc::SIGKILL);
+            }
         }
-    }
-    // Same recycle-guard for the per-pgrp SIGKILL: only signal the group if
-    // its leader is still alive. Otherwise the PID may have been recycled
-    // into an unrelated pgrp that we'd nuke.
-    for root in &roots {
-        if crate::proc::process_exists(&src, *root) {
-            let _ = crate::util::signal_pgid(*root, libc::SIGKILL);
+        // Same recycle-guard for the per-pgrp SIGKILL: only signal the group
+        // if its leader is still alive. Otherwise the PID may have been
+        // recycled into an unrelated pgrp that we'd nuke.
+        for root in &roots {
+            if crate::proc::process_exists(&src, *root) {
+                let _ = crate::util::signal_pgid(*root, libc::SIGKILL);
+            }
         }
-    }
+    });
 }
 
 #[cfg(test)]

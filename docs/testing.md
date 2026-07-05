@@ -1,17 +1,19 @@
 # Testing strategy
 
 > **Status (June 2026):** the test suite is no longer aspirational. The repo
-> ships ~170 Rust unit + integration tests, ~110 Vitest cases on the SolidJS
-> side, and a WebdriverIO + tauri-driver end-to-end suite that drives the
-> real binary with a virtual gamepad. See
-> [`docs/TEST_PLAN.md`](TEST_PLAN.md) for the canonical case list (with
-> stable IDs like `UNIT-R-*`, `INT-*`, `LAUNCH-*`, …) and
-> [`docs/testing-setup.md`](testing-setup.md) for the one-time setup
-> (uinput permissions, tauri-driver, AppImage fixtures, Mosquitto). The
-> "what to add when" matrix lives in `CLAUDE.md`.
+> ships ~170 Rust unit + integration tests and ~110 Vitest cases on the
+> SolidJS side (pure-logic, store, dispatcher, and `@solidjs/testing-library`
+> component tests). The former automated end-to-end suite (which drove the
+> real binary through a browser-automation shim and a synthetic gamepad
+> daemon) has been **retired**; the UI flows it used to drive (carousel, settings,
+> in-game menu, idle prompt) are now covered by frontend component/unit tests
+> plus `src/lib/dispatchAction.test.ts`, with a manual full-session smoke
+> check at the release gate. The stable case IDs referenced in test comments
+> (`UNIT-R-*`, `INT-*`, `LAUNCH-*`, …) map to an internally maintained test
+> plan. The "what to add when" matrix lives in `CLAUDE.md`.
 >
 > This document is kept as a strategy overview - the reasoning behind the
-> three-layer split, the coverage targets, and which surfaces are
+> layered split, the coverage targets, and which surfaces are
 > deliberately left to manual checks. Concrete test cases listed below
 > have all landed; treat them as illustrations of the patterns, not as a
 > to-do list. The **Historical** section near the end (the wave-based
@@ -21,11 +23,12 @@
 
 The launcher is a small but unusually-shaped application: a Rust backend with hard-to-mock dependencies (gilrs, X11/Wayland compositors, the kernel `/proc` filesystem, MQTT, real game subprocesses) glued to a SolidJS frontend that is mostly pure reactive state with a very thin DOM surface. The goal of this plan is to make the parts that *can* be tested cheaply actually be tested, and to be honest about the parts that cannot.
 
-We test three layers:
+We test two automated layers, backed by a manual release-gate smoke check:
 
 1. **Pure logic** in isolation - Rust functions with no I/O, SolidJS store actions, the i18n dictionary, country-code resolution. These are fast and have no environmental cost. They form the bulk of the suite.
-2. **Behavioural integration** - the dispatcher in `App.tsx` (input action -> store mutation), the MQTT action handler, the `/proc` scanning logic with mocked filesystem. These verify the wiring between modules without booting the whole app.
-3. **End-to-end smoke tests** - a tiny number of WebDriverIO + tauri-driver scenarios that boot the real binary against a fixture config and exercise the most critical user paths.
+2. **Behavioural integration** - the dispatcher (`src/lib/dispatchAction.ts`), the MQTT action handler, the `/proc` scanning logic with mocked filesystem, and `@solidjs/testing-library` component tests for the stateful UI surfaces (carousel, settings, in-game menu, idle prompt). These verify the wiring between modules without booting the whole app.
+
+The most critical end-to-end user paths (boot → select → launch → in-game menu → close → quit) are no longer driven by an automated browser-automation suite; they are verified by a **manual full-session smoke check** before each release (see the manual checklist in §7).
 
 We explicitly do **not** test:
 
@@ -36,7 +39,7 @@ We explicitly do **not** test:
 
 CI runs Linux (Ubuntu, headless). All tests must pass on CI; tests that need a display, a controller, or an emulator are gated behind `#[ignore]` or test runner skip flags with explicit instructions on how to run them locally.
 
-The Rust suite uses the standard `cargo test` runner with `#[cfg(test)]` modules co-located inside the file under test. The frontend suite uses **Vitest** (`bun run test:unit`) and runs `.test.ts(x)` files anywhere in `src/`. Component tests use `@solidjs/testing-library` on top of happy-dom. End-to-end tests use **WebDriverIO** through **tauri-driver**, which is the official Tauri 2 e2e setup. MQTT contract tests stand up a local Mosquitto via `docker compose` in CI and a system Mosquitto when run locally.
+The Rust suite uses the standard `cargo test` runner with `#[cfg(test)]` modules co-located inside the file under test. The frontend suite uses **Vitest** (`bun run test:unit`) and runs `.test.ts(x)` files anywhere in `src/`. Component tests use `@solidjs/testing-library` on top of happy-dom. The full-session end-to-end path is verified manually (§7) rather than by an automated browser-automation suite. The MQTT payload contract is pinned by Rust unit tests on the payload builder (`build_state_payload`) and the action handlers; a full broker round-trip is part of the manual checklist.
 
 Test naming follows existing language conventions: `snake_case_descriptions` for Rust (`fn expand_tilde_passes_through_when_no_tilde`), and `describe`/`it` strings for TypeScript (`it('wraps around at the end of the carousel')`).
 
@@ -543,69 +546,49 @@ it('does not render when state.locked is false', () => {});
 it('blocks pointer events on whatever sits beneath it', () => {/* pointer-events: all */});
 ```
 
-## 5. End-to-end tests
+## 5. Full-session smoke (manual)
 
-E2E uses `tauri-driver` (the official Tauri 2 WebDriver shim) plus WebDriverIO. Tests live in `e2e/` and are run from the project root with `bun run test:e2e`. CI builds the binary in release mode once, then drives it.
+There used to be an automated end-to-end layer here (a browser-automation shim
+driving the real binary, fed by a synthetic gamepad daemon). **It has been
+retired.** The UI
+behaviour it asserted was slow to run, fragile against compositor/WebKit timing,
+and duplicated logic that is cheaper to test directly. Each flow it covered now
+lives in a faster, more reliable layer:
 
-The fixture config (`tests/e2e/fixtures/config.yaml`) contains:
-- Two categories, three games per category.
-- All `executable` launcher entries pointing at `/bin/sleep 5` so "launch" actually spawns a real process and exits within the test deadline.
-- No MQTT block (set per-test by symlinking a different fixture).
+| Former E2E scenario | Now covered by |
+|---|---|
+| Boot → carousel renders, first category selected | `store/index.test.tsx` (`setData` sorts + selects first category) + manual smoke |
+| Carousel right/left wrap, category cycle | `store/index.test.tsx` (`navigateCarousel` / `navigateCategory`) + `GameCarousel` component test |
+| Open menu, `b` back to carousel, `y` Help shortcut | `src/lib/dispatchAction.test.ts` + `SettingsMenu` component test |
+| Help menu item renders bundled `help.md` | `SettingsMenu` component test |
+| Language switcher updates header immediately | `SettingsMenu` component test + i18n runtime tests |
+| `lock` via MQTT shows `LockOverlay`; input ignored while locked | `handle_action` Rust test (lock toggles shared state) + `LockOverlay` component test + `dispatchAction.test.ts` (input gating while locked) |
+| Launch a real `/bin/sleep` process, in-game menu, close, quit | **manual full-session smoke** (§7) |
 
-Initial scenarios:
+The one thing the component/unit layers cannot reproduce is a real launcher boot
+that spawns a child process, focuses the game window through the compositor, and
+pauses/resumes/closes it. That round-trip is the **manual full-session smoke
+check** at the release gate: boot → select a game → launch → open the in-game
+menu → close the game → quit the launcher. It is listed in the manual checklist
+(§7) and is a required release-gate item.
 
-```ts
-// boot.spec.ts
-it('boots and shows the carousel within 5 seconds', () => {});
-it('shows the first category as selected', () => {});
-it('hides the loading screen once images preload', () => {});
+## 6. MQTT contract
 
-// carousel.spec.ts
-it('right-arrow advances selected game index', () => {});
-it('left-arrow at index 0 wraps to the last game', () => {});
-it('Tab cycles category', () => {});
+The MQTT payload format is an external contract: home automations and the bar's monitoring dashboard read it. Drift here is silent and damaging, so the payload shape and the action-verb set are pinned by Rust unit tests rather than left to a live broker round-trip.
 
-// settings.spec.ts
-it('Start opens the menu, b returns to carousel', () => {});
-it('y opens the Help subview directly from the carousel', () => {});
-it('b from the Y-Help shortcut returns straight to the carousel', () => {});
-it('Start → Help menu item renders the bundled help.md', () => {});
-it('language switcher updates header text immediately', () => {});
+The drift guard is two-layered:
 
-// lock.spec.ts (uses MQTT fixture)
-it('sending {action: lock} via MQTT shows the LockOverlay', () => {});
-it('sending lock again removes the overlay', () => {});
-it('input is ignored while locked', () => {/* press y and Start; help shortcut and menu both stay closed */});
-```
+1. **Payload shape** - `build_state_payload` has snapshot-style unit tests (section 2) that pin the exact snake_case key set and the string value of every `LauncherStatus` variant. A serde rename or a new/removed field fails the test immediately.
+2. **Action-verb coverage** - the `handle_action` test matrix (section 2) asserts that **every documented action verb is recognised** and produces the expected state change or recorded side effect, with no silent regression to an "unknown action" warning:
 
-We acknowledge upfront that the e2e suite covers UI behaviour, not real game launches. Steam, Proton, and emulator integration are manual.
+   ```rust
+   // one handle_action test per verb:
+   // lock, launch_game, close_game, only_game, restart, reboot, shutdown
+   ```
 
-## 6. MQTT contract tests
+   For `restart`, `reboot`, and `shutdown` we don't actually want the test box to reboot. The `ActionEffects` trait introduced in section 2 lets the tests inject a `RecordingEffects` fake that records the call instead of performing it.
 
-The MQTT payload format is an external contract: home automations and the bar's monitoring dashboard read it. Drift here is silent and damaging, so it gets its own contract suite.
-
-A `tests/contract/mqtt-state.test.ts` test:
-
-1. Starts a local Mosquitto (CI: `docker compose up -d mosquitto`; locally: assume system Mosquitto on port 1883).
-2. Boots the launcher pointed at the fixture config + a `mqtt.host: localhost` block.
-3. Subscribes to `gamestation/<machine-id>/state`.
-4. For each action in the documented matrix, publishes to the matching `cmd/<verb>` topic, waits for the next state message, and asserts:
-   - The JSON parses against a JSON Schema (`tests/contract/mqtt-state.schema.json`).
-   - The semantic field values match expectations (e.g. after `lock`, `locked: true`).
-5. Tears down.
-
-The JSON Schema lives in the repo and is what `docs/mqtt.md` references as the source of truth. PRs that change the payload must update the schema, and the schema check itself runs on every PR - that's the drift guard.
-
-A separate, smaller test verifies that **every documented action verb is recognised** (no silent regression to "unknown action" warnings):
-
-```ts
-const verbs = ['lock', 'launch_game', 'close_game', 'only_game', 'restart', 'reboot', 'shutdown'];
-for (const verb of verbs) {
-  it(`${verb} produces a state change or known side effect`, async () => { ... });
-}
-```
-
-For `restart`, `reboot`, and `shutdown` we don't actually want the test box to reboot. The `ActionEffects` trait introduced in section 2 lets the test build use a no-op implementation; the e2e binary is built with a `--features test-effects` flag that swaps it in.
+These unit tests run on every PR via `cargo test`. A full broker round-trip (boot the launcher against a `mqtt.host: localhost` block, publish each `cmd/<verb>`, and confirm the published `state` JSON over the wire) is part of the **manual checklist** (§7) - it is the one place a real Mosquitto is needed, and it doubles as the release-time verification that the wire format still matches `docs/mqtt.md`.
 
 ## 7. Manual test checklist
 
@@ -655,6 +638,18 @@ For each of Hyprland, KDE Plasma (Wayland), and X11 (XFCE or i3):
 - Reboot via MQTT calls `systemctl reboot` (same).
 - `ui.allowRestart: false` removes the Restart entry from the menu.
 
+**MQTT broker round-trip**
+
+- Point the launcher at a `mqtt.host: localhost` block and run a local Mosquitto. Subscribe to `gamestation/<machine-id>/state`.
+- Publish each documented `cmd/<verb>` (`lock`, `launch_game`, `close_game`, `only_game`, `restart`, `reboot`, `shutdown`) and confirm the next published `state` JSON matches `docs/mqtt.md` (correct field names + semantic values, e.g. `locked: true` after `lock`).
+- This is the release-time confirmation that the on-the-wire payload still matches the documented contract that the Rust unit tests pin in shape.
+
+**Full-session smoke**
+
+- Boot the release build → carousel renders, first category selected.
+- Select a game → launch → the in-game menu opens on the Home/Guide button → close the game → the launcher returns to the carousel → quit the launcher.
+- This is the path the retired automated E2E suite used to drive; it is now verified here by hand.
+
 **Window management edge cases**
 
 - KDE: Focus Stealing Prevention set to "Extreme" - confirm the in-game menu fails to focus the launcher (documented limitation, not a regression).
@@ -664,8 +659,8 @@ For each of Hyprland, KDE Plasma (Wayland), and X11 (XFCE or i3):
 
 > **Historical:** sections 8-10 below capture the original planning document
 > and predate some refactors (file locations, runner choices). For the
-> current state of the suite see §1-§7 and [TEST_PLAN.md](TEST_PLAN.md);
-> for the actual tooling see `package.json` (Vitest, not `bun test`).
+> current state of the suite see §1-§7; for the actual tooling see
+> `package.json` (Vitest, not `bun test`).
 
 Targets are deliberately modest. They exist so PRs notice when they regress an area; they are not the goal in themselves.
 
@@ -687,8 +682,7 @@ Add a `test` and `test:coverage` script to `package.json`:
 {
   "scripts": {
     "test": "bun test",
-    "test:coverage": "bun test --coverage",
-    "test:e2e": "wdio run tests/e2e/wdio.conf.ts"
+    "test:coverage": "bun test --coverage"
   }
 }
 ```
@@ -699,10 +693,7 @@ CI runs three jobs in parallel on every PR:
 2. `cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test` - also fast.
 3. `cargo test --ignored kill_process_tree_kills_real_child` and any other `#[ignore]`-tagged tests we want CI to run nightly (use a `nightly` workflow rather than per-PR).
 
-The e2e suite runs on every PR in a fourth job that:
-- Builds the binary in release with `--features test-effects`.
-- Spins up `mosquitto` via docker-compose.
-- Runs `xvfb-run -a bun run test:e2e`.
+The full-session smoke and the MQTT broker round-trip are manual release-gate checks (§7), not CI jobs.
 
 Tests that need a real display, real hardware, or that mutate `HOME`/`XDG_RUNTIME_DIR` must be marked `#[ignore]` (Rust) or `it.skip` with a comment (TypeScript). The comment must say *why* it is skipped and *how* to run it locally - future-you will not remember.
 
@@ -740,20 +731,7 @@ src/
   i18n/
     parity.test.ts             ← walks en/de/fr trees
 
-tests/
-  contract/
-    mqtt-state.test.ts
-    mqtt-state.schema.json
-    docker-compose.mosquitto.yml
-  e2e/
-    wdio.conf.ts
-    fixtures/
-      config.yaml
-      config-with-mqtt.yaml
-    boot.spec.ts
-    carousel.spec.ts
-    settings.spec.ts
-    lock.spec.ts
+src-tauri/tests/                ← integration tests (Tauri commands, /proc, disk I/O)
 ```
 
 The `proc_source.rs` module is the only new production file the test plan requires. It exists to make `find_children` etc. testable without `/proc`.
@@ -761,8 +739,7 @@ The `proc_source.rs` module is the only new production file the test plan requir
 ## 11. Migration plan
 
 **Historical:** this section describes the original wave-based test rollout
-written when the codebase had no tests. All four waves have landed; see
-[`docs/TEST_PLAN.md`](TEST_PLAN.md) for the current canonical list. The
+written when the codebase had no tests. All four waves have landed. The
 content below is kept for context on how the suite was bootstrapped.
 
 This codebase has zero tests today. Adding the full plan in one go is unrealistic; the four-wave plan below is what we'll actually do.
@@ -773,7 +750,7 @@ This codebase has zero tests today. Adding the full plan in one go is unrealisti
 
 **Wave 3 - component tests (one day).** Set up `@solidjs/testing-library` + jsdom in the Bun test config. Add `SettingsMenu`, `GameCarousel`, `LaunchCountdown`, `LockOverlay` tests. Refactor `App.tsx` to extract `dispatchAction` and add the action matrix.
 
-**Wave 4 - contract + e2e (one to two days).** Set up `tauri-driver` and the WebDriverIO config. Add the `--features test-effects` build flag. Write the boot/carousel/settings e2e specs. Stand up Mosquitto in docker-compose. Write the MQTT contract tests against the JSON Schema. Add the e2e CI job (will need `xvfb-run`).
+**Wave 4 - contract + full-session smoke (one to two days).** Pin the MQTT payload shape and action-verb set in `build_state_payload` / `handle_action` unit tests (section 2), backed by the `ActionEffects` fake. Document the manual MQTT broker round-trip and the manual full-session smoke (§7). (An automated browser-automation E2E layer was bootstrapped during this wave but has since been **retired** - see §5 for why and for the component/unit tests that replaced it.)
 
 After Wave 4 the testing story is complete. Future work is **maintenance**: every new feature comes with a unit test for its store action, every new MQTT verb comes with a contract test, every new launcher type comes with a `load_config` round-trip case. The structure is in place; the cost of adding a test is small.
 

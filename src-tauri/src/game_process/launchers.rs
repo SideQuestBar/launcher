@@ -108,6 +108,40 @@ fn proton_env_allowed(name: &str) -> bool {
         .any(|p| name.starts_with(p))
 }
 
+/// Build DuckStation's argv: the configured switches, then `--`, then the
+/// disc path. DuckStation documents its usage as `[parameters] [--] [boot
+/// filename]`; the `--` separator is what makes a path containing spaces or a
+/// leading dash be treated as the disc to boot rather than as an unknown
+/// switch (which leaves DuckStation sitting on its own UI instead of starting
+/// the game). The separator is harmless for plain paths, so it's always added.
+fn duckstation_args(args: &[String], iso_path: &str) -> Vec<String> {
+    let mut argv: Vec<String> = args.to_vec();
+    argv.push("--".to_string());
+    argv.push(iso_path.to_string());
+    argv
+}
+
+/// Env vars a bundle/AppImage exports for *its own* runtime. If the launcher
+/// itself runs from an AppImage or Tauri bundle, these point at the launcher's
+/// libraries and AppDir; inherited by a spawned game they make it resolve the
+/// launcher's libs instead of its own, surfacing as dynamic-linker "undefined
+/// symbol" crashes (e.g. an emulator AppImage picking up the launcher's libpng
+/// and dying on `png_get_num_frames`). Strip them so each game starts clean.
+const LEAKED_RUNTIME_ENV_VARS: &[&str] = &[
+    "LD_LIBRARY_PATH",
+    "LD_PRELOAD",
+    "APPDIR",
+    "APPIMAGE",
+    "ARGV0",
+    "OWD",
+];
+
+fn sanitize_child_env(cmd: &mut Command) {
+    for var in LEAKED_RUNTIME_ENV_VARS {
+        cmd.env_remove(var);
+    }
+}
+
 impl GameProcessManager {
     pub fn launch(
         &self,
@@ -162,7 +196,7 @@ impl GameProcessManager {
                     .as_ref()
                     .unwrap_or(&runners.duckstation.default_args);
                 let mut cmd = Command::new(&bin);
-                cmd.args(args).arg(iso_path);
+                cmd.args(duckstation_args(args, iso_path));
                 self.launch_with_iso_scan(
                     cmd,
                     &bin,
@@ -197,16 +231,20 @@ impl GameProcessManager {
     /// reaper PID hidden, …) doesn't leave an orphan running with no UI to
     /// kill it.
     ///
-    /// **Discovery (≤ `STEAM_DISCOVERY_TIMEOUT_SECS`):** poll for either
+    /// **Discovery (unbounded):** poll for either
     /// 1. any `/proc` entry whose cmdline contains `AppId=<id>\0` (Steam
     ///    reaper, `pressure-vessel-wrap`, etc.), **or**
     /// 2. Steam flipping `StateAppRunning` in `appmanifest_<id>.acf`.
     ///
-    /// Either is sufficient to declare the game launched. The cold-start
-    /// timeout is generous (was 15s; now 120s) because Steam itself may
-    /// need to boot. The loop also polls
-    /// [`super::GameProcessManager::stop_requested`] so the user can abort
-    /// discovery early via the UI rather than waiting the full 120 s.
+    /// Either is sufficient to declare the game launched. There is
+    /// deliberately no deadline: Steam may cold-boot or sit installing an
+    /// update for many minutes before the game starts, and a timeout would
+    /// flip the launcher back to Menu while the game later comes up
+    /// untracked. The loop instead polls
+    /// [`super::GameProcessManager::stop_requested`] every 500 ms so the
+    /// user can always cancel via the in-game menu (Exit game); the
+    /// in-game idle auto-close prompt is the backstop for a launch nobody
+    /// is waiting on.
     ///
     /// **Monitoring:** poll the PID signal every second. The game is
     /// considered stopped after `STEAM_STOPPED_CONSECUTIVE_POLLS`
@@ -236,8 +274,8 @@ impl GameProcessManager {
                 "Invalid Steam appId 0 for game '{game_id}' - set a real appId in config.yaml"
             )));
         }
-        const STEAM_DISCOVERY_TIMEOUT_SECS: u64 = 120;
         const STEAM_DISCOVERY_INTERVAL_MS: u64 = 500;
+        const STEAM_DISCOVERY_HEARTBEAT_SECS: u64 = 30;
         const STEAM_MONITOR_INTERVAL_MS: u64 = 1000;
         // Consecutive "no AppId=<id> PIDs" polls required before declaring
         // the game gone. At 1 s/poll this is a 5 s grace period - long
@@ -323,16 +361,16 @@ impl GameProcessManager {
             }
 
             // ---------- Discovery phase ----------
-            let discovery_deadline = std::time::Instant::now()
-                + std::time::Duration::from_secs(STEAM_DISCOVERY_TIMEOUT_SECS);
+            // Unbounded - see the launch_steam doc comment. Ends only on a
+            // positive signal or a stop request.
+            let discovery_started = std::time::Instant::now();
+            let mut next_heartbeat_secs = STEAM_DISCOVERY_HEARTBEAT_SECS;
             let mut detected_via: Option<&'static str> = None;
-            let mut aborted = false;
-            while std::time::Instant::now() < discovery_deadline {
+            loop {
                 if stop_requested_arc.load(std::sync::atomic::Ordering::SeqCst) {
                     log::info!(
                         "Steam game '{gid}' (AppId={app_id}) discovery aborted by stop request"
                     );
-                    aborted = true;
                     break;
                 }
                 let pids = crate::proc::find_processes_by_cmdline(&proc_src, &needle);
@@ -358,22 +396,24 @@ impl GameProcessManager {
                         break;
                     }
                 }
+                let waited_secs = discovery_started.elapsed().as_secs();
+                if waited_secs >= next_heartbeat_secs {
+                    log::info!(
+                        "Steam game '{gid}' (AppId={app_id}) not up after {waited_secs}s - \
+                         still waiting (Steam may be installing an update); cancel via the \
+                         in-game menu if needed"
+                    );
+                    next_heartbeat_secs = waited_secs + STEAM_DISCOVERY_HEARTBEAT_SECS;
+                }
                 std::thread::sleep(std::time::Duration::from_millis(
                     STEAM_DISCOVERY_INTERVAL_MS,
                 ));
             }
 
-            if !aborted && detected_via.is_none() {
-                log::warn!(
-                    "Steam game '{gid}' (AppId={app_id}) not detected within \
-                     {STEAM_DISCOVERY_TIMEOUT_SECS}s - returning launcher to menu."
-                );
-            }
-
             // ---------- Monitoring phase ----------
-            // Skipped entirely on stop-during-discovery or discovery
-            // timeout; the cleanup tail still runs in either case.
-            if detected_via.is_some() && !aborted {
+            // Skipped entirely on stop-during-discovery; the cleanup tail
+            // still runs in that case.
+            if detected_via.is_some() {
                 let mut consecutive_stopped = 0u32;
                 loop {
                     std::thread::sleep(std::time::Duration::from_millis(STEAM_MONITOR_INTERVAL_MS));
@@ -466,13 +506,57 @@ impl GameProcessManager {
         // may re-fork internally, causing the spawned wrapper to exit immediately while the real
         // emulator keeps running. Instead we scan /proc for the process that has iso_path in its
         // cmdline, mirroring how the Steam launcher watches the reaper.
+        log::info!(
+            "Launching iso-scan game '{}': {} {:?}",
+            game_id,
+            label,
+            cmd.get_args().collect::<Vec<_>>()
+        );
+        sanitize_child_env(&mut cmd);
         let mut child = cmd
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
             .spawn()
             .map_err(|e| {
                 LauncherError::ProcessSpawnFailed(format!("Failed to launch '{}': {}", label, e))
             })?;
+
+        // Capture the emulator's stdout/stderr so launch failures (missing
+        // BIOS, unreadable disc image, AppImage/FUSE errors) land in the log
+        // instead of vanishing. Without readers draining these pipes a chatty
+        // emulator could also block on a full pipe buffer.
+        if let Some(out) = child.stdout.take() {
+            let handle = app_handle.clone();
+            let gid = game_id.to_string();
+            std::thread::spawn(move || {
+                for line in BufReader::new(out).lines().map_while(Result::ok) {
+                    log::info!("[{}] {}", gid, line);
+                    let _ = handle.emit(
+                        "game_log",
+                        GameLogPayload {
+                            stream: "stdout".into(),
+                            line,
+                        },
+                    );
+                }
+            });
+        }
+        if let Some(err) = child.stderr.take() {
+            let handle = app_handle.clone();
+            let gid = game_id.to_string();
+            std::thread::spawn(move || {
+                for line in BufReader::new(err).lines().map_while(Result::ok) {
+                    log::warn!("[{}] {}", gid, line);
+                    let _ = handle.emit(
+                        "game_log",
+                        GameLogPayload {
+                            stream: "stderr".into(),
+                            line,
+                        },
+                    );
+                }
+            });
+        }
 
         // Reap the direct child in the background to avoid a zombie.
         std::thread::spawn(move || {
@@ -504,6 +588,7 @@ impl GameProcessManager {
         let game_id_arc = Arc::clone(&self.current_game_id);
         let watched_arc = Arc::clone(&self.watched_pid);
         let process_group_arc = Arc::clone(&self.process_group);
+        let stop_requested_arc = Arc::clone(&self.stop_requested);
         let shared_arc = Arc::clone(&shared);
         let started_arc = Arc::clone(&self.game_started_at);
         let playtime_arc = Arc::clone(&self.playtime);
@@ -511,30 +596,55 @@ impl GameProcessManager {
         let gid = game_id.to_string();
 
         std::thread::spawn(move || {
-            let mut pcsx2_pid: Option<u32> = None;
-            for _ in 0..30 {
-                if let Some(pid) =
-                    crate::proc::find_process_by_cmdline(&crate::proc::LinuxProcSource, &needle)
-                {
-                    pcsx2_pid = Some(pid);
+            let proc_src = crate::proc::LinuxProcSource;
+            // Unbounded scan: first-run AppImage/FUSE extraction or a slow
+            // disk can push emulator startup well past any small timeout,
+            // and giving up would flip the launcher to Menu while the
+            // emulator comes up untracked moments later. The loop ends on a
+            // match or a user cancel (stop_requested); a startup crash is
+            // visible via the captured stderr and leaves the user one
+            // cancel away from the menu.
+            const SCAN_HEARTBEAT_SECS: u64 = 30;
+            let scan_started = std::time::Instant::now();
+            let mut next_heartbeat_secs = SCAN_HEARTBEAT_SECS;
+            let mut emu_pid: Option<u32> = None;
+            let mut aborted = false;
+            loop {
+                if stop_requested_arc.load(std::sync::atomic::Ordering::SeqCst) {
+                    log::info!("Emulator scan for '{gid}' aborted by stop request");
+                    aborted = true;
                     break;
+                }
+                if let Some(pid) = crate::proc::find_process_by_cmdline(&proc_src, &needle) {
+                    emu_pid = Some(pid);
+                    break;
+                }
+                let waited_secs = scan_started.elapsed().as_secs();
+                if waited_secs >= next_heartbeat_secs {
+                    log::info!(
+                        "Emulator process for '{gid}' (iso='{needle}') not up after \
+                         {waited_secs}s - still waiting; cancel via the in-game menu if needed"
+                    );
+                    next_heartbeat_secs = waited_secs + SCAN_HEARTBEAT_SECS;
                 }
                 std::thread::sleep(std::time::Duration::from_millis(500));
             }
 
-            if let Some(pid) = pcsx2_pid {
+            if let Some(pid) = emu_pid {
                 log::info!("Emulator process found for '{}': pid={}", gid, pid);
                 *lock_or_recover(&watched_arc) = Some(pid);
-                while crate::proc::process_exists(&crate::proc::LinuxProcSource, pid) {
+                while crate::proc::process_exists(&proc_src, pid) {
                     std::thread::sleep(std::time::Duration::from_secs(1));
                 }
                 log::info!("Emulator process for '{}' (pid={}) exited", gid, pid);
                 *lock_or_recover(&watched_arc) = None;
-            } else {
-                log::warn!(
-                    "Emulator process for '{}' (iso='{}') not found within 15s; treating as stopped",
-                    gid, needle
-                );
+            } else if aborted {
+                // The emulator may have appeared in the race window between
+                // the last scan and the stop request - sweep by cmdline so a
+                // cancel never leaves an orphan running behind the menu.
+                for pid in crate::proc::find_processes_by_cmdline(&proc_src, &needle) {
+                    super::kill_process_tree(pid);
+                }
             }
 
             let (gid_final, elapsed_secs) = finish_session(
@@ -640,6 +750,7 @@ impl GameProcessManager {
         // direct child's `wait()` returns immediately - but every member
         // of the original pgid is still alive. We use the pgid below to
         // keep the watcher thread blocked until the **whole tree** exits.
+        sanitize_child_env(&mut cmd);
         let mut child = cmd
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -802,5 +913,64 @@ impl GameProcessManager {
         });
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{duckstation_args, sanitize_child_env};
+    use std::ffi::OsStr;
+    use std::process::Command;
+
+    // The launcher must not leak its own bundle/AppImage runtime vars into a
+    // spawned game (root cause of the DuckStation `png_get_num_frames` crash).
+    #[test]
+    fn sanitize_child_env_removes_leaked_runtime_vars_and_keeps_others() {
+        let mut cmd = Command::new("true");
+        cmd.env("LD_LIBRARY_PATH", "/launcher/lib");
+        cmd.env("LD_PRELOAD", "/launcher/shim.so");
+        cmd.env("APPDIR", "/tmp/.mount_launcher");
+        cmd.env("HOME", "/home/player");
+        sanitize_child_env(&mut cmd);
+
+        let removed: Vec<_> = cmd
+            .get_envs()
+            .filter(|(_, v)| v.is_none())
+            .map(|(k, _)| k.to_owned())
+            .collect();
+        assert!(removed.contains(&OsStr::new("LD_LIBRARY_PATH").to_owned()));
+        assert!(removed.contains(&OsStr::new("LD_PRELOAD").to_owned()));
+        assert!(removed.contains(&OsStr::new("APPDIR").to_owned()));
+
+        // Unrelated overrides are left untouched.
+        let kept_home = cmd
+            .get_envs()
+            .any(|(k, v)| k == OsStr::new("HOME") && v == Some(OsStr::new("/home/player")));
+        assert!(kept_home);
+    }
+
+    // LAUNCH-40: the disc path is appended after a `--` separator so paths with
+    // spaces (or a leading dash) are parsed by DuckStation as the boot file.
+    #[test]
+    fn duckstation_args_places_disc_after_separator() {
+        let defaults = ["-batch".to_string(), "-fullscreen".to_string()];
+        let argv = duckstation_args(&defaults, "/media/games/Final Fantasy VII (Disc 1).cue");
+        assert_eq!(
+            argv,
+            vec![
+                "-batch".to_string(),
+                "-fullscreen".to_string(),
+                "--".to_string(),
+                "/media/games/Final Fantasy VII (Disc 1).cue".to_string(),
+            ]
+        );
+    }
+
+    // LAUNCH-41: the separator is still emitted when no switches are configured,
+    // and the disc remains the final argument.
+    #[test]
+    fn duckstation_args_emits_separator_with_empty_args() {
+        let argv = duckstation_args(&[], "/games/disc.bin");
+        assert_eq!(argv, vec!["--".to_string(), "/games/disc.bin".to_string()]);
     }
 }

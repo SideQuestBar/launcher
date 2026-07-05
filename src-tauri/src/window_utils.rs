@@ -313,14 +313,45 @@ pub(crate) fn focus_process(root_pid: u32) {
 
 fn xdotool_focus(pid: u32, sync: bool) {
     let pid_str = pid.to_string();
+    let mut cmd = std::process::Command::new("xdotool");
+    cmd.args(["search", "--pid", &pid_str, "windowactivate"]);
     if sync {
-        let _ = std::process::Command::new("xdotool")
-            .args(["search", "--pid", &pid_str, "windowactivate", "--sync"])
-            .output();
-    } else {
-        let _ = std::process::Command::new("xdotool")
-            .args(["search", "--pid", &pid_str, "windowactivate"])
-            .output();
+        cmd.arg("--sync");
+    }
+    // `--sync` blocks until the WM actually activates the window, which an
+    // FSP-restricted or wedged WM can refuse forever - and this runs on
+    // Tauri command handlers and the MQTT thread. Bound the wait: past the
+    // deadline the activation request has already been sent, so reaping the
+    // waiter loses nothing.
+    let mut child = match cmd
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+    {
+        Ok(c) => c,
+        Err(_) => return,
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => return,
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            Ok(None) => {
+                log::warn!("xdotool windowactivate for pid {pid} still running after 2s - killing");
+                let _ = child.kill();
+                let _ = child.wait();
+                return;
+            }
+            Err(e) => {
+                log::warn!("xdotool windowactivate for pid {pid}: wait failed: {e}");
+                let _ = child.kill();
+                let _ = child.wait();
+                return;
+            }
+        }
     }
 }
 

@@ -40,8 +40,7 @@ automatically: `git config core.hooksPath .githooks`.
   `de.ts`, and `fr.ts` together.
 - **Every behaviour change lands with a test** in the layer that exercises it;
   bug fixes add the regression test first. See the testing matrix in
-  [CLAUDE.md](CLAUDE.md) and the canonical case list in
-  [docs/TEST_PLAN.md](docs/TEST_PLAN.md).
+  [CLAUDE.md](CLAUDE.md).
 - **Config changes** must update `config.yaml.example` and
   [docs/configuration.md](docs/configuration.md) in the same PR.
 - Commit messages follow [Conventional Commits](https://www.conventionalcommits.org)

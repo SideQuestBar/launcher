@@ -39,7 +39,10 @@ runners:
   duckstation:
     appImage: ~/.local/bin/DuckStation.AppImage  # path to binary or AppImage; default if omitted: duckstation-qt
     defaultArgs:                                 # applied unless the game overrides extraArgs
+      - "-batch"                                 # quit when the game powers off so the launcher regains focus
       - "-fullscreen"
+    # The disc path is always appended after a "--" separator, as DuckStation
+    # requires: duckstation-qt [parameters] [--] [boot filename]
 
 # ---------------------------------------------------------------------------
 # Controller (optional - defaults shown commented out)

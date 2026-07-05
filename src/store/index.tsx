@@ -92,8 +92,9 @@ function applyUiScale(scale: number) {
 
 /**
  * Globally accessible store snapshot exposed in dev/test builds only.
- * E2E specs read this through `browser.execute(() => window.__APP_STATE__)`
- * to assert on store contents without round-tripping through the DOM.
+ * Handy for manual debugging from the devtools console
+ * (`window.__APP_STATE__` / `window.__APP_ACTIONS__`) without round-tripping
+ * through the DOM.
  *
  * Stripped from production via the `import.meta.env.DEV` gate at the
  * assignment site below.
@@ -349,9 +350,9 @@ export function LauncherStoreProvider(props: { children: JSX.Element }) {
     currentGame,
   };
 
-  // Expose the store on window in dev/test builds so E2E specs can read
-  // and reset it without going through the DOM. SolidJS reactivity is
-  // preserved because we're handing out the live store proxy.
+  // Expose the store on window in dev/test builds for manual inspection
+  // from the devtools console. SolidJS reactivity is preserved because
+  // we're handing out the live store proxy.
   if (import.meta.env.DEV && typeof window !== 'undefined') {
     window.__APP_STATE__ = state;
     window.__APP_ACTIONS__ = actions;

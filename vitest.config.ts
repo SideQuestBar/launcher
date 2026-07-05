@@ -2,8 +2,8 @@ import path from 'node:path';
 import solid from 'vite-plugin-solid';
 import { defineConfig } from 'vitest/config';
 
-// vite-plugin-solid needs `ssr: false` so the JSX transform produces client
-// code; solid-js is otherwise tree-shaken to the SSR build under happy-dom.
+// The `development`/`browser` resolve conditions force solid-js to its
+// client build; Vitest would otherwise pick the SSR build under happy-dom.
 export default defineConfig({
   plugins: [solid()],
   resolve: {
@@ -30,9 +30,9 @@ export default defineConfig({
       include: ['src/**/*.{ts,tsx}'],
       exclude: [
         'src/**/*.test.{ts,tsx}',
+        'src/test-utils.tsx',
         'src/types/**',
         'src/i18n/countries-*.ts',
-        'src/main.tsx',
         'src/index.tsx',
       ],
     },
