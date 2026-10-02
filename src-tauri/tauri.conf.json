@@ -22,7 +22,8 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self' tauri:; img-src 'self' tauri: https: data: blob: game-asset: app-asset: ipc: http://ipc.localhost; media-src 'self' tauri: https: blob: game-asset: app-asset: ipc: http://ipc.localhost; script-src 'self' tauri:; style-src 'self' tauri: 'unsafe-inline'; connect-src 'self' tauri: https: blob: ws: wss: ipc: http://ipc.localhost"
+      "csp": "default-src 'self' tauri:; img-src 'self' tauri: https: data: blob: game-asset: app-asset:; media-src 'self' tauri: https: blob: game-asset: app-asset:; script-src 'self' tauri:; style-src 'self' tauri: 'unsafe-inline'; connect-src 'self' tauri: blob: ipc: http://ipc.localhost; object-src 'none'; frame-src 'none'; base-uri 'self'; form-action 'none'",
+      "devCsp": "default-src 'self' tauri:; img-src 'self' tauri: https: data: blob: game-asset: app-asset: ipc: http://ipc.localhost; media-src 'self' tauri: https: blob: game-asset: app-asset: ipc: http://ipc.localhost; script-src 'self' tauri:; style-src 'self' tauri: 'unsafe-inline'; connect-src 'self' tauri: https: blob: ws: wss: ipc: http://ipc.localhost"
     }
   },
   "bundle": {

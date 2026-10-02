@@ -241,8 +241,9 @@ export function dispatchAction(
   //    Space, Escape, Backspace, Tab historically did not advance konami).
   //    Konami is checked even when a pre-launch countdown is active,
   //    matching the original keyboard handler ordering.
-  //  - controller: every action advances konami, but only when no
-  //    pre-launch countdown is active (matches original ordering).
+  //  - controller: every action advances konami while no pre-launch
+  //    countdown is active. During the countdown only 'b' does, on its way
+  //    to cancelling the launch.
   const isNavAction =
     action === 'nav_up' || action === 'nav_down' || action === 'nav_left' || action === 'nav_right';
   const konamiEligible =

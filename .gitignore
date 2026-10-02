@@ -11,3 +11,5 @@ src-tauri/licenses.json
 # Game Data
 config.yaml
 games
+
+graphify-out

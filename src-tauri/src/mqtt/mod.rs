@@ -26,6 +26,7 @@ use rumqttc::{Client, Event, LastWill, MqttOptions, Packet, QoS, TlsConfiguratio
 use std::sync::Arc;
 use std::time::Duration;
 
+pub(crate) use actions::close_game_with_status;
 use actions::handle_message;
 use discovery::build_discovery_messages;
 use state::{build_state_payload, publish_state};

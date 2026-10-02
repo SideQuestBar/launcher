@@ -110,6 +110,32 @@ describe('ExitGameDialog - idle variant', () => {
     expect(onClose).not.toHaveBeenCalled();
   });
 
+  // An NTP correction on a cabinet that booted with a wrong clock must not
+  // be mistaken for the player having walked away.
+  it('does not auto-close when the wall clock jumps forward', () => {
+    vi.useFakeTimers();
+    const onAutoClose = vi.fn();
+    render(() => (
+      <ExitGameDialog
+        gameTitle="Celeste"
+        focusIndex={1}
+        variant="idle"
+        countdownSecs={120}
+        countdownActive={true}
+        cancelLabel="Return to game"
+        onClose={() => {}}
+        onCancel={() => {}}
+        onAutoClose={onAutoClose}
+      />
+    ));
+
+    vi.advanceTimersByTime(1_000);
+    vi.setSystemTime(Date.now() + 3_600_000);
+    vi.advanceTimersByTime(1_000);
+
+    expect(onAutoClose).not.toHaveBeenCalled();
+  });
+
   it('omits the countdown line when the timer is paused', () => {
     const { queryByText } = render(() => (
       <ExitGameDialog

@@ -3,7 +3,7 @@ mqtt:
   host: "127.0.0.1"
   port: 1883                   # optional, default 1883
 #   username: "user"          # optional
-#   password: "pass"          # optional
+#   password: "pass"          # optional; keep this file private (chmod 600)
 #   machine_id: "cab-01"      # optional, falls back to system hostname
   topic_prefix: "gamestation"  # optional, base prefix; default "gamestation"
   qos: 1                       # optional, default 1 (one of 0/1/2)

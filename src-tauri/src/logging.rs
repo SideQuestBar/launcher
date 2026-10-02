@@ -273,6 +273,10 @@ pub fn prune_old_logs(dir: &Path, base_stem: &str, retention_days: u32) {
 /// and exposes the frontend `@tauri-apps/plugin-log` API so SolidJS code
 /// can write to the same pipeline.
 ///
+/// `TargetKind::Webview` is deliberately absent: it forwards every backend
+/// record *to* the webview as an event (game stdout included), which nothing
+/// subscribes to. Frontend records reach the two sinks below without it.
+///
 /// The path passed to `TargetKind::Folder` is interpreted as the *directory*
 /// containing the log file; the basename comes from the second argument
 /// (or `tauri.conf.json`'s `productName` if `None`). We split the resolved
@@ -317,11 +321,6 @@ pub fn build_plugin(
                 path: log_dir,
                 file_name: Some(timestamped_stem),
             }),
-            // Frontend `log.info(...)` etc. are routed through `Webview`.
-            // The plugin pipes them back into the same `log` facade so
-            // they hit the stderr + file targets above with a `webview`
-            // target label.
-            Target::new(TargetKind::Webview),
         ])
 }
 

@@ -86,7 +86,7 @@ The two automated layers are Rust (`cargo test`) and the Vitest frontend suite (
 | File | Purpose |
 |---|---|
 | `main.rs` | Thin binary entry point - calls `lib::run()` |
-| `lib.rs` | App setup, plugin registration (single-instance, log, opener, autostart, updater), `AppState` init, thread spawning, `game-asset://` / `app-asset://` URI scheme handlers |
+| `lib.rs` | App setup, plugin registration (single-instance, log, navigation guard, autostart, updater), `AppState` init, thread spawning, `game-asset://` / `app-asset://` URI scheme handlers |
 | `commands.rs` | All `#[tauri::command]` handlers (called from frontend via `invoke()`) |
 | `config/mod.rs`, `config/types.rs` | Config loader (`load_config`, `ensure_config`, early-boot `read_early_peek` / `early_app_data_dir` peeks) + the serde structs (incl. `MqttTlsConfig`, `UpdaterConfig`, `AutostartConfig`) |
 | `logging.rs` | CLI parsing (`--log-level`, `--log-file`) and `tauri-plugin-log` builder configuration - backend + frontend logs share one stderr+file pipeline |
@@ -100,7 +100,7 @@ The two automated layers are Rust (`cargo test`) and the Vitest frontend suite (
 | `playtime.rs` | Per-game lifetime totals, persisted JSON, atomic + fsynced writes |
 | `effects.rs` | `ActionEffects` trait - destructive system actions (restart/reboot/shutdown) shared by the MQTT dispatcher and the Settings-menu commands |
 | `audio.rs` | Default-sink volume control via `pactl` (PulseAudio / PipeWire) |
-| `util.rs` | `lock_or_recover` (poison-recovering mutex lock) + `signal_pid` / `signal_pgid` (direct `kill(2)`) |
+| `util.rs` | `lock_or_recover` (poison-recovering mutex lock), `signal_pid` / `signal_pgid` (direct `kill(2)`), `run_with_timeout` (bounded wait on helper binaries) |
 | `controller.rs` | gilrs gamepad polling loop (8ms), button/axis mapping, event emit |
 | `mqtt/mod.rs` | MQTT client setup + reconnect loop |
 | `mqtt/actions.rs` | Inbound action handlers (launch, lock, system shutdown, …) |

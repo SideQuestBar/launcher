@@ -164,6 +164,10 @@ The handler returns file bytes with the appropriate MIME type, a 403 for travers
 
 SVG is in the allowlist even though an SVG can carry `<script>`. That is safe because the CSP grants these schemes in `img-src`/`media-src` only, and scripts never execute inside an `<img>`. To keep it safe if the document ever navigates to or embeds an asset URL directly, every response also carries `X-Content-Type-Options: nosniff` and `Content-Security-Policy: default-src 'none'; sandbox`.
 
+### Navigation guard
+
+The webview is not allowed to leave the launcher's own pages. A small plugin in `lib.rs` (`navigation_guard`) rejects every navigation whose target is not the bundled frontend (`tauri://localhost`) or, in dev builds, the Vite dev server. Links rendered from help pages, game descriptions and the licenses table are therefore inert: on a cabinet there is no browser chrome to come back with, so following one would strand the launcher on that website. Blocked attempts are logged at `warn`.
+
 ## Key component roles
 
 | Component | Role |

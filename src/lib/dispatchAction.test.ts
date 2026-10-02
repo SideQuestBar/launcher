@@ -462,6 +462,25 @@ describe('konami FSM (UNIT-F-10)', () => {
     expect(actions.setView).toHaveBeenCalledWith('easter-egg');
   });
 
+  it('controller B during the pre-launch countdown advances konami and cancels', () => {
+    const { ctx, advanceKonami, cancelPreLaunch } = makeCtx({
+      state: { launchingGame: makeGame() },
+    });
+    dispatchAction('b', 'pad', ctx);
+    expect(advanceKonami).toHaveBeenCalledWith('b');
+    expect(cancelPreLaunch).toHaveBeenCalledTimes(1);
+  });
+
+  it('other controller actions during the countdown leave konami untouched', () => {
+    const { ctx, advanceKonami, cancelPreLaunch } = makeCtx({
+      state: { launchingGame: makeGame() },
+    });
+    dispatchAction('a', 'pad', ctx);
+    dispatchAction('nav_up', 'pad', ctx);
+    expect(advanceKonami).not.toHaveBeenCalled();
+    expect(cancelPreLaunch).not.toHaveBeenCalled();
+  });
+
   it('keyboard only advances konami on nav_* actions', () => {
     const { ctx, advanceKonami } = makeCtx({ advanceKonamiReturnValue: false });
     dispatchAction('a', 'kb', ctx);

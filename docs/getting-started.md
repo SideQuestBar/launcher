@@ -206,7 +206,7 @@ Find the app ID in the Steam store URL - for example `store.steampowered.com/app
     appId: 504230
 ```
 
-The launcher fires `xdg-open steam://rungameid/<appId>` and then watches `/proc` and Steam's own `appmanifest_<appId>.acf` to know when the game has started and stopped. You do **not** have to keep Steam running - the discovery window covers cold-starts up to 120 seconds.
+The launcher fires `xdg-open steam://rungameid/<appId>` and then watches `/proc` and Steam's own `appmanifest_<appId>.acf` to know when the game has started and stopped. You do **not** have to keep Steam running - discovery has no deadline, so a Steam cold-start (or a pre-launch update) is covered. See [game-launchers.md](game-launchers.md) for the details.
 
 ### 4b. Native Linux executables
 
@@ -340,7 +340,7 @@ Steam is happy to take focus, start in Big Picture, and pop notifications at the
 - **Sign Steam in once manually** before you hand the cabinet over. The launcher cannot complete the Steam login flow for you.
 - **`<FILL_ME_IN>`** - anything site-specific (family library, parental controls, region, big-picture controller layout) goes here.
 
-You don't need Steam to be running when the launcher boots; the launcher will cold-start Steam when the first Steam game is launched (the 120 s discovery window covers it).
+You don't need Steam to be running when the launcher boots; the launcher will cold-start Steam when the first Steam game is launched (discovery waits for as long as Steam needs).
 
 ---
 

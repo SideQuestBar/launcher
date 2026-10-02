@@ -10,7 +10,7 @@ This logic lives in `src-tauri/src/window_utils.rs`.
 
 The launcher tests compositors in this order and uses the first one it can confirm is running:
 
-1. **Hyprland** - `HYPRLAND_INSTANCE_SIGNATURE` env var, or any subdirectory under `/tmp/hypr/` (covers autostart / systemd launches that lose the env var)
+1. **Hyprland** - `HYPRLAND_INSTANCE_SIGNATURE` env var, or any instance directory under `$XDG_RUNTIME_DIR/hypr/` (Hyprland 0.40 and later) or `/tmp/hypr/` (older releases). The directory scan covers autostart / systemd launches that lose the env var
 2. **Sway** - `SWAYSOCK` env var
 3. **KDE / KWin** - `XDG_CURRENT_DESKTOP` contains `KDE`, or `KDE_FULL_SESSION` is set
 4. **Generic Wayland** - `WAYLAND_DISPLAY` env var
@@ -68,6 +68,8 @@ xdotool search --pid <game-pid> windowactivate              # raising a game win
 Attempts `xdotool` (for XWayland windows) then `swaymsg` (in case the compositor is Sway-compatible).
 
 On **every** compositor, raising the launcher additionally falls through to Tauri's `window.show()` and `window.set_focus()` as a final best-effort step.
+
+Every helper call (`hyprctl`, `swaymsg`, `qdbus6`/`qdbus`, `wmctrl`, `xdotool`) is bounded to 2 seconds. A helper that is still running at that point is killed, so a wedged compositor IPC socket cannot hang the Guide button, the MQTT thread, or a Tauri command.
 
 ---
 

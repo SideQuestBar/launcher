@@ -55,7 +55,7 @@ const DEFAULT_CONFIG: &str = r#"# SideLauncher - configuration file
 #   host: "192.168.1.100"
 #   port: 1883                 # default 1883
 #   username: "user"           # optional
-#   password: "pass"           # optional
+#   password: "pass"           # optional; keep this file private (chmod 600)
 #   machine_id: "cab-01"       # optional, defaults to system hostname
 #   topic_prefix: "gamestation" # base topic prefix; default "gamestation"
 #   qos: 1                     # 0 / 1 / 2; default 1
@@ -367,6 +367,38 @@ pub fn load_config(path: &Path) -> Result<LauncherConfig, String> {
 
     serde_norway::from_str(&content)
         .map_err(|e| format!("Failed to parse {}: {}", path.display(), e))
+}
+
+/// Permission bits that let anyone other than the owner read the file.
+const GROUP_OR_OTHER_READABLE: u32 = 0o044;
+
+/// Whether a config holding `mqtt.password` is readable by other local
+/// users. [`ensure_config`] creates the file `0600`, but a hand-written or
+/// copied-in config gets the umask default, which is usually world-readable.
+fn exposes_mqtt_password(config: &LauncherConfig, mode: u32) -> bool {
+    let has_password = config
+        .mqtt
+        .as_ref()
+        .is_some_and(|m| m.password.as_deref().is_some_and(|p| !p.is_empty()));
+    has_password && mode & GROUP_OR_OTHER_READABLE != 0
+}
+
+/// Logs a warning when [`exposes_mqtt_password`] holds for the file at `path`.
+pub fn warn_if_credentials_exposed(path: &Path, config: &LauncherConfig) {
+    use std::os::unix::fs::PermissionsExt;
+    let Ok(meta) = std::fs::metadata(path) else {
+        return;
+    };
+    let mode = meta.permissions().mode();
+    if exposes_mqtt_password(config, mode) {
+        log::warn!(
+            "{} contains mqtt.password but is readable by other users (mode {:03o}) - \
+             run `chmod 600 {}`",
+            path.display(),
+            mode & 0o777,
+            path.display()
+        );
+    }
 }
 
 /// Fault-tolerant early-boot snapshot of the handful of config fields needed
@@ -721,6 +753,48 @@ categories: []
         let p = dir.path().join("does-not-exist.yaml");
         let err = load_config(&p).expect_err("missing file must fail");
         assert!(err.contains("Failed to read"));
+    }
+
+    // ── credential exposure (SEC-16) ────────────────────────────────────────
+
+    fn config_with_mqtt_password(password: Option<&str>) -> LauncherConfig {
+        let mut cfg: LauncherConfig =
+            serde_norway::from_str("categories: []\ngames: []\nmqtt:\n  host: broker.example\n")
+                .unwrap();
+        cfg.mqtt.as_mut().unwrap().password = password.map(String::from);
+        cfg
+    }
+
+    #[test]
+    fn exposes_mqtt_password_flags_group_or_world_readable_files() {
+        let cfg = config_with_mqtt_password(Some("hunter2"));
+        assert!(exposes_mqtt_password(&cfg, 0o100644));
+        assert!(exposes_mqtt_password(&cfg, 0o100640));
+        assert!(exposes_mqtt_password(&cfg, 0o100604));
+        assert!(!exposes_mqtt_password(&cfg, 0o100600));
+    }
+
+    #[test]
+    fn exposes_mqtt_password_ignores_configs_without_a_password() {
+        assert!(!exposes_mqtt_password(
+            &config_with_mqtt_password(None),
+            0o100644
+        ));
+        assert!(!exposes_mqtt_password(
+            &config_with_mqtt_password(Some("")),
+            0o100644
+        ));
+        let no_mqtt: LauncherConfig =
+            serde_norway::from_str("categories: []\ngames: []\n").unwrap();
+        assert!(!exposes_mqtt_password(&no_mqtt, 0o100644));
+    }
+
+    #[test]
+    fn mqtt_config_debug_output_redacts_the_password() {
+        let cfg = config_with_mqtt_password(Some("hunter2"));
+        let rendered = format!("{cfg:?}");
+        assert!(!rendered.contains("hunter2"), "{rendered}");
+        assert!(rendered.contains("<redacted>"), "{rendered}");
     }
 
     // ── resolve_config_path ─────────────────────────────────────────────────

@@ -51,6 +51,20 @@ describe('LaunchCountdown', () => {
     expect(onLaunch).toHaveBeenCalledTimes(1);
   });
 
+  it('does not launch early when the wall clock jumps forward', () => {
+    vi.useFakeTimers();
+    const onLaunch = vi.fn();
+    render(() => (
+      <LaunchCountdown game={game} delaySecs={5} onLaunch={onLaunch} onCancel={() => {}} />
+    ));
+
+    vi.advanceTimersByTime(1_000);
+    vi.setSystemTime(Date.now() + 3_600_000);
+    vi.advanceTimersByTime(1_000);
+
+    expect(onLaunch).not.toHaveBeenCalled();
+  });
+
   it('invokes onCancel when the cancel control is clicked', () => {
     const onCancel = vi.fn();
     const { getByRole } = render(() => (

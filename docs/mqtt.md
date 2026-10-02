@@ -278,6 +278,7 @@ When `locked` is `true`:
 - All controller and keyboard input is ignored by the frontend.
 - The `LockOverlay` component covers the screen.
 - MQTT commands continue to work (the backend is not locked, only the frontend UI).
+- A running game is frozen (SIGSTOP) and the launcher is raised over it. Unlocking resumes the game, unless it was already paused by the in-game menu or the idle prompt when the lock fired - in that case it stays paused and the user lands back on that menu.
 - Toggle off with `cmd/lock`, or set explicitly via `locked/set` (`ON`/`OFF`). Automations should use `locked/set`: the toggle verbs flip state on every delivery, so a QoS-1 redelivery leaves the lock in the wrong position (see [Idempotency and QoS-1 redelivery](#idempotency-and-qos-1-redelivery)).
 
 The `locked` state is reflected in the published state payload so other subscribers can see it.

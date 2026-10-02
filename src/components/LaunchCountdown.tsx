@@ -24,11 +24,11 @@ const POLL_INTERVAL_MS = 100;
 export default function LaunchCountdown(props: Props) {
   onMount(() => {
     const total = props.delaySecs * 1000;
-    const start = Date.now();
+    const start = performance.now();
     let launched = false;
 
     const id = setInterval(() => {
-      const elapsed = Date.now() - start;
+      const elapsed = performance.now() - start;
       const left = Math.max(0, total - elapsed);
       if (left <= 0 && !launched) {
         launched = true;

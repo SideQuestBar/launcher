@@ -18,6 +18,10 @@ concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+# Fork PRs run this workflow; it only ever needs to read the repository.
+permissions:
+  contents: read
+
 jobs:
   ci:
     name: ci
@@ -34,6 +38,9 @@ jobs:
 
       - name: TypeScript no-emit build
         run: bunx tsc --noEmit
+
+      - name: i18n key parity
+        run: bun run i18n:check
 
       - name: cargo fmt
         run: cargo fmt --manifest-path src-tauri/Cargo.toml --check

@@ -86,7 +86,8 @@ pub enum Launcher {
         #[serde(default)]
         args: Vec<String>,
     },
-    /// Open a Steam game via xdg-open. Fire-and-forget (no process monitoring).
+    /// Open a Steam game via `xdg-open steam://rungameid/<appId>`. The game is
+    /// tracked by scanning `/proc` for Steam's `AppId=<id>` marker.
     #[serde(rename_all = "camelCase")]
     Steam { app_id: u64 },
     /// Launch PCSX2 with a disc image. `extraArgs` override `runners.pcsx2.defaultArgs`.

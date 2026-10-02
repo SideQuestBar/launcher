@@ -115,13 +115,20 @@ pub async fn launch_game(
         })
 }
 
+/// Stops the running game, if there is one. See
+/// [`crate::mqtt::close_game_with_status`] for why the `Exiting` transition
+/// is conditional.
+fn stop_running_game(state: &AppState, caller: &str) -> Result<(), LauncherError> {
+    crate::mqtt::close_game_with_status(&state.shared, state.game_process.is_running(), || {
+        state.game_process.stop()
+    })
+    .map(|_| ())
+    .inspect_err(|e| log::warn!("{caller}: stopping the game failed: {e}"))
+}
+
 #[tauri::command]
 pub async fn stop_game(state: State<'_, AppState>) -> Result<(), LauncherError> {
-    state.shared.set_status(LauncherStatus::Exiting);
-    state.game_process.stop().inspect_err(|e| {
-        log::warn!("stop_game failed: {e}");
-        roll_back_status(&state);
-    })
+    stop_running_game(&state, "stop_game")
 }
 
 /// Called reactively from the frontend whenever the selected game changes.
@@ -238,15 +245,17 @@ pub async fn close_ingame_menu(
 ) -> Result<(), LauncherError> {
     state.shared.set_in_game_idle_prompt_active(false);
     if leave_game {
-        state.shared.set_status(LauncherStatus::Exiting);
-        state.game_process.stop()
+        stop_running_game(&state, "close_ingame_menu")
     } else {
-        state.shared.set_status(LauncherStatus::Playing);
-        state.game_process.resume()
+        resume_game(&state, "close_ingame_menu")
     }
-    .inspect_err(|e| {
-        log::warn!("close_ingame_menu (leave_game = {leave_game}) failed: {e}");
-        roll_back_status(&state);
+}
+
+fn resume_game(state: &AppState, caller: &str) -> Result<(), LauncherError> {
+    state.shared.set_status(LauncherStatus::Playing);
+    state.game_process.resume().inspect_err(|e| {
+        log::warn!("{caller}: resuming the game failed: {e}");
+        roll_back_status(state);
     })
 }
 
@@ -317,14 +326,9 @@ pub async fn resolve_ingame_idle_prompt(
 ) -> Result<(), LauncherError> {
     state.shared.set_in_game_idle_prompt_active(false);
     if close_game {
-        state.shared.set_status(LauncherStatus::Exiting);
-        state.game_process.stop().inspect_err(|e| {
-            log::warn!("resolve_ingame_idle_prompt: stop failed: {e}");
-            roll_back_status(&state);
-        })
+        stop_running_game(&state, "resolve_ingame_idle_prompt")
     } else if resume {
-        state.shared.set_status(LauncherStatus::Playing);
-        state.game_process.resume()
+        resume_game(&state, "resolve_ingame_idle_prompt")
     } else {
         // Stay paused - the in-game menu owns the pause. Just clear the
         // overlay-vs-menu distinction by leaving the status at `Overlay`
@@ -383,13 +387,35 @@ pub async fn set_vibration_suppressed(
     Ok(())
 }
 
+/// What [`apply_lock`] has to do to the game process.
+#[derive(Debug, PartialEq)]
+enum LockEffect {
+    Nothing,
+    Pause,
+    Resume,
+}
+
+/// Decides the lock's effect on the game. The lock only undoes a pause it
+/// caused itself: if the in-game menu or idle prompt had already frozen the
+/// game when the lock fired, unlocking leaves it frozen so the user lands
+/// back on that (still paused) menu instead of in a running game the
+/// frontend believes is paused.
+fn lock_effect(locked: bool, game_paused: bool, paused_by_lock: bool) -> LockEffect {
+    match (locked, game_paused) {
+        (true, false) => LockEffect::Pause,
+        (false, true) if paused_by_lock => LockEffect::Resume,
+        _ => LockEffect::Nothing,
+    }
+}
+
 /// Apply lock-state side effects on the backend.
 ///
 /// On `locked = true`: if a game is running, send SIGSTOP to freeze it,
 /// raise the launcher window above whatever is on screen, and flip the
 /// launcher status to `Overlay` so the MQTT state reflects "launcher is
 /// in front of a paused game". On `locked = false`: SIGCONT the game and
-/// hand focus back to its window.
+/// hand focus back to its window, unless something other than the lock had
+/// paused it (see [`lock_effect`]).
 ///
 /// Idempotent - calling with the same value the launcher already has
 /// returns `Ok(())` without doing extra work. The frontend mirrors the
@@ -404,24 +430,31 @@ pub async fn apply_lock(
     if !state.game_process.is_running() {
         // No game to pause. The frontend's LockOverlay still covers the
         // screen; nothing else to do.
+        state.paused_by_lock.store(false, Ordering::Relaxed);
         return Ok(());
     }
 
-    if locked {
-        if !state.game_process.is_paused() {
+    let paused_by_lock = state.paused_by_lock.load(Ordering::Relaxed);
+    match lock_effect(locked, state.game_process.is_paused(), paused_by_lock) {
+        LockEffect::Pause => {
             state.game_process.pause()?;
+            state
+                .paused_by_lock
+                .store(state.game_process.is_paused(), Ordering::Relaxed);
         }
+        LockEffect::Resume => {
+            state.paused_by_lock.store(false, Ordering::Relaxed);
+            resume_game(&state, "apply_lock")?;
+        }
+        LockEffect::Nothing => {
+            if !locked {
+                state.paused_by_lock.store(false, Ordering::Relaxed);
+            }
+        }
+    }
+    if locked {
         state.shared.set_status(LauncherStatus::Overlay);
         crate::window_utils::focus_launcher(&app_handle);
-    } else {
-        // Resume only if we paused it as part of the lock. If the user
-        // had the in-game menu up at the moment lock fired, the game is
-        // still paused for that reason and we leave it that way - the
-        // menu's own resume path will SIGCONT.
-        if state.game_process.is_paused() {
-            state.shared.set_status(LauncherStatus::Playing);
-            state.game_process.resume()?;
-        }
     }
     Ok(())
 }
@@ -588,6 +621,24 @@ mod tests {
             status_after_failed_transition(true, true),
             LauncherStatus::Overlay
         );
+    }
+
+    // The lock must only undo a pause it caused: resuming a game the in-game
+    // menu had paused leaves the frontend showing a menu over a running game.
+    #[test]
+    fn lock_pauses_a_running_game_and_leaves_a_paused_one_alone() {
+        assert_eq!(lock_effect(true, false, false), LockEffect::Pause);
+        assert_eq!(lock_effect(true, true, false), LockEffect::Nothing);
+        // A repeated lock must not re-pause or disown the pause it owns.
+        assert_eq!(lock_effect(true, true, true), LockEffect::Nothing);
+    }
+
+    #[test]
+    fn unlock_resumes_only_a_pause_the_lock_caused() {
+        assert_eq!(lock_effect(false, true, true), LockEffect::Resume);
+        assert_eq!(lock_effect(false, true, false), LockEffect::Nothing);
+        assert_eq!(lock_effect(false, false, true), LockEffect::Nothing);
+        assert_eq!(lock_effect(false, false, false), LockEffect::Nothing);
     }
 
     // UNIT-R-14b: normalise_locale must reject anything that could be a path.

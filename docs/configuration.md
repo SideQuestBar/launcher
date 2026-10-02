@@ -269,7 +269,7 @@ mqtt:
 | `host` | string | - | MQTT broker hostname or IP |
 | `port` | integer | `1883` | MQTT broker port |
 | `username` | string | - | Broker username (optional) |
-| `password` | string | - | Broker password (optional) |
+| `password` | string | - | Broker password (optional). Keep the file private (`chmod 600 config.yaml`): the launcher logs a warning at startup when a config holding a password is readable by other users |
 | `machine_id` | string | hostname | Identifier used in MQTT topics |
 | `topic_prefix` | string | `gamestation` | Base topic prefix; full state topic is `<topic_prefix>/<machine_id>/state` |
 | `qos` | integer | `1` | Default QoS for publishes and subscriptions (`0`/`1`/`2`) |

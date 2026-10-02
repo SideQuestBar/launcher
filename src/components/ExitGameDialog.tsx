@@ -98,11 +98,14 @@ export default function ExitGameDialog(props: Props) {
 
     setRemaining(secs);
     const total = secs * 1000;
-    const start = Date.now();
+    // Monotonic, like every other elapsed-time measurement in the launcher:
+    // a wall-clock step forward would otherwise end the countdown at once
+    // and close the game.
+    const start = performance.now();
     let fired = false;
 
     const id = setInterval(() => {
-      const elapsed = Date.now() - start;
+      const elapsed = performance.now() - start;
       const leftMs = Math.max(0, total - elapsed);
       const leftSecs = Math.ceil(leftMs / 1000);
       setRemaining(leftSecs);

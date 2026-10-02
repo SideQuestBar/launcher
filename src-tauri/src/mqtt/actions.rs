@@ -385,7 +385,10 @@ fn launch_with_status_rollback(
 /// nothing to kill and no watcher thread exists to move the status back out
 /// of `Exiting`, so an unconditional transition latches the published state
 /// there forever. Returns whether a stop was actually requested.
-fn close_game_with_status(
+///
+/// Shared with the Tauri commands that close a game, which have the same
+/// problem whenever the game exits on its own just before the request lands.
+pub(crate) fn close_game_with_status(
     shared: &SharedLauncherState,
     running: bool,
     stop: impl FnOnce() -> Result<(), LauncherError>,

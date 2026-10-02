@@ -1,7 +1,7 @@
 # Testing strategy
 
 > **Status (June 2026):** the test suite is no longer aspirational. The repo
-> ships ~170 Rust unit + integration tests and ~110 Vitest cases on the
+> ships ~240 Rust unit + integration tests and ~290 Vitest cases on the
 > SolidJS side (pure-logic, store, dispatcher, and `@solidjs/testing-library`
 > component tests). The former automated end-to-end suite (which drove the
 > real binary through a browser-automation shim and a synthetic gamepad
@@ -188,7 +188,9 @@ fn build_state_payload_field_names_are_snake_case() {
             "game",
             "in_game_idle_prompt_active",
             "last_input",
+            "last_launch",
             "locked",
+            "locked_category",
             "only_game",
             "slideshow",
             "state",
@@ -653,7 +655,7 @@ For each of Hyprland, KDE Plasma (Wayland), and X11 (XFCE or i3):
 **Window management edge cases**
 
 - KDE: Focus Stealing Prevention set to "Extreme" - confirm the in-game menu fails to focus the launcher (documented limitation, not a regression).
-- Hyprland with launcher started under systemd (no `HYPRLAND_INSTANCE_SIGNATURE` in env): confirm the `/tmp/hypr` fallback works.
+- Hyprland with launcher started under systemd (no `HYPRLAND_INSTANCE_SIGNATURE` in env): confirm the instance-directory fallback (`$XDG_RUNTIME_DIR/hypr`, or `/tmp/hypr` before Hyprland 0.40) works.
 
 ## 8. Coverage goals and non-goals
 

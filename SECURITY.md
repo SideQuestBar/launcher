@@ -24,3 +24,8 @@ a few days.
 - Markdown rendered in-app (help pages, game descriptions) is sanitized
   (scripts, event handlers, and unsafe URL schemes are stripped); see
   `src/lib/markdown.ts` for the threat model.
+- The webview cannot navigate away from the launcher's own pages, so links
+  in rendered content are inert. The production Content Security Policy
+  allows network connections to the launcher's own IPC only; remote
+  `https:` sources are limited to images and media referenced from
+  `config.yaml`.

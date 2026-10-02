@@ -15,7 +15,7 @@
 use crate::types::{Category, Game};
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct MqttConfig {
     pub host: String,
     #[serde(default = "default_mqtt_port")]
@@ -48,6 +48,26 @@ pub struct MqttConfig {
     /// TLS settings for the broker connection. Plain TCP when omitted.
     #[serde(default)]
     pub tls: Option<MqttTlsConfig>,
+}
+
+/// Hand-written so the broker password can't reach a log file through a
+/// stray `{:?}` on this struct or on [`LauncherConfig`].
+impl std::fmt::Debug for MqttConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MqttConfig")
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("username", &self.username)
+            .field("password", &self.password.as_ref().map(|_| "<redacted>"))
+            .field("machine_id", &self.machine_id)
+            .field("topic_prefix", &self.topic_prefix)
+            .field("qos", &self.qos)
+            .field("discovery", &self.discovery)
+            .field("discovery_prefix", &self.discovery_prefix)
+            .field("allow_system_actions", &self.allow_system_actions)
+            .field("tls", &self.tls)
+            .finish()
+    }
 }
 
 /// TLS settings for the MQTT broker connection.

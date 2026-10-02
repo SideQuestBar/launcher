@@ -276,6 +276,34 @@ fn percent_decode(input: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
+/// Whether the webview may navigate to `url`. Only the launcher's own pages
+/// qualify: the bundled frontend (`tauri://localhost`) and, in dev builds,
+/// the Vite dev server.
+///
+/// Help pages, game descriptions and the licenses table all render links.
+/// A click (mouse or touchscreen) would otherwise replace the whole launcher
+/// with that website, and a cabinet has no browser chrome to get back.
+fn is_app_url(url: &tauri::Url, dev: bool) -> bool {
+    match url.scheme() {
+        "tauri" => true,
+        "about" => url.path() == "blank",
+        "http" => dev && url.host_str() == Some("localhost"),
+        _ => false,
+    }
+}
+
+fn navigation_guard<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R> {
+    tauri::plugin::Builder::new("navigation-guard")
+        .on_navigation(|_webview, url| {
+            let allowed = is_app_url(url, cfg!(dev));
+            if !allowed {
+                log::warn!("blocked navigation away from the launcher: {url}");
+            }
+            allowed
+        })
+        .build()
+}
+
 pub struct AppState {
     pub controller_count: std::sync::atomic::AtomicUsize,
     pub game_process: Arc<GameProcessManager>,
@@ -303,6 +331,10 @@ pub struct AppState {
     /// drop their handles and return cleanly. Best-effort - process exit
     /// will reap any thread that doesn't notice in time.
     pub shutdown: Arc<AtomicBool>,
+    /// Set while the game is frozen *because of* the MQTT lock, as opposed
+    /// to the in-game menu or idle prompt having paused it first. Unlocking
+    /// only resumes a pause the lock itself caused.
+    pub paused_by_lock: AtomicBool,
     /// Destructive system actions (launcher restart, reboot, poweroff)
     /// behind the [`effects::ActionEffects`] trait - the single
     /// implementation shared by the MQTT dispatcher and the Settings-menu
@@ -393,7 +425,7 @@ pub fn run() {
             // any specific game's directory.
             serve_app_data_file(ctx.app_handle(), request, None)
         })
-        .plugin(tauri_plugin_opener::init())
+        .plugin(navigation_guard())
         .plugin(tauri_plugin_autostart::init(
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
             if autostart_args_static.is_empty() {
@@ -478,6 +510,7 @@ pub fn run() {
                 );
                 std::process::exit(1);
             });
+            config::warn_if_credentials_exposed(&config_path, &launcher_config);
 
             let (publish_tx, publish_rx) = std::sync::mpsc::channel::<()>();
             let shared = mqtt_state::SharedLauncherState::new(publish_tx);
@@ -512,6 +545,7 @@ pub fn run() {
                 vibration_enabled: Arc::clone(&vibration_enabled),
                 vibration_suppressed: Arc::clone(&vibration_suppressed),
                 shutdown: Arc::clone(&shutdown),
+                paused_by_lock: AtomicBool::new(false),
                 effects: Arc::clone(&effects),
             };
 
@@ -674,6 +708,42 @@ mod tests {
     fn percent_decode_handles_consecutive_encoded_bytes() {
         // UTF-8 emoji "🎮" = F0 9F 8E AE
         assert_eq!(percent_decode("%F0%9F%8E%AE"), Some("🎮".to_string()));
+    }
+
+    // SEC-15: the webview must never leave the launcher's own pages.
+
+    #[test]
+    fn is_app_url_allows_only_the_bundled_frontend_in_release() {
+        let url = |s: &str| tauri::Url::parse(s).unwrap();
+        assert!(is_app_url(&url("tauri://localhost/"), false));
+        assert!(is_app_url(&url("tauri://localhost/index.html#help"), false));
+        assert!(is_app_url(&url("about:blank"), false));
+
+        for blocked in [
+            "https://github.com/Side-Quest-Bar/launcher",
+            "http://example.com/",
+            "http://localhost:1420/",
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "data:text/html,<h1>x</h1>",
+            "about:srcdoc",
+            "game-asset://games/celeste/cover.png",
+            "app-asset://logo.svg",
+        ] {
+            assert!(
+                !is_app_url(&url(blocked), false),
+                "{blocked} must be blocked"
+            );
+        }
+    }
+
+    #[test]
+    fn is_app_url_allows_the_dev_server_only_in_dev_builds() {
+        let url = |s: &str| tauri::Url::parse(s).unwrap();
+        assert!(is_app_url(&url("http://localhost:1420/"), true));
+        assert!(!is_app_url(&url("http://example.com/"), true));
+        assert!(!is_app_url(&url("https://localhost/"), true));
+        assert!(!is_app_url(&url("http://localhost.evil.example/"), true));
     }
 
     // SEC-14: the asset schemes only serve media extensions - config.yaml,

@@ -669,7 +669,11 @@ function LauncherApp() {
     actions.setIngameMenuActive(false);
     setPlayingSubView(null);
     setClosingGame(true);
+    // A timer left over from an earlier call would fire `stop_game` up to
+    // 30 s later, by which time it could be killing the *next* game.
+    if (closeTimeout !== null) clearTimeout(closeTimeout);
     closeTimeout = setTimeout(() => {
+      closeTimeout = null;
       invoke('stop_game').catch((err) => logError('stop_game (force close) failed', err));
     }, FORCE_CLOSE_TIMEOUT_MS);
     invoke('close_ingame_menu', { leaveGame: true }).catch((err) =>

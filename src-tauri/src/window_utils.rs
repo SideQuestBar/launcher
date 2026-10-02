@@ -1,7 +1,35 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::Duration;
 use tauri::Manager;
 
 const LAUNCHER_TITLE: &str = "SideLauncher";
+
+/// Upper bound on a single compositor helper call. These run on Tauri
+/// command handlers, the controller thread and the MQTT thread, and every
+/// one of them blocks for as long as the compositor's IPC is wedged (or, for
+/// `xdotool --sync`, for as long as the WM refuses the activation). Past the
+/// deadline the request has already been sent, so giving up loses nothing.
+const HELPER_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Runs a compositor helper with a bounded wait and returns its exit status
+/// (as text, for logging) and stdout. A missing binary is the normal case on
+/// every compositor but the one it belongs to, so failures only log at debug.
+fn run_helper(program: &str, args: &[&str]) -> Option<(String, String)> {
+    let mut cmd = Command::new(program);
+    cmd.args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    match crate::util::run_with_timeout(&mut cmd, HELPER_TIMEOUT) {
+        Ok((status, stdout)) => Some((status.to_string(), stdout)),
+        Err(e) => {
+            log::debug!("{program} {}: {e}", args.join(" "));
+            None
+        }
+    }
+}
 
 enum Compositor {
     Hyprland,
@@ -33,34 +61,55 @@ fn detect() -> Compositor {
 
 // ── Hyprland helpers ────────────────────────────────────────────────────────
 
+/// Directories Hyprland keeps its per-instance IPC sockets in, newest
+/// layout first: `$XDG_RUNTIME_DIR/hypr` since Hyprland 0.40, `/tmp/hypr`
+/// before that. The per-user runtime dir is preferred because `/tmp` is
+/// world-writable - any local user can plant a directory there.
+fn hyprland_instance_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR").filter(|d| !d.is_empty()) {
+        dirs.push(PathBuf::from(runtime).join("hypr"));
+    }
+    dirs.push(PathBuf::from("/tmp/hypr"));
+    dirs
+}
+
+fn first_subdir_name(dir: &Path) -> Option<String> {
+    std::fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .find_map(|e| e.file_name().into_string().ok())
+}
+
 /// Returns the Hyprland instance signature, checking the env var first and
-/// then scanning /tmp/hypr/ (Hyprland's IPC socket directory) as a fallback.
+/// then scanning Hyprland's IPC socket directories as a fallback.
 fn hyprland_sig() -> Option<String> {
     if let Ok(sig) = std::env::var("HYPRLAND_INSTANCE_SIGNATURE") {
         if !sig.is_empty() {
             return Some(sig);
         }
     }
-    for entry in std::fs::read_dir("/tmp/hypr").ok()?.flatten() {
-        if entry.file_type().ok()?.is_dir() {
-            return entry.file_name().into_string().ok();
-        }
-    }
-    None
+    hyprland_instance_dirs()
+        .iter()
+        .find_map(|dir| first_subdir_name(dir))
 }
 
 /// Runs hyprctl, always passing `-i <sig>` so it works without the env var.
 fn hyprctl(args: &[&str]) {
-    let mut cmd = std::process::Command::new("hyprctl");
-    if let Some(sig) = hyprland_sig() {
-        cmd.arg("-i").arg(sig);
+    let sig = hyprland_sig();
+    let mut full: Vec<&str> = Vec::new();
+    if let Some(sig) = sig.as_deref() {
+        full.extend(["-i", sig]);
     }
-    let status = cmd
-        .args(args)
-        .output()
-        .map(|o| o.status.to_string())
-        .unwrap_or_else(|e| e.to_string());
-    log::info!("hyprctl {} → {}", args.join(" "), status);
+    full.extend(args);
+    if let Some((status, _)) = run_helper("hyprctl", &full) {
+        log::info!("hyprctl {} → {}", args.join(" "), status);
+    }
+}
+
+fn swaymsg(criteria: &str) {
+    run_helper("swaymsg", &[&format!("[{criteria}] focus")]);
 }
 
 // ── KDE / KWin helpers ──────────────────────────────────────────────────────
@@ -153,63 +202,36 @@ fn kwin_run_script(body: &str) {
     }
 
     // Try qdbus6 first (Qt 6), fall back to qdbus (Qt 5 / compatibility alias).
-    let qdbus = if std::process::Command::new("qdbus6")
-        .arg("--version")
-        .output()
-        .is_ok()
-    {
+    let qdbus = if run_helper("qdbus6", &["--version"]).is_some() {
         "qdbus6"
     } else {
         "qdbus"
     };
+    let scripting = |method: &str, args: &[&str]| {
+        let method = format!("org.kde.kwin.Scripting.{method}");
+        let mut full = vec!["org.kde.KWin", "/Scripting", method.as_str()];
+        full.extend(args);
+        run_helper(qdbus, &full)
+    };
 
     // Evict any stale script with the same name before loading.
-    let _ = std::process::Command::new(qdbus)
-        .args([
-            "org.kde.KWin",
-            "/Scripting",
-            "org.kde.kwin.Scripting.unloadScript",
-            &script_name,
-        ])
-        .output();
+    scripting("unloadScript", &[&script_name]);
 
-    let load = std::process::Command::new(qdbus)
-        .args([
-            "org.kde.KWin",
-            "/Scripting",
-            "org.kde.kwin.Scripting.loadScript",
-            &tmp,
-            &script_name,
-        ])
-        .output();
-
-    match load {
-        Err(e) => log::warn!("kwin loadScript failed: {e}"),
-        Ok(out) => {
-            let id_str = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            log::info!("kwin loadScript → {id_str:?}");
+    match scripting("loadScript", &[&tmp, &script_name]) {
+        None => log::warn!("kwin loadScript failed"),
+        Some((_, stdout)) => {
+            log::info!("kwin loadScript → {:?}", stdout.trim());
             // KDE 6 removed per-script run(); scripts are started via the
             // global start() call on /Scripting.  KDE 5 exposed a run() method
             // on /Scripting/{id} - we skip that and always use start() which
             // works on both generations.
-            let start = std::process::Command::new(qdbus)
-                .args(["org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting.start"])
-                .output();
+            let start = scripting("start", &[]);
             log::info!(
                 "kwin start() → {}",
-                start
-                    .map(|o| o.status.to_string())
-                    .unwrap_or_else(|e| e.to_string())
+                start.map_or_else(|| "failed".to_string(), |(status, _)| status)
             );
-            std::thread::sleep(std::time::Duration::from_millis(100));
-            let _ = std::process::Command::new(qdbus)
-                .args([
-                    "org.kde.KWin",
-                    "/Scripting",
-                    "org.kde.kwin.Scripting.unloadScript",
-                    &script_name,
-                ])
-                .output();
+            std::thread::sleep(Duration::from_millis(100));
+            scripting("unloadScript", &[&script_name]);
         }
     }
     let _ = std::fs::remove_file(&tmp);
@@ -228,20 +250,14 @@ pub(crate) fn focus_launcher(app_handle: &tauri::AppHandle) {
                 &format!("title:{LAUNCHER_TITLE}"),
             ]);
         }
-        Compositor::Sway => {
-            let _ = std::process::Command::new("swaymsg")
-                .arg(format!("[title=\"{LAUNCHER_TITLE}\"] focus"))
-                .output();
-        }
+        Compositor::Sway => swaymsg(&format!("title=\"{LAUNCHER_TITLE}\"")),
         Compositor::Kde => {
             // KWin scripting via qdbus6 (native Wayland path).
             kwin_focus_title(LAUNCHER_TITLE);
             // xdotool / wmctrl work if the launcher is running via XWayland.
             // These are silent no-ops if the window isn't found on the X11 side.
             xdotool_focus(std::process::id(), true);
-            let _ = std::process::Command::new("wmctrl")
-                .args(["-a", LAUNCHER_TITLE])
-                .output();
+            run_helper("wmctrl", &["-a", LAUNCHER_TITLE]);
         }
         Compositor::X11 => {
             xdotool_focus(std::process::id(), true);
@@ -249,9 +265,7 @@ pub(crate) fn focus_launcher(app_handle: &tauri::AppHandle) {
         Compositor::WaylandUnknown => {
             // Best-effort: try both xdotool (XWayland) and swaymsg.
             xdotool_focus(std::process::id(), true);
-            let _ = std::process::Command::new("swaymsg")
-                .arg(format!("[title=\"{LAUNCHER_TITLE}\"] focus"))
-                .output();
+            swaymsg(&format!("title=\"{LAUNCHER_TITLE}\""));
         }
     }
     // Tauri's xdg-activation request covers compositors with permissive FSP.
@@ -283,9 +297,7 @@ pub(crate) fn focus_process(root_pid: u32) {
         }
         Compositor::Sway => {
             for pid in &candidates {
-                let _ = std::process::Command::new("swaymsg")
-                    .arg(format!("[pid={pid}] focus"))
-                    .output();
+                swaymsg(&format!("pid={pid}"));
             }
         }
         Compositor::Kde => {
@@ -303,56 +315,21 @@ pub(crate) fn focus_process(root_pid: u32) {
         Compositor::WaylandUnknown => {
             for pid in &candidates {
                 xdotool_focus(*pid, false);
-                let _ = std::process::Command::new("swaymsg")
-                    .arg(format!("[pid={pid}] focus"))
-                    .output();
+                swaymsg(&format!("pid={pid}"));
             }
         }
     }
 }
 
 fn xdotool_focus(pid: u32, sync: bool) {
-    let pid_str = pid.to_string();
-    let mut cmd = std::process::Command::new("xdotool");
-    cmd.args(["search", "--pid", &pid_str, "windowactivate"]);
-    if sync {
-        cmd.arg("--sync");
-    }
+    let pid = pid.to_string();
+    let mut args = vec!["search", "--pid", &pid, "windowactivate"];
     // `--sync` blocks until the WM actually activates the window, which an
-    // FSP-restricted or wedged WM can refuse forever - and this runs on
-    // Tauri command handlers and the MQTT thread. Bound the wait: past the
-    // deadline the activation request has already been sent, so reaping the
-    // waiter loses nothing.
-    let mut child = match cmd
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-    {
-        Ok(c) => c,
-        Err(_) => return,
-    };
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => return,
-            Ok(None) if std::time::Instant::now() < deadline => {
-                std::thread::sleep(std::time::Duration::from_millis(25));
-            }
-            Ok(None) => {
-                log::warn!("xdotool windowactivate for pid {pid} still running after 2s - killing");
-                let _ = child.kill();
-                let _ = child.wait();
-                return;
-            }
-            Err(e) => {
-                log::warn!("xdotool windowactivate for pid {pid}: wait failed: {e}");
-                let _ = child.kill();
-                let _ = child.wait();
-                return;
-            }
-        }
+    // FSP-restricted WM can refuse forever; `run_helper` bounds the wait.
+    if sync {
+        args.push("--sync");
     }
+    run_helper("xdotool", &args);
 }
 
 fn compositor_name() -> &'static str {
@@ -376,6 +353,52 @@ mod tests {
         std::env::remove_var("XDG_CURRENT_DESKTOP");
         std::env::remove_var("KDE_FULL_SESSION");
         std::env::remove_var("WAYLAND_DISPLAY");
+        // Keeps the Hyprland socket-directory fallback from detecting the
+        // developer's own session.
+        std::env::remove_var("XDG_RUNTIME_DIR");
+    }
+
+    #[test]
+    fn first_subdir_name_skips_files_and_missing_dirs() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(first_subdir_name(dir.path()), None);
+        std::fs::write(dir.path().join("hyprland.lock"), b"").unwrap();
+        assert_eq!(first_subdir_name(dir.path()), None);
+        std::fs::create_dir(dir.path().join("abc123_1700000000")).unwrap();
+        assert_eq!(
+            first_subdir_name(dir.path()),
+            Some("abc123_1700000000".to_string())
+        );
+        assert_eq!(first_subdir_name(&dir.path().join("missing")), None);
+    }
+
+    #[test]
+    #[serial]
+    fn hyprland_instance_dirs_prefers_the_runtime_dir() {
+        clear_compositor_env();
+        assert_eq!(hyprland_instance_dirs(), vec![PathBuf::from("/tmp/hypr")]);
+        std::env::set_var("XDG_RUNTIME_DIR", "/run/user/1000");
+        assert_eq!(
+            hyprland_instance_dirs(),
+            vec![
+                PathBuf::from("/run/user/1000/hypr"),
+                PathBuf::from("/tmp/hypr")
+            ]
+        );
+        clear_compositor_env();
+    }
+
+    #[test]
+    #[serial]
+    fn detect_hyprland_via_runtime_dir_socket_without_env_var() {
+        // Autostart / systemd launches lose HYPRLAND_INSTANCE_SIGNATURE.
+        clear_compositor_env();
+        let runtime = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(runtime.path().join("hypr/abc123_1700000000")).unwrap();
+        std::env::set_var("XDG_RUNTIME_DIR", runtime.path());
+        assert_eq!(compositor_name(), "Hyprland");
+        assert_eq!(hyprland_sig().as_deref(), Some("abc123_1700000000"));
+        clear_compositor_env();
     }
 
     // UNIT-R-17: env-fixture matrix for compositor detection. Tests touch
