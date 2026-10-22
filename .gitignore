@@ -13,3 +13,6 @@ config.yaml
 games
 
 graphify-out
+
+# TypeScript incremental build info (composite tsconfig.node.json writes it even with --noEmit).
+*.tsbuildinfo
