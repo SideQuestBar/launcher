@@ -164,6 +164,19 @@ The handler returns file bytes with the appropriate MIME type, a 403 for travers
 
 SVG is in the allowlist even though an SVG can carry `<script>`. That is safe because the CSP grants these schemes in `img-src`/`media-src` only, and scripts never execute inside an `<img>`. To keep it safe if the document ever navigates to or embeds an asset URL directly, every response also carries `X-Content-Type-Options: nosniff` and `Content-Security-Policy: default-src 'none'; sandbox`.
 
+### Dev builds: `/__app-data` instead of the schemes
+
+WebKitGTK 2.54+ refuses to display a custom-scheme image on a page served over `http://` ("Unsafe attempt to load URL … Domains, protocols and ports must match"; [tauri#16201](https://github.com/tauri-apps/tauri/issues/16201)). Under `tauri dev` the page comes from the Vite server at `http://localhost:1420`, so every `game-asset://` / `app-asset://` image would be blocked before the request reached the Rust handler. No `WebKitSecurityManager` registration lifts the check.
+
+In dev builds only, the frontend therefore rewrites asset URLs onto a same-origin route (`resolveAssetUrl` in `src/lib/media.ts`, applied to games and the UI config when they load at boot and to `<img>` sources in rendered markdown):
+
+```
+game-asset://games/<game-id>/<filename>  →  /__app-data/games/<game-id>/<filename>
+app-asset://<filename>                   →  /__app-data/<filename>
+```
+
+A dev-server-only Vite plugin (`scripts/vite-dev-assets.ts`) serves that route from the same app data directory, with the same rules as the Rust handler: no `..`, the real path must stay under the app data dir, media extensions only, same hardening headers. Production builds load the page from `tauri://localhost`, which WebKitGTK still lets display custom-scheme images, so they keep the scheme URLs and the Rust handler unchanged.
+
 ### Navigation guard
 
 The webview is not allowed to leave the launcher's own pages. A small plugin in `lib.rs` (`navigation_guard`) rejects every navigation whose target is not the bundled frontend (`tauri://localhost`) or, in dev builds, the Vite dev server. Links rendered from help pages, game descriptions and the licenses table are therefore inert: on a cabinet there is no browser chrome to come back with, so following one would strand the launcher on that website. Blocked attempts are logged at `warn`.

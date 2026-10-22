@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { marked } from 'marked';
+import { resolveAssetUrl } from './media';
 
 const DANGEROUS_TAGS = new Set([
   'script',
@@ -81,6 +82,9 @@ function sanitizeNode(root: HTMLElement | DocumentFragment): void {
           const collapsed = attr.value.replace(/\s+/g, '');
           if (!SAFE_URI_SCHEMES.test(collapsed)) {
             current.removeAttribute(attr.name);
+          } else if (name === 'src') {
+            const resolved = resolveAssetUrl(collapsed);
+            if (resolved !== collapsed) current.setAttribute('src', resolved);
           }
         }
       }

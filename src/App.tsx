@@ -26,6 +26,7 @@ import { t } from './i18n';
 import { type DispatchContext, dispatchAction } from './lib/dispatchAction';
 import { log, logError } from './lib/log';
 import { renderMarkdown } from './lib/markdown';
+import { resolveGameAssetUrls, resolveUiConfigAssetUrls } from './lib/media';
 import { setSettingsInitialSubView } from './settingsEvents';
 import { LauncherStoreProvider, slideshowGames, useLauncherStore } from './store';
 import type {
@@ -286,11 +287,13 @@ function LauncherApp() {
 
     void (async () => {
       try {
-        const [games, categories, uiConfig] = await Promise.all([
+        const [rawGames, categories, rawUiConfig] = await Promise.all([
           invoke<Game[]>('get_games'),
           invoke<Category[]>('get_categories'),
           invoke<UiConfig>('get_ui_config'),
         ]);
+        const games = rawGames.map((g) => resolveGameAssetUrls(g));
+        const uiConfig = resolveUiConfigAssetUrls(rawUiConfig);
 
         actions.setData(games, categories);
         actions.setUiConfig(uiConfig);

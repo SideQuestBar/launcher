@@ -2,7 +2,7 @@
 // UNIT-F-02 - markdown sanitiser. Covers SEC-11/SEC-12 (XSS), and the
 // safe-scheme allowlist (https:, mailto:, game-asset:, app-asset:, #, /).
 
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { renderMarkdown } from './markdown';
 
 describe('renderMarkdown', () => {
@@ -124,5 +124,38 @@ describe('renderMarkdown', () => {
     const out = renderMarkdown('<a href="\t\njavascript:alert(1)">x</a>');
     expect(out).not.toMatch(/href="\s*javascript:/i);
     expect(out).not.toContain('javascript:');
+  });
+
+  describe('asset images in dev builds', () => {
+    afterEach(() => {
+      vi.unstubAllEnvs();
+    });
+
+    it('routes game-asset:// and app-asset:// <img> through the dev server', () => {
+      vi.stubEnv('DEV', true);
+      expect(renderMarkdown('![x](game-asset://games/celeste/map.png)')).toMatch(
+        /src="\/__app-data\/games\/celeste\/map\.png"/,
+      );
+      expect(renderMarkdown('<img src="app-asset://logo.png">')).toMatch(
+        /src="\/__app-data\/logo\.png"/,
+      );
+    });
+
+    it('keeps the scheme URLs in production builds', () => {
+      vi.stubEnv('DEV', false);
+      expect(renderMarkdown('![x](game-asset://games/celeste/map.png)')).toMatch(
+        /src="game-asset:\/\/games\/celeste\/map\.png"/,
+      );
+    });
+
+    it('leaves links and non-asset images untouched', () => {
+      vi.stubEnv('DEV', true);
+      expect(renderMarkdown('[a](game-asset://games/celeste/cover.jpg)')).toMatch(
+        /href="game-asset:\/\/games\/celeste\/cover\.jpg"/,
+      );
+      expect(renderMarkdown('![x](https://example.com/a.png)')).toMatch(
+        /src="https:\/\/example\.com\/a\.png"/,
+      );
+    });
   });
 });
