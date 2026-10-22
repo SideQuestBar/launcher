@@ -20,7 +20,7 @@ import {
   Show,
 } from 'solid-js';
 import { useHelpContent } from '../hooks/useHelpContent';
-import { type Locale, setLocale, t } from '../i18n';
+import { t } from '../i18n';
 import { logError } from '../lib/log';
 import { consumeSettingsInitialSubView, registerSettingsInputHandler } from '../settingsEvents';
 import { useLauncherStore } from '../store';
@@ -30,12 +30,6 @@ import s from './SettingsMenu.module.css';
 
 type SubView = null | 'help' | 'about' | 'licenses' | 'preferences' | 'confirm';
 type ConfirmTarget = 'shutdown' | 'restart' | 'restart-launcher';
-
-const ALL_LANGUAGES = [
-  { code: 'en', name: 'English' },
-  { code: 'de', name: 'Deutsch' },
-  { code: 'fr', name: 'Français' },
-];
 
 /**
  * Pixels scrolled per nav_up / nav_down on the help / licenses / about
@@ -58,11 +52,6 @@ interface MenuItem {
   action: () => void;
 }
 
-interface Language {
-  code: string;
-  name: string;
-}
-
 export default function SettingsMenu() {
   const [state, actions] = useLauncherStore();
 
@@ -79,7 +68,6 @@ export default function SettingsMenu() {
   const [confirmYes, setConfirmYes] = createSignal(false);
   const [prefsIndex, setPrefsIndex] = createSignal(0);
   const [volume, setVolume] = createSignal(50);
-  const [langIndex, setLangIndex] = createSignal(0);
   const [vibrationOn, setVibrationOn] = createSignal(true);
   const helpHtml = useHelpContent();
   const [licensesData, setLicensesData] = createSignal<LicensesData | null>(null);
@@ -95,12 +83,6 @@ export default function SettingsMenu() {
   const setScrollRef = (el: HTMLDivElement) => {
     scrollRef = el;
   };
-
-  const availableLangs = createMemo(() => {
-    const allowed = state.uiConfig.languages;
-    if (!allowed) return ALL_LANGUAGES;
-    return ALL_LANGUAGES.filter((l) => allowed.includes(l.code));
-  });
 
   const menuItems = createMemo<MenuItem[]>(() => {
     const cfg = state.uiConfig;
@@ -216,7 +198,7 @@ export default function SettingsMenu() {
    * its branch in `adjustPref`.
    */
   const prefsList = createMemo<PrefKey[]>(() => {
-    const items: PrefKey[] = ['lang'];
+    const items: PrefKey[] = [];
     if (state.uiConfig.allowVolumeControl) items.push('volume');
     items.push('vibration');
     return items;
@@ -230,17 +212,7 @@ export default function SettingsMenu() {
 
   function adjustPref(delta: number) {
     const key = prefsList()[prefsIndex()];
-    if (key === 'lang') {
-      const langs = availableLangs();
-      if (langs.length === 0) return;
-      const newI = (((langIndex() + delta) % langs.length) + langs.length) % langs.length;
-      setLangIndex(newI);
-      const lang = langs[newI];
-      if (lang) {
-        localStorage.setItem('lang', lang.code);
-        setLocale(lang.code as Locale);
-      }
-    } else if (key === 'volume') {
+    if (key === 'volume') {
       volumeAdjusted = true;
       const newVol = Math.max(0, Math.min(100, volume() + delta * VOLUME_STEP_PCT));
       setVolume(newVol);
@@ -508,10 +480,6 @@ export default function SettingsMenu() {
       setVersion(ver);
       if (!volumeAdjusted) setVolume(vol);
 
-      const savedLang = localStorage.getItem('lang') ?? 'en';
-      const savedIdx = availableLangs().findIndex((l) => l.code === savedLang);
-      if (savedIdx >= 0) setLangIndex(savedIdx);
-
       // Vibration: localStorage takes precedence over the backend's
       // config-derived default so the user's runtime choice survives a
       // launcher restart. If localStorage and the backend disagree, sync
@@ -567,8 +535,6 @@ export default function SettingsMenu() {
           <PreferencesView
             prefsList={prefsList()}
             prefsIndex={prefsIndex()}
-            availableLangs={availableLangs()}
-            langIndex={langIndex()}
             volume={volume()}
             vibrationOn={vibrationOn()}
             onAdjustPref={adjustPref}
@@ -819,26 +785,20 @@ const LicenseSection: Component<LicenseSectionProps> = (props) => (
   </section>
 );
 
-type PrefKey = 'lang' | 'volume' | 'vibration';
+type PrefKey = 'volume' | 'vibration';
 
 interface PreferencesViewProps {
   /** Resolved list of preference rows in the order they're rendered. */
   prefsList: PrefKey[];
   prefsIndex: number;
-  availableLangs: Language[];
-  langIndex: number;
   volume: number;
   vibrationOn: boolean;
   onAdjustPref: (delta: number) => void;
   onBack: () => void;
 }
 
-function prefLabelKey(
-  key: PrefKey,
-): 'settings.language' | 'settings.volume' | 'settings.vibration' {
+function prefLabelKey(key: PrefKey): 'settings.volume' | 'settings.vibration' {
   switch (key) {
-    case 'lang':
-      return 'settings.language';
     case 'volume':
       return 'settings.volume';
     case 'vibration':
@@ -848,11 +808,9 @@ function prefLabelKey(
 
 function prefValueText(
   key: PrefKey,
-  props: Pick<PreferencesViewProps, 'availableLangs' | 'langIndex' | 'volume' | 'vibrationOn'>,
+  props: Pick<PreferencesViewProps, 'volume' | 'vibrationOn'>,
 ): string {
   switch (key) {
-    case 'lang':
-      return props.availableLangs[props.langIndex]?.name ?? '-';
     case 'volume':
       return t('settings.volumeValue', { value: String(props.volume) });
     case 'vibration':

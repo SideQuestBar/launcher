@@ -16,16 +16,16 @@ const game = (over: Partial<Game> = {}): Game => ({
   title: 'Celeste',
   developer: 'Maddy Makes Games',
   players: '1',
-  country: 'CA',
+  country: ['CA'],
   releaseDate: '2018',
-  categoryId: 'arcade',
   screenshotUrls: [],
-  launcher: { type: 'steam', appId: 504230 },
+  launchOptions: [{ label: null, description: null, imageUrl: null, type: 'steam', appId: 504230 }],
+  controllerLayout: {},
   description: ['A mountain to climb.'],
   ...over,
 });
 
-const cats: Category[] = [{ id: 'arcade', label: 'Arcade', sortOrder: 0 }];
+const cats: Category[] = [{ id: 'arcade', label: 'Arcade', gameIds: ['celeste'] }];
 
 afterEach(() => vi.restoreAllMocks());
 

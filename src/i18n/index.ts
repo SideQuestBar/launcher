@@ -11,17 +11,24 @@ const dicts = { en, de, fr };
 
 const SUPPORTED_LOCALES: readonly Locale[] = ['en', 'de', 'fr'];
 
-function isLocale(value: string | null): value is Locale {
-  return value !== null && (SUPPORTED_LOCALES as readonly string[]).includes(value);
+function isLocale(value: string): value is Locale {
+  return (SUPPORTED_LOCALES as readonly string[]).includes(value);
 }
 
-// Validate what's in localStorage before trusting it. A junk value (user
-// edited it, a rolled-back locale code) would otherwise let `dicts[locale()]`
-// return `undefined` and crash the launcher inside `flatten()` at module load.
-const stored = localStorage.getItem('lang');
-const savedLocale: Locale = isLocale(stored) ? stored : 'en';
+// The language is fixed per cabinet by `ui.language` in config.yaml (the
+// game content is written in one language, so there's no in-launcher
+// switcher). English until the config arrives.
+export const [locale, setLocale] = createSignal<Locale>('en');
 
-export const [locale, setLocale] = createSignal<Locale>(savedLocale);
+/**
+ * Apply the configured `ui.language`. Unknown or malformed codes fall back
+ * to English rather than leaving `dicts[locale()]` undefined, which would
+ * crash `flatten()`.
+ */
+export function applyLanguage(code: string): void {
+  const normalised = code.trim().toLowerCase();
+  setLocale(isLocale(normalised) ? normalised : 'en');
+}
 
 // createMemo inside createRoot so SolidJS doesn't warn about orphaned computations.
 const flatDict = createRoot(() => createMemo(() => flatten(dicts[locale()] as typeof en)));

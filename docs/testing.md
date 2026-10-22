@@ -88,32 +88,34 @@ Tests that mutate `HOME` must run with `--test-threads=1` or use a serial-test g
 
 ```rust
 #[test]
-fn load_config_parses_minimal_valid_yaml() { /* tempfile with categories + empty games */ }
+fn load_config_minimal_succeeds() { /* categories as {label, games}; every optional section defaulted */ }
 
 #[test]
-fn load_config_returns_err_on_invalid_yaml() { /* assert string contains "Failed to parse" */ }
+fn load_config_rejects_legacy_inline_games() { /* a top-level `games:` list fails and names migrate:config */ }
 
 #[test]
 fn load_config_returns_err_on_missing_file() { /* assert "Failed to read" */ }
 
 #[test]
-fn load_config_populates_default_runners_when_omitted() {
-    // Loads YAML with no `runners:` key, asserts cfg.runners.pcsx2.app_image == "pcsx2-qt".
-}
-
-#[test]
-fn load_config_populates_default_ui_when_omitted() {
-    // Loads YAML with no `ui:` key, asserts allow_volume_control == true and launch_delay_secs == 5.
-}
-
-#[test]
-fn load_config_accepts_each_launcher_variant() {
-    // One game per variant: steam, executable, pcsx2, duckstation, proton.
-    // Asserts the parsed Launcher enum matches.
-}
+fn load_config_ignores_removed_languages_list() { /* `ui.languages` warns, `ui.language` defaults to en */ }
 ```
 
 Use the `tempfile` crate to create per-test config files. Keep the YAML inline as a raw string literal so the test is self-contained.
+
+### `games` (package loader)
+
+`src-tauri/src/games.rs` turns `games/<id>/` folders into `Game`s. Its inline tests build packages in a `TempDir`:
+
+- minimal manifest loads; `players` / `releaseDate` numbers are coerced to strings; `country` accepts a string or a list;
+- `description` as a block (split on blank lines, lines re-joined) or as a list;
+- images discovered by convention (case-insensitive names, `screenshots/` sorted numerically, non-numeric files ignored, `launch/<n>` mapped onto the *n*-th option, stray launch images warned about);
+- fatal errors: invalid folder name, missing required field, empty `launchers`, unknown launcher `type`; warnings: missing cover, unknown manifest / `controllerLayout` keys;
+- `controllerLayout` aliases (`start` → `menu`, …) and relative launcher paths resolved into the package (`executable` default working dir);
+- `load_library` skips broken packages, resolves category ids (slug fallback, duplicates dropped, unknown ids skipped, a game in several categories).
+
+`src-tauri/tests/config_loading.rs` covers config + packages together (games dir next to the config file) and that the bundled default config loads.
+
+The operator tooling in `scripts/` mirrors these rules in TypeScript (`scripts/lib/game-package.ts`); `scripts/game-package.test.ts` pins the validator, the YAML emitter and the `migrate:config` helpers so the two stay in step.
 
 ### `controller::map_button`
 
@@ -404,8 +406,9 @@ describe('setSelectedCategory', () => {
 });
 
 describe('setData', () => {
-  it('sorts categories by sortOrder', () => {/* input [b{1}, a{0}] -> [a, b] */});
-  it('selects the first sorted category', () => {});
+  it('keeps categories in config order', () => {});
+  it('selects the first category', () => {});
+  it('synthesises an "All games" category when none are configured', () => {});
   it('handles empty categories list without throwing', () => {});
 });
 
@@ -559,11 +562,11 @@ lives in a faster, more reliable layer:
 
 | Former E2E scenario | Now covered by |
 |---|---|
-| Boot → carousel renders, first category selected | `store/index.test.tsx` (`setData` sorts + selects first category) + manual smoke |
+| Boot → carousel renders, first category selected | `store/index.test.tsx` (`setData` selects first category) + manual smoke |
 | Carousel right/left wrap, category cycle | `store/index.test.tsx` (`navigateCarousel` / `navigateCategory`) + `GameCarousel` component test |
 | Open menu, `b` back to carousel, `y` Help shortcut | `src/lib/dispatchAction.test.ts` + `SettingsMenu` component test |
 | Help menu item renders bundled `help.md` | `SettingsMenu` component test |
-| Language switcher updates header immediately | `SettingsMenu` component test + i18n runtime tests |
+| UI language follows `ui.language` | i18n runtime tests + store tests (`setUiConfig`) |
 | `lock` via MQTT shows `LockOverlay`; input ignored while locked | `handle_action` Rust test (lock toggles shared state) + `LockOverlay` component test + `dispatchAction.test.ts` (input gating while locked) |
 | Launch a real `/bin/sleep` process, in-game menu, close, quit | **manual full-session smoke** (§7) |
 
@@ -626,6 +629,16 @@ For each of Hyprland, KDE Plasma (Wayland), and X11 (XFCE or i3):
 - The per-game prefix directory is created under `~/.proton/<exe-name>` if no `prefix:` is set.
 - A custom `prefix:` value is honoured.
 - `extraEnv` (e.g. `DXVK_HUD: "1"`) takes effect.
+
+**Game packages and launch options**
+
+- `bun run games:import` a zipped package; it appears in its category after a restart, with cover, background, logo and screenshots.
+- A game with one launch option starts directly on **A**.
+- A game with several launch options: **A** and **down** open the picker; left/right move, the focused option's picture/label/description show; **A** launches that option; **B** and **up** close it. A long description scrolls first, then **down** opens the picker.
+- A packaged executable with a relative `path` starts with its own folder as working directory.
+- In-game menu → Help shows the controller layout and `help.md`; a game without either shows the general help.
+- A broken package (e.g. delete its `title`) is skipped with an error in the log; the other games still load.
+- The UI language matches `ui.language` and Settings → Preferences has no language row.
 
 **Audio**
 
@@ -732,6 +745,10 @@ src/
     LockOverlay.test.tsx
   i18n/
     parity.test.ts             ← walks en/de/fr trees
+
+scripts/
+  game-package.test.ts         ← package validator, YAML emitter, migrate:config helpers
+  vite-dev-assets.test.ts      ← dev asset route (traversal, games-dir routing)
 
 src-tauri/tests/                ← integration tests (Tauri commands, /proc, disk I/O)
 ```

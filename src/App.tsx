@@ -10,6 +10,7 @@ import ExitGameDialog from './components/ExitGameDialog';
 import GameCarousel from './components/GameCarousel';
 import IdleOverlay from './components/IdleOverlay';
 import LaunchCountdown from './components/LaunchCountdown';
+import LaunchOptionsPicker, { launchOptionLabel } from './components/LaunchOptionsPicker';
 import LoadingScreen from './components/LoadingScreen';
 import LockOverlay from './components/LockOverlay';
 import MediaOverlay from './components/MediaOverlay';
@@ -27,6 +28,7 @@ import { type DispatchContext, dispatchAction } from './lib/dispatchAction';
 import { log, logError } from './lib/log';
 import { renderMarkdown } from './lib/markdown';
 import { resolveGameAssetUrls, resolveUiConfigAssetUrls } from './lib/media';
+import { isPanelScrolledToBottom } from './panelEvents';
 import { setSettingsInitialSubView } from './settingsEvents';
 import { LauncherStoreProvider, slideshowGames, useLauncherStore } from './store';
 import type {
@@ -73,7 +75,13 @@ const PRELOAD_TIMEOUT_MS = 10_000;
 
 export function preloadImages(games: Game[], timeoutMs = PRELOAD_TIMEOUT_MS): Promise<unknown> {
   const urls = games.flatMap((g) =>
-    [g.coverUrl, g.logoUrl, g.backgroundUrl, ...g.screenshotUrls].filter((u): u is string => !!u),
+    [
+      g.coverUrl,
+      g.logoUrl,
+      g.backgroundUrl,
+      ...g.screenshotUrls,
+      ...g.launchOptions.map((o) => o.imageUrl),
+    ].filter((u): u is string => !!u),
   );
   const all = Promise.all(
     urls.map(
@@ -295,8 +303,10 @@ function LauncherApp() {
         const games = rawGames.map((g) => resolveGameAssetUrls(g));
         const uiConfig = resolveUiConfigAssetUrls(rawUiConfig);
 
-        actions.setData(games, categories);
+        // UI config first: it sets the language the implicit "All games"
+        // tab label is rendered in.
         actions.setUiConfig(uiConfig);
+        actions.setData(games, categories);
         refetchPlaytimes();
         await preloadImages(games);
         actions.setView('main');
@@ -332,20 +342,6 @@ function LauncherApp() {
         return false;
       }
 
-      function startLaunchOrCountdown(game: Game) {
-        if (state.uiConfig.launchDelaySecs > 0) {
-          actions.setLaunchingGame(game);
-          invoke('notify_pre_launching', { gameId: game.id }).catch((err) =>
-            logError('notify_pre_launching failed', err),
-          );
-        } else {
-          actions.setLaunching(true);
-          invoke('launch_game', { id: game.id }).catch((err) =>
-            logError('launch_game failed', err),
-          );
-        }
-      }
-
       function cancelPreLaunch() {
         actions.setLaunchingGame(null);
         invoke('cancel_pre_launching').catch((err) => logError('cancel_pre_launching failed', err));
@@ -369,6 +365,7 @@ function LauncherApp() {
         playingPhase,
         currentGame,
         playingMenuItems,
+        panelAtBottom: isPanelScrolledToBottom,
         setCloseConfirmActive,
         setCloseConfirmFocusIndex,
         setInGameIdlePromptActive,
@@ -727,9 +724,32 @@ function LauncherApp() {
     }
   }
 
-  function doLaunch(gameId: string) {
-    invoke('launch_game', { id: gameId }).catch((err) => logError('launch_game failed', err));
+  /** Begin a launch, either immediately or via the pre-launch countdown. */
+  function startLaunchOrCountdown(game: Game, optionIndex: number) {
+    if (state.uiConfig.launchDelaySecs > 0) {
+      actions.setLaunchingGame(game, optionIndex);
+      invoke('notify_pre_launching', { gameId: game.id }).catch((err) =>
+        logError('notify_pre_launching failed', err),
+      );
+    } else {
+      actions.setLaunching(true);
+      doLaunch(game.id, optionIndex);
+    }
   }
+
+  function doLaunch(gameId: string, option: number) {
+    invoke('launch_game', { id: gameId, option }).catch((err) =>
+      logError('launch_game failed', err),
+    );
+  }
+
+  /** Label of the option a multi-option game is launching with, else null. */
+  const launchingOptionLabel = createMemo(() => {
+    const game = state.launchingGame;
+    if (!game || game.launchOptions.length < 2) return null;
+    const option = game.launchOptions[state.launchingOptionIndex];
+    return option ? launchOptionLabel(option, state.launchingOptionIndex) : null;
+  });
 
   return (
     <div class="appRoot">
@@ -759,6 +779,18 @@ function LauncherApp() {
       >
         <CenterPanel />
         <GameCarousel />
+        <Show when={state.launchPickerOpen && currentGame()}>
+          {(game) => (
+            <LaunchOptionsPicker
+              game={game()}
+              selectedIndex={state.selectedLaunchOptionIndex}
+              onLaunch={(index) => {
+                actions.closeLaunchPicker();
+                startLaunchOrCountdown(game(), index);
+              }}
+            />
+          )}
+        </Show>
         <BottomBar />
         <Show when={state.uiConfig.notch?.image || state.uiConfig.notch?.text}>
           <TopNotch image={state.uiConfig.notch?.image} text={state.uiConfig.notch?.text} />
@@ -777,12 +809,14 @@ function LauncherApp() {
         {(game) => (
           <LaunchCountdown
             game={game()}
+            optionLabel={launchingOptionLabel()}
             delaySecs={state.uiConfig.launchDelaySecs}
             onLaunch={() => {
               const id = game().id;
+              const option = state.launchingOptionIndex;
               actions.setLaunchingGame(null);
               actions.setLaunching(true);
-              doLaunch(id);
+              doLaunch(id, option);
             }}
             onCancel={() => {
               actions.setLaunchingGame(null);

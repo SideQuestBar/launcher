@@ -8,7 +8,7 @@ import { fireEvent } from '@solidjs/testing-library';
 import { getVersion } from '@tauri-apps/api/app';
 import { type InvokeArgs, invoke } from '@tauri-apps/api/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { locale, setLocale, t } from '../i18n';
+import { applyLanguage, locale, setLocale, t } from '../i18n';
 import { dispatchSettingsInput, setSettingsInitialSubView } from '../settingsEvents';
 import { renderWithStore } from '../test-utils';
 import SettingsMenu from './SettingsMenu';
@@ -55,7 +55,6 @@ beforeEach(() => {
 afterEach(() => {
   // Locale and the persisted prefs are global; reset so cases stay isolated.
   setLocale('en');
-  localStorage.removeItem('lang');
   localStorage.removeItem('vibration');
   setSettingsInitialSubView(null);
   vi.clearAllMocks();
@@ -150,11 +149,11 @@ describe('SettingsMenu - preferences', () => {
     renderWithStore(() => <SettingsMenu />);
     await flush();
     // Open preferences via the controller path: nav_down x2 → Settings
-    // (index 2), A to enter. Rows are [lang, volume, vibration].
+    // (index 2), A to enter. Rows are [volume, vibration] - the language
+    // is fixed by config, there is no language row.
     dispatchSettingsInput('nav_down');
     dispatchSettingsInput('nav_down');
     dispatchSettingsInput('a');
-    dispatchSettingsInput('nav_down'); // focus the volume row
     dispatchSettingsInput('nav_right');
     expect(invoke).toHaveBeenCalledWith(
       'set_volume',
@@ -167,27 +166,28 @@ describe('SettingsMenu - preferences', () => {
     await flush();
     dispatchSettingsInput('nav_down');
     dispatchSettingsInput('nav_down');
-    dispatchSettingsInput('a'); // enter preferences
-    dispatchSettingsInput('nav_down'); // volume
+    dispatchSettingsInput('a'); // enter preferences (volume row)
     dispatchSettingsInput('nav_down'); // vibration
     dispatchSettingsInput('nav_right'); // toggle
     expect(invoke).toHaveBeenCalledWith('set_vibration_enabled', { enabled: false });
   });
 
-  it('changing the language updates the active locale and persists it', async () => {
-    renderWithStore(() => <SettingsMenu />);
+  it('has no language row and never changes the locale', async () => {
+    const { queryByText } = renderWithStore(() => <SettingsMenu />);
     await flush();
     dispatchSettingsInput('nav_down');
     dispatchSettingsInput('nav_down');
-    dispatchSettingsInput('a'); // enter preferences (focus on lang row)
-    dispatchSettingsInput('nav_right'); // en → de
-    expect(locale()).toBe('de');
-    expect(localStorage.getItem('lang')).toBe('de');
+    dispatchSettingsInput('a');
+    dispatchSettingsInput('nav_left');
+    dispatchSettingsInput('nav_down');
+    dispatchSettingsInput('nav_right');
+    expect(queryByText(/Language|Sprache|Langue/)).toBeNull();
+    expect(locale()).toBe('en');
   });
 });
 
 describe('SettingsMenu - help follows the locale', () => {
-  it('re-fetches the help page when the language is changed in the same menu session', async () => {
+  it('re-fetches the help page when the configured language arrives after mount', async () => {
     vi.mocked(invoke).mockImplementation(async (cmd: string, args?: InvokeArgs) => {
       if (cmd === 'get_help_content')
         return `# Help body ${String((args as Record<string, unknown> | undefined)?.locale)}`;
@@ -200,20 +200,14 @@ describe('SettingsMenu - help follows the locale', () => {
     await flush();
     expect(invoke).toHaveBeenCalledWith('get_help_content', { locale: 'en' });
 
-    // Preferences → language row → en → de, without leaving the menu.
-    dispatchSettingsInput('nav_down');
-    dispatchSettingsInput('nav_down');
-    dispatchSettingsInput('a');
-    dispatchSettingsInput('nav_right');
-    expect(locale()).toBe('de');
+    // `ui.language` is applied when get_ui_config resolves at boot, which
+    // can land after the menu mounted.
+    applyLanguage('de');
     await flush();
 
     expect(invoke).toHaveBeenCalledWith('get_help_content', { locale: 'de' });
 
-    // Back to the root list, then into Help - it must show the German page.
-    dispatchSettingsInput('b');
-    dispatchSettingsInput('nav_up');
-    dispatchSettingsInput('nav_up');
+    // Into Help - it must show the German page.
     dispatchSettingsInput('a');
     expect(container.innerHTML).toContain('Help body de');
     expect(container.innerHTML).not.toContain('Help body en');
@@ -241,7 +235,6 @@ describe('SettingsMenu - volume fetch race', () => {
     dispatchSettingsInput('nav_down');
     dispatchSettingsInput('nav_down');
     dispatchSettingsInput('a');
-    dispatchSettingsInput('nav_down');
     dispatchSettingsInput('nav_right');
     expect(invoke).toHaveBeenCalledWith('set_volume', { level: 55 });
 
@@ -259,7 +252,6 @@ describe('SettingsMenu - volume fetch race', () => {
     dispatchSettingsInput('nav_down');
     dispatchSettingsInput('nav_down');
     dispatchSettingsInput('a');
-    dispatchSettingsInput('nav_down');
     dispatchSettingsInput('nav_right');
     // get_volume resolved to 40 before the adjustment, so the step is 40 → 45.
     expect(invoke).toHaveBeenCalledWith('set_volume', { level: 45 });

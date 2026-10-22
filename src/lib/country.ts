@@ -28,3 +28,16 @@ export function resolveCountry(value: string): { name: string; flag: string } {
   if (upper.length === 2) return { name, flag: codeToFlag(upper) };
   return { name, flag: '' };
 }
+
+/**
+ * Display string for a game's `country` list: each entry resolved through
+ * {@link resolveCountry} ("Canada 🇨🇦"), joined with " · ". Empty list → "".
+ */
+export function formatCountries(values: string[]): string {
+  return values
+    .map((v) => {
+      const c = resolveCountry(v);
+      return c.flag ? `${c.name} ${c.flag}` : c.name;
+    })
+    .join(' · ');
+}

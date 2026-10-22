@@ -3,7 +3,7 @@
 // template variables, country lookups, fallback for unknown keys.
 
 import { describe, expect, it } from 'vitest';
-import { locale, setLocale, t, tDynamic } from '.';
+import { applyLanguage, locale, setLocale, t, tDynamic } from '.';
 
 // Looser-typed alias so tests can call `t` with string keys without fighting
 // the dictionary-key union - the type safety is already exercised in real components.
@@ -56,5 +56,22 @@ describe('i18n', () => {
     expect(en).toBeTruthy();
     expect(de).toBeTruthy();
     setLocale('en');
+  });
+
+  it('applyLanguage sets a supported locale case-insensitively', () => {
+    applyLanguage(' DE ');
+    expect(locale()).toBe('de');
+    applyLanguage('fr');
+    expect(locale()).toBe('fr');
+    setLocale('en');
+  });
+
+  it('applyLanguage falls back to English for unknown codes', () => {
+    setLocale('de');
+    applyLanguage('xx');
+    expect(locale()).toBe('en');
+    setLocale('de');
+    applyLanguage('');
+    expect(locale()).toBe('en');
   });
 });

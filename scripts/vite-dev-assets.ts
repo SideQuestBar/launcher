@@ -7,6 +7,10 @@
 // frontend rewrites asset URLs onto DEV_ASSET_PREFIX (see `src/lib/media.ts`)
 // and this middleware serves them same-origin. Production builds load the
 // page from tauri://localhost and keep using the Rust scheme handlers.
+//
+// Like the backend, game assets come from the `games/` folder next to the
+// config the launcher actually loads: `./games` when a dev `./config.yaml`
+// sits in the working directory, otherwise `<appDataDir>/games`.
 
 import fs from 'node:fs';
 import os from 'node:os';
@@ -45,7 +49,28 @@ export function appDataDir(
   return path.join(dataHome, identifier);
 }
 
-/** `requestUrl` is relative to the mount point, e.g. `/games/celeste/cover.jpg`. */
+/** Mirrors `config::games_dir` + the dev-build `./config.yaml` lookup. */
+export function devGamesDir(appData: string, cwd: string = process.cwd()): string {
+  return fs.existsSync(path.join(cwd, 'config.yaml'))
+    ? path.join(cwd, 'games')
+    : path.join(appData, 'games');
+}
+
+/**
+ * Picks the base directory for a request relative to the mount point:
+ * `/games/<id>/<file>` resolves under `gamesDir`, anything else under the
+ * app data root (`app-asset://`).
+ */
+export function routeDevAsset(
+  appData: string,
+  gamesDir: string,
+  requestUrl: string,
+): DevAssetResult {
+  const m = /^\/games(\/.*)$/.exec(requestUrl);
+  return m ? resolveDevAsset(gamesDir, m[1]) : resolveDevAsset(appData, requestUrl);
+}
+
+/** `requestUrl` is relative to the base dir, e.g. `/celeste/cover.jpg`. */
 export function resolveDevAsset(baseDir: string, requestUrl: string): DevAssetResult {
   let relative: string;
   try {
@@ -80,8 +105,10 @@ export function devAssets(identifier: string): Plugin {
     apply: 'serve',
     configureServer(server) {
       const baseDir = appDataDir(identifier);
+      const gamesDir = devGamesDir(baseDir);
+      server.config.logger.info(`dev assets: games from ${gamesDir}`);
       server.middlewares.use(DEV_ASSET_PREFIX, (req, res) => {
-        const result = resolveDevAsset(baseDir, req.url ?? '/');
+        const result = routeDevAsset(baseDir, gamesDir, req.url ?? '/');
         if (!('file' in result)) {
           server.config.logger.warn(`dev assets: ${result.status} for ${req.originalUrl}`);
           res.statusCode = result.status;

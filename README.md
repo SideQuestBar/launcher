@@ -12,16 +12,18 @@ Built with [Tauri](https://tauri.app), [SolidJS](https://solidjs.com), and Rust.
 
 ## Features
 
-- **Game carousel** - browse by category with cover art, screenshots, description, and metadata. It also includes a screenshot viewer.
+- **Game carousel** - browse by category with cover art, screenshots, description, and metadata. It also includes a screenshot viewer. A game can sit in several categories.
+- **Drop-in game packages** - each game is a folder (`games/<id>/`) with a `manifest.yaml` and conventionally named images; developers can send a zip that is validated and installed with one command. See [docs/game-packages.md](docs/game-packages.md).
 - **Multi-source launcher** - Steam, standalone executables, Proton (Windows), PCSX2 (PS2), DuckStation (PS1).
-- **In-game menu** - Pauses the game (if supported) and gives quick access to settings, help or to exit the game.
+- **Multiple launch options** - a game can offer several ways to start (modes, builds, emulator setups), picked from a scrollable row of tiles.
+- **In-game menu** - Pauses the game (if supported) and gives quick access to settings, help (the game's controller layout and rules) or to exit the game.
 - **Idle mode** - When not interacted with for a while, an idle action will trigger a random slideshow of available games or notify the user that the game will auto-close unless interrupted.
 - **Easily customisable** - Many options allow to change the UI (scaling, menus, ...), controller deadzone and vibration, idle mode, game attributes and more.
 - **MQTT integration** - You can allow the launcher to publish states and receives commands from an MQTT server, allowing you to monitor and control the launcher and machine. It is also possible to set up auto-discovery for Home Assistant.
 - **Per-game playtime tracking** - Displays total and session playtime for games. 
 - **Lock/Launch/Close actions** - Via MQTT, it's possible to lock the launcher, launch a game or close it.
 - **Single-game (`only_game`) or Single-category (`lock_category`) mode** - Ideal for showcases, you can lock the launcher down to display a single game or only one category via an MQTT action.
-- **Multi-language UI** - English, German, and French out of the box, with per-locale help pages (`help-<locale>.md`) falling back to `help.md`.
+- **Multi-language UI** - English, German, or French, chosen once in the config (`ui.language`) to match your game content, with an optional `help-<language>.md` falling back to `help.md`.
 - **Autostart on login** - optional XDG autostart entry managed from the config (`autostart.enabled`), for boot-to-launcher kiosk setups.
 - **Auto-updates (opt-in)** - Launcher can self-update from a GitHub release on the configured channel (`stable` or `prerelease`). Off by default; see [docs/configuration.md](docs/configuration.md#auto-updates)
 
@@ -123,7 +125,27 @@ cp config.yaml.example ~/.local/share/bar.side-quest.launcher/config.yaml
 cp config.yaml.example ./config.yaml
 ```
 
-See [docs/configuration.md](docs/configuration.md) for the full reference, including all game launcher types, emulator runner config, categories, labels, and asset paths.
+`config.yaml` holds the launcher-wide settings and the categories. Games live next to it, one package folder per game:
+
+```
+~/.local/share/bar.side-quest.launcher/
+├── config.yaml
+└── games/
+    └── celeste/
+        ├── manifest.yaml
+        ├── cover.jpg
+        ├── background.jpg
+        └── screenshots/1.jpg …
+```
+
+```bash
+bun run games:import some-game.zip   # validate + install a package from a developer
+bun run games:check <zip|folder>     # validate only
+bun run games:add-steam              # scaffold a package from a Steam store page
+bun run migrate:config <config.yaml> # convert an old config with inline `games:`
+```
+
+See [docs/configuration.md](docs/configuration.md) for the full config reference (categories, UI, runners, MQTT, …) and [docs/game-packages.md](docs/game-packages.md) for the package format - the document to hand to game developers.
 
 ---
 
@@ -134,14 +156,14 @@ See [docs/configuration.md](docs/configuration.md) for the full reference, inclu
 | Input | Action |
 |---|---|
 | Left / Right arrow or D-pad | Browse games |
-| Up / Down arrow or D-pad | Scroll the description |
+| Up / Down arrow or D-pad | Scroll the description. Down past the end opens the launch options of games that have several |
 | LB / RB or Tab | Switch category |
-| A or Enter | Launch selected game |
+| A or Enter | Launch the selected game - or, if it has several launch options, open them (Left/Right to pick, A to start, B or Up to close) |
 | X or Space | Open the screenshot viewer |
 | Y or Escape | Open the help window (shortcut - also available from the menu) |
 | Start | Open the menu (settings, help, about, restart, shutdown) |
 | B | Back / close |
-| Guide / Start | Open the in-game menu while a game is running. Inside the menu: D-pad up/down to highlight an item, A to select, B / Guide to return to the game. The menu offers Resume, Settings, Help (per-game if defined, otherwise general), About game, and Exit game. |
+| Guide / Start | Open the in-game menu while a game is running. Inside the menu: D-pad up/down to highlight an item, A to select, B / Guide to return to the game. The menu offers Resume, Settings, Help (the game's controller layout and `help.md` if provided, otherwise the general help), About game, and Exit game. |
 
 ---
 
@@ -177,7 +199,7 @@ When MQTT is configured, the launcher publishes retained state, advertises avail
 | `gamestation/<machine_id>/locked/set` | `ON` / `OFF` | Set UI lock to a specific state (HA switch) |
 | `gamestation/<machine_id>/cmd/lock_category` | `<category_id>` | Lock the user to a single category |
 | `gamestation/<machine_id>/cmd/unlock_category` | (ignored) | Clear the per-category lock |
-| `gamestation/<machine_id>/cmd/launch_game` | `<game_id>` | Launch a specific game |
+| `gamestation/<machine_id>/cmd/launch_game` | `<game_id>` or `{"gameId":"…","launchOption":2}` | Launch a specific game (optionally a specific launch option, 1-based) |
 | `gamestation/<machine_id>/cmd/close_game` | (ignored) | Stop the running game |
 | `gamestation/<machine_id>/cmd/only_game` | `<game_id>` or empty | Restrict launcher to one game (toggle) |
 | `gamestation/<machine_id>/cmd/clear_only_game` | (ignored) | Lift an `only_game` restriction |

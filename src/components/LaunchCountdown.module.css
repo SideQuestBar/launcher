@@ -73,3 +73,10 @@
   font-size: 0.9rem;
   cursor: default;
 }
+
+.option {
+  margin-top: -0.5rem;
+  font-size: 1.1rem;
+  font-weight: 600;
+  color: var(--accent);
+}

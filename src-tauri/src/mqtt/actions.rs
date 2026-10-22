@@ -51,6 +51,20 @@ fn extract_game_id(payload: &[u8], parsed: &Option<Value>) -> Option<String> {
     extract_id(payload, parsed, "gameId")
 }
 
+/// Optional `"launchOption": n` on a `launch_game` JSON payload. 1-based to
+/// match the `launch/<n>.jpg` numbering of the game package; returned as a
+/// 0-based index. Absent → `Ok(None)` (the first option).
+fn extract_launch_option(parsed: &Option<Value>) -> Result<Option<usize>, String> {
+    let Some(raw) = parsed.as_ref().and_then(|v| v.get("launchOption")) else {
+        return Ok(None);
+    };
+    raw.as_u64()
+        .and_then(|n| n.checked_sub(1))
+        .and_then(|i| usize::try_from(i).ok())
+        .map(Some)
+        .ok_or_else(|| format!("launchOption must be a positive integer (1 = first), got {raw}"))
+}
+
 /// Sentinel strings on the `only_game` topic that explicitly clear the
 /// restriction, in addition to an empty payload.
 fn is_only_game_clear_sentinel(s: &str) -> bool {
@@ -172,6 +186,16 @@ pub(super) fn dispatch_action(
                 }
             };
 
+            let option = match extract_launch_option(parsed) {
+                Ok(o) => o,
+                Err(e) => {
+                    log::warn!("MQTT launch_game: {e}");
+                    publish_result(false, &e);
+                    reset_launch_request();
+                    return;
+                }
+            };
+
             // Set last_launch_request so the state JSON reflects the
             // pending dispatch, then clear it after the launch attempt
             // completes - that's the round-trip HA needs to see in order
@@ -184,9 +208,24 @@ pub(super) fn dispatch_action(
 
             match games.iter().find(|g| g.id == game_id) {
                 Some(game) => {
+                    let Some(launch_option) = game.launch_option(option) else {
+                        log::warn!(
+                            "MQTT launch_game: '{game_id}' has no launch option {}",
+                            option.unwrap_or(0) + 1
+                        );
+                        publish_result(
+                            false,
+                            &format!(
+                                "'{game_id}' has {} launch option(s)",
+                                game.launch_options.len()
+                            ),
+                        );
+                        reset_launch_request();
+                        return;
+                    };
                     let launched = launch_with_status_rollback(shared, || {
                         game_process.launch(
-                            &game.launcher,
+                            &launch_option.launcher,
                             &game_id,
                             app_handle.clone(),
                             Arc::clone(shared),
@@ -679,6 +718,30 @@ mod tests {
         run_system_action("reboot", false, &fx, &publish);
         run_system_action("shutdown", false, &fx, &publish);
         assert!(fx.snapshot().is_empty());
+    }
+
+    // ── extract_launch_option ───────────────────────────────────────────────
+
+    #[test]
+    fn extract_launch_option_is_one_based_and_optional() {
+        let raw = br#"{"gameId":"celeste","launchOption":2}"#;
+        assert_eq!(extract_launch_option(&parse(raw)), Ok(Some(1)));
+        let raw = br#"{"gameId":"celeste"}"#;
+        assert_eq!(extract_launch_option(&parse(raw)), Ok(None));
+        let raw = b"celeste";
+        assert_eq!(extract_launch_option(&parse(raw)), Ok(None));
+    }
+
+    #[test]
+    fn extract_launch_option_rejects_zero_and_non_integers() {
+        for raw in [
+            &br#"{"launchOption":0}"#[..],
+            br#"{"launchOption":-1}"#,
+            br#"{"launchOption":"2"}"#,
+            br#"{"launchOption":1.5}"#,
+        ] {
+            assert!(extract_launch_option(&parse(raw)).is_err(), "{raw:?}");
+        }
     }
 
     // ── extract_game_id (UNIT-R-06) ─────────────────────────────────────────

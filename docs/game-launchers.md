@@ -1,6 +1,24 @@
 # Game Launcher Types
 
-Each game entry in `config.yaml` requires a `launcher` block that specifies how the game is started. There are five launcher types.
+Every game package's `manifest.yaml` lists one or more **launch options** under `launchers` (see [game-packages.md](game-packages.md#launch-options-launchers)). Each option's `type` selects how the game is started; there are five types. The snippets below show a single entry of that list.
+
+```yaml
+launchers:
+  - label: Story mode            # label + description only matter with several options
+    description: The full campaign.
+    type: steam
+    appId: 504230
+```
+
+With one entry the game starts as soon as the player presses **A**; with several, the player first picks one from a row of tiles (`launch/<n>.jpg`). Over MQTT, `launch_game` takes an optional 1-based `launchOption` (see [mqtt.md](mqtt.md)).
+
+### Paths
+
+Relative paths in a manifest point **into the game package**, so a package can carry the game itself:
+
+- `isoPath` (pcsx2, duckstation) and `exe` (proton): relative → `<package>/<path>`.
+- `path` (executable): relative with a `/` → `<package>/<path>`; a bare name (`run.sh`) → `<package>/run.sh` if the package contains that file, otherwise looked up on `$PATH` (`retroarch`).
+- `~/` expands to the home directory; absolute paths are used as-is.
 
 ---
 
@@ -9,8 +27,7 @@ Each game entry in `config.yaml` requires a `launcher` block that specifies how 
 Launches a Steam game by its app ID.
 
 ```yaml
-launcher:
-  type: steam
+- type: steam
   appId: 504230
 ```
 
@@ -46,8 +63,7 @@ The appmanifest lookup walks all known Steam install paths (native, Flatpak `com
 Launches any binary directly.
 
 ```yaml
-launcher:
-  type: executable
+- type: executable
   path: /usr/bin/my-game
   args:
     - "--fullscreen"
@@ -56,8 +72,9 @@ launcher:
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `path` | string | yes | Absolute path to the executable |
+| `path` | string | yes | Executable to run - absolute, relative to the package, or a command on `$PATH` (see [Paths](#paths)) |
 | `args` | `string[]` | no | Arguments passed to the executable |
+| `workingDir` | string | no | Working directory (relative → inside the package). Defaults to the executable's folder when the executable is shipped in the package; otherwise inherited from the launcher |
 
 ### How it works
 
@@ -70,8 +87,7 @@ The process is spawned directly into its own process group. stdout and stderr ar
 Runs a Windows `.exe` via Steam's Proton compatibility layer.
 
 ```yaml
-launcher:
-  type: proton
+- type: proton
   exe: /media/games/MyGame/MyGame.exe
   prefix: /home/user/.proton/my-game    # optional
   extraEnv:
@@ -83,7 +99,7 @@ launcher:
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `exe` | string | yes | Absolute path to the Windows executable |
+| `exe` | string | yes | Path to the Windows executable (absolute, or relative to the package) |
 | `prefix` | string | no | Custom Wine prefix directory. Defaults to `<prefixRoot>/<exe-filename>` |
 | `extraEnv` | `Record<string, string>` | no | Extra environment variables for this game |
 | `extraArgs` | `string[]` | no | Extra arguments passed after the exe path |
@@ -113,8 +129,7 @@ The prefix directory is created automatically on first launch. The working direc
 Launches a PlayStation 2 game via [PCSX2](https://pcsx2.net).
 
 ```yaml
-launcher:
-  type: pcsx2
+- type: pcsx2
   isoPath: /media/games/thps4.iso
   extraArgs:             # optional: overrides runners.pcsx2.defaultArgs entirely
     - "-bigpicture"
@@ -123,7 +138,7 @@ launcher:
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `isoPath` | string | yes | Absolute path to the game ISO |
+| `isoPath` | string | yes | Path to the game ISO (absolute, or relative to the package) |
 | `extraArgs` | `string[]` | no | If set, **replaces** `runners.pcsx2.defaultArgs` for this game only |
 
 ### Global PCSX2 config (`runners.pcsx2`)
@@ -150,8 +165,7 @@ Note that `extraArgs` is a **full override** - if a game sets `extraArgs`, `defa
 Launches a PlayStation 1 game via [DuckStation](https://www.duckstation.org).
 
 ```yaml
-launcher:
-  type: duckstation
+- type: duckstation
   isoPath: /media/games/crash-bandicoot.bin
   extraArgs:                              # optional: overrides runners.duckstation.defaultArgs
     - "-batch"
@@ -160,7 +174,7 @@ launcher:
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `isoPath` | string | yes | Absolute path to the game image (`.bin`, `.iso`, `.img`, etc.) |
+| `isoPath` | string | yes | Path to the game image (`.bin`, `.iso`, `.img`, etc.; absolute, or relative to the package) |
 | `extraArgs` | `string[]` | no | If set, **replaces** `runners.duckstation.defaultArgs` for this game |
 
 ### Global DuckStation config (`runners.duckstation`)

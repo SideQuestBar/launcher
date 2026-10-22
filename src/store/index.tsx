@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { createContext, createMemo, type JSX, useContext } from 'solid-js';
 import { createStore, produce, type SetStoreFunction } from 'solid-js/store';
+import { applyLanguage, t } from '../i18n';
 import {
   type Category,
   DEFAULT_UI_CONFIG,
@@ -23,13 +24,23 @@ export interface LauncherState {
   onlyGameId: string | null;
   /**
    * When set, the launcher hides the category-cycle controls and
-   * restricts the carousel to games whose `categoryId` matches this id.
+   * restricts the carousel to the games listed in this category.
    * Driven by MQTT (`lock_category` / `unlock_category` actions); the
    * frontend never mutates it directly.
    */
   lockedCategoryId: string | null;
   uiConfig: UiConfig;
+  /**
+   * Whether the launch-options picker is open over the carousel. Only ever
+   * true for a game with more than one launch option; any change of the
+   * selected game closes it.
+   */
+  launchPickerOpen: boolean;
+  /** Focused tile in the launch-options picker (0-based). */
+  selectedLaunchOptionIndex: number;
   launchingGame: Game | null;
+  /** Launch option `launchingGame` will start with (0-based). */
+  launchingOptionIndex: number;
   launching: boolean;
   ingameMenuActive: boolean;
   playtimes: Record<string, number>;
@@ -57,15 +68,18 @@ export interface LauncherActions {
   setLocked: (locked: boolean) => void;
   setOnlyGameId: (id: string | null) => void;
   setLockedCategoryId: (id: string | null) => void;
-  setLaunchingGame: (game: Game | null) => void;
+  openLaunchPicker: () => void;
+  closeLaunchPicker: () => void;
+  navigateLaunchOption: (dir: 'left' | 'right') => void;
+  setLaunchingGame: (game: Game | null, optionIndex?: number) => void;
   setLaunching: (v: boolean) => void;
   setIngameMenuActive: (v: boolean) => void;
   setPlaytimes: (totals: Record<string, number>) => void;
   setIdleActive: (v: boolean) => void;
   /**
    * Derived accessor: the games visible in the carousel. Only-game mode
-   * narrows the list to that single game; otherwise the selected category
-   * filter applies. Shared by App, GameCarousel, CenterPanel, MediaOverlay
+   * narrows the list to that single game; otherwise the selected
+   * category's game list applies, in its configured order. Shared by App, GameCarousel, CenterPanel, MediaOverlay
    * and the store's own actions so the derivation exists exactly once.
    */
   filteredGames: () => Game[];
@@ -76,6 +90,16 @@ export interface LauncherActions {
 type LauncherStore = [LauncherState, LauncherActions];
 
 const LauncherContext = createContext<LauncherStore>();
+
+/** Id of the implicit tab shown when the config defines no categories. */
+export const ALL_GAMES_CATEGORY_ID = 'all';
+
+/** Games of `categoryId`, in category order. Unknown ids yield `[]`. */
+export function categoryGames(state: LauncherState, categoryId: string | null): Game[] {
+  const cat = state.categories.find((c) => c.id === categoryId);
+  if (!cat) return [];
+  return cat.gameIds.flatMap((id) => state.games.find((g) => g.id === id) ?? []);
+}
 
 /**
  * Games the idle slideshow is allowed to show.
@@ -91,9 +115,11 @@ const LauncherContext = createContext<LauncherStore>();
  */
 export function slideshowGames(state: LauncherState): Game[] {
   if (state.onlyGameId !== null) return state.games.filter((g) => g.id === state.onlyGameId);
-  if (state.lockedCategoryId !== null)
-    return state.games.filter((g) => g.categoryId === state.lockedCategoryId);
-  return state.games;
+  if (state.lockedCategoryId !== null) return categoryGames(state, state.lockedCategoryId);
+  // Games outside every category are hidden from the carousel, so they
+  // stay out of the screensaver too (dismissing a slide selects its game).
+  const listed = new Set(state.categories.flatMap((c) => c.gameIds));
+  return state.games.filter((g) => listed.has(g.id));
 }
 
 /**
@@ -157,7 +183,10 @@ export function LauncherStoreProvider(props: { children: JSX.Element }) {
     onlyGameId: null,
     lockedCategoryId: null,
     uiConfig: DEFAULT_UI_CONFIG,
+    launchPickerOpen: false,
+    selectedLaunchOptionIndex: 0,
     launchingGame: null,
+    launchingOptionIndex: 0,
     launching: false,
     ingameMenuActive: false,
     playtimes: {},
@@ -184,10 +213,16 @@ export function LauncherStoreProvider(props: { children: JSX.Element }) {
 
   const filteredGames = createMemo(() => {
     if (state.onlyGameId !== null) return state.games.filter((g) => g.id === state.onlyGameId);
-    return state.games.filter((g) => g.categoryId === state.selectedCategoryId);
+    return categoryGames(state, state.selectedCategoryId);
   });
 
   const currentGame = createMemo(() => filteredGames()[state.selectedGameIndex]);
+
+  /** Any change of the selected game invalidates the picker. */
+  const resetLaunchPicker = (s: LauncherState) => {
+    s.launchPickerOpen = false;
+    s.selectedLaunchOptionIndex = 0;
+  };
 
   const actions: LauncherActions = {
     setView(view) {
@@ -197,14 +232,27 @@ export function LauncherStoreProvider(props: { children: JSX.Element }) {
     setUiConfig(cfg) {
       setState('uiConfig', cfg);
       applyUiScale(cfg.uiScale);
+      applyLanguage(cfg.language);
     },
 
     setData(games, categories) {
-      const sorted = [...categories].sort((a, b) => a.sortOrder - b.sortOrder);
+      // No categories configured: one implicit tab with every game, so a
+      // fresh install shows its packages without any config editing.
+      const sorted =
+        categories.length > 0 || games.length === 0
+          ? categories
+          : [
+              {
+                id: ALL_GAMES_CATEGORY_ID,
+                label: t('categories.all'),
+                gameIds: [...games].sort((a, b) => a.title.localeCompare(b.title)).map((g) => g.id),
+              },
+            ];
       setState(
         produce((s) => {
           s.games = games;
           s.categories = sorted;
+          resetLaunchPicker(s);
           // Preserve a previously-applied locked-category if it survived
           // the games/categories reload - otherwise fall back to the
           // first sorted category as the selection seed.
@@ -228,6 +276,7 @@ export function LauncherStoreProvider(props: { children: JSX.Element }) {
           s.selectedCategoryId = id;
           s.selectedGameIndex = 0;
           s.selectedScreenshotIndex = 0;
+          resetLaunchPicker(s);
         }),
       );
     },
@@ -237,6 +286,7 @@ export function LauncherStoreProvider(props: { children: JSX.Element }) {
         produce((s) => {
           s.selectedGameIndex = idx;
           s.selectedScreenshotIndex = 0;
+          resetLaunchPicker(s);
         }),
       );
     },
@@ -251,21 +301,26 @@ export function LauncherStoreProvider(props: { children: JSX.Element }) {
             s.selectedScreenshotIndex = 0;
             return;
           }
-          const game = s.games.find((g) => g.id === id);
-          if (!game) return;
+          const inCategory = (catId: string) =>
+            s.categories.some((c) => c.id === catId && c.gameIds.includes(id));
           // Locked-category mode pins the carousel to one category. A
           // request for a game outside it (an idle slide that slipped
           // through, a stale MQTT id, …) must never switch the user into
           // a category the operator hid.
-          if (s.lockedCategoryId !== null && game.categoryId !== s.lockedCategoryId) return;
-          if (game.categoryId !== s.selectedCategoryId) {
-            s.selectedCategoryId = game.categoryId;
+          if (s.lockedCategoryId !== null && !inCategory(s.lockedCategoryId)) return;
+          // A game can sit in several categories: stay on the current tab
+          // when it's there, otherwise jump to the first tab listing it.
+          if (!inCategory(s.selectedCategoryId)) {
+            const home = s.categories.find((c) => c.gameIds.includes(id));
+            if (!home) return;
+            s.selectedCategoryId = home.id;
           }
           // Solid recomputes stale memos on read even mid-`produce`, so this
           // already reflects the category switch above.
           const idx = filteredGames().findIndex((g) => g.id === id);
           if (idx >= 0) s.selectedGameIndex = idx;
           s.selectedScreenshotIndex = 0;
+          resetLaunchPicker(s);
         }),
       );
     },
@@ -281,6 +336,7 @@ export function LauncherStoreProvider(props: { children: JSX.Element }) {
           const delta = dir === 'right' ? 1 : -1;
           s.selectedGameIndex = (((s.selectedGameIndex + delta) % total) + total) % total;
           s.selectedScreenshotIndex = 0;
+          resetLaunchPicker(s);
         }),
       );
     },
@@ -312,6 +368,7 @@ export function LauncherStoreProvider(props: { children: JSX.Element }) {
           s.selectedCategoryId = s.categories[nextIdx].id;
           s.selectedGameIndex = 0;
           s.selectedScreenshotIndex = 0;
+          resetLaunchPicker(s);
         }),
       );
     },
@@ -346,6 +403,7 @@ export function LauncherStoreProvider(props: { children: JSX.Element }) {
         produce((s) => {
           s.onlyGameId = id;
           s.selectedScreenshotIndex = 0;
+          resetLaunchPicker(s);
         }),
       );
     },
@@ -363,14 +421,45 @@ export function LauncherStoreProvider(props: { children: JSX.Element }) {
               s.selectedCategoryId = cat.id;
               s.selectedGameIndex = 0;
               s.selectedScreenshotIndex = 0;
+              resetLaunchPicker(s);
             }
           }
         }),
       );
     },
 
-    setLaunchingGame(game) {
-      setState('launchingGame', game);
+    openLaunchPicker() {
+      // A single option launches straight away; the picker would be noise.
+      if ((currentGame()?.launchOptions.length ?? 0) < 2) return;
+      setState(
+        produce((s) => {
+          s.launchPickerOpen = true;
+          s.selectedLaunchOptionIndex = 0;
+        }),
+      );
+    },
+
+    closeLaunchPicker() {
+      setState(produce(resetLaunchPicker));
+    },
+
+    navigateLaunchOption(dir) {
+      const total = currentGame()?.launchOptions.length ?? 0;
+      if (!state.launchPickerOpen || total === 0) return;
+      const delta = dir === 'right' ? 1 : -1;
+      setState(
+        'selectedLaunchOptionIndex',
+        (((state.selectedLaunchOptionIndex + delta) % total) + total) % total,
+      );
+    },
+
+    setLaunchingGame(game, optionIndex = 0) {
+      setState(
+        produce((s) => {
+          s.launchingGame = game;
+          s.launchingOptionIndex = game ? optionIndex : 0;
+        }),
+      );
     },
 
     setLaunching(v) {

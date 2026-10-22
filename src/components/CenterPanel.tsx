@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { QrCode } from '@ark-ui/solid/qr-code';
 import { CalendarCheck, Clock, Earth, UsersRound } from 'lucide-solid';
-import { createMemo, For, onCleanup, onMount, Show } from 'solid-js';
+import { createEffect, createMemo, For, on, onCleanup, onMount, Show } from 'solid-js';
 import { t } from '../i18n';
-import { resolveCountry } from '../lib/country';
+import { formatCountries } from '../lib/country';
 import { subscribe } from '../lib/eventBus';
+import { registerPanelScroller } from '../panelEvents';
 import { useLauncherStore } from '../store';
 import s from './CenterPanel.module.css';
 
@@ -33,6 +34,23 @@ export default function CenterPanel() {
   const [state, actions] = useLauncherStore();
   const currentGame = actions.currentGame;
   let scrollRef: HTMLDivElement | undefined;
+  const setScrollRef = (el: HTMLDivElement) => {
+    scrollRef = el;
+    registerPanelScroller(el);
+  };
+  onCleanup(() => registerPanelScroller(null));
+
+  // Each game's description starts at the top: down scrolls it before
+  // moving on to the launch options, so a scroll position left over from
+  // the previous game would skip straight past the text.
+  createEffect(
+    on(
+      () => currentGame()?.id,
+      () => {
+        if (scrollRef) scrollRef.scrollTop = 0;
+      },
+    ),
+  );
 
   onMount(() => {
     const unsubscribe = subscribe('panel_input', (action) => {
@@ -62,7 +80,7 @@ export default function CenterPanel() {
 
               <Show when={game().logoUrl} fallback={<div class={s.gameTitle}>{game().title}</div>}>
                 <div class={s.logoWrap}>
-                  <img class={s.logo} src={game().logoUrl} alt={game().title} />
+                  <img class={s.logo} src={game().logoUrl ?? undefined} alt={game().title} />
                 </div>
               </Show>
 
@@ -71,13 +89,14 @@ export default function CenterPanel() {
                   <CalendarCheck size={14} />
                   {game().releaseDate}
                 </span>
-                <span class={s.metaChunk}>
-                  <Earth size={14} />
-                  {(() => {
-                    const c = resolveCountry(game().country);
-                    return c.flag ? `${c.name} ${c.flag}` : c.name;
-                  })()}
-                </span>
+                <Show when={formatCountries(game().country)}>
+                  {(countries) => (
+                    <span class={s.metaChunk}>
+                      <Earth size={14} />
+                      {countries()}
+                    </span>
+                  )}
+                </Show>
                 <span class={s.metaChunk}>
                   <UsersRound size={14} />
                   {game().players}
@@ -99,7 +118,7 @@ export default function CenterPanel() {
               </Show>
 
               <Show when={game().description.length > 0}>
-                <div ref={scrollRef} class={s.scrollContent}>
+                <div ref={setScrollRef} class={s.scrollContent}>
                   <For each={game().description}>{(para) => <p>{para}</p>}</For>
                 </div>
               </Show>

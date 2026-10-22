@@ -26,6 +26,7 @@ pub mod config;
 mod controller;
 mod effects;
 pub mod game_process;
+pub mod games;
 mod logging;
 mod mqtt;
 mod mqtt_state;
@@ -38,7 +39,7 @@ mod util;
 mod window_utils;
 
 // Re-export the few types integration tests need at crate root.
-pub use types::{Category, Game, Launcher, LauncherError, LauncherStatus};
+pub use types::{Category, Game, LaunchOption, Launcher, LauncherError, LauncherStatus};
 
 use game_process::GameProcessManager;
 use playtime::PlaytimeStore;
@@ -47,20 +48,28 @@ use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use tauri::Manager;
 
+/// Which directory an asset scheme serves from.
+#[derive(Clone, Copy)]
+enum AssetRoot {
+    /// `game-asset://games/<id>/<file>` → `<gamesDir>/<id>/<file>`. The
+    /// `games` authority is a discardable placeholder.
+    Games,
+    /// `app-asset://<file>` → `<appDataDir>/<file>`.
+    AppData,
+}
+
 /// Shared body of the `game-asset://` and `app-asset://` URI scheme
-/// handlers. Resolves the request path under `<appDataDir>/[<subdir>/]`,
-/// reads the file, and returns a Tauri HTTP response with the right
-/// content-type. `subdir = Some("games")` mirrors the legacy
-/// `game-asset://` layout; `None` serves files straight from the appdata
-/// root, which is what the notch logo / launcher-wide branding wants.
+/// handlers. Resolves the request path under the [`AssetRoot`], reads the
+/// file, and returns a Tauri HTTP response with the right content-type.
+/// The games directory is whatever [`AppState::games_dir`] says (the
+/// `games/` folder next to the loaded config); `AppData` serves launcher-wide
+/// branding such as the notch logo.
 ///
 /// `<scheme>://foo.png` parses with `foo.png` in the authority and an
 /// empty path, while `<scheme>://dir/foo.png` puts `dir` in the authority
-/// and `/foo.png` in the path. For the subdir-less case we therefore
-/// combine authority and path so a bare `app-asset://logo.png` resolves;
-/// for `game-asset://` we keep using the path only - the existing convention
-/// is `game-asset://games/<id>/<file>` where `games` is a discardable
-/// host placeholder that the `subdir` param re-adds.
+/// and `/foo.png` in the path. For `app-asset://` we therefore combine
+/// authority and path so a bare `app-asset://logo.png` resolves; for
+/// `game-asset://` we use the path only.
 ///
 /// Security: the file is opened first and the *open handle* is then checked
 /// to live inside the (canonicalised) base directory, so no symlink swap can
@@ -69,7 +78,7 @@ use tauri::Manager;
 fn serve_app_data_file(
     app: &tauri::AppHandle,
     request: tauri::http::Request<Vec<u8>>,
-    subdir: Option<&str>,
+    root: AssetRoot,
 ) -> tauri::http::Response<Vec<u8>> {
     fn empty(status: u16) -> tauri::http::Response<Vec<u8>> {
         tauri::http::Response::builder()
@@ -79,9 +88,9 @@ fn serve_app_data_file(
     }
 
     let uri = request.uri();
-    let raw_relative = match subdir {
-        Some(_) => uri.path().trim_start_matches('/').to_string(),
-        None => {
+    let raw_relative = match root {
+        AssetRoot::Games => uri.path().trim_start_matches('/').to_string(),
+        AssetRoot::AppData => {
             let authority = uri.authority().map(|a| a.as_str()).unwrap_or("");
             let path = uri.path();
             format!("{}{}", authority, path)
@@ -115,15 +124,21 @@ fn serve_app_data_file(
         return empty(403);
     }
 
-    let base = match app.path().app_data_dir() {
-        Ok(dir) => match subdir {
-            Some(sub) => dir.join(sub),
-            None => dir,
+    let base = match root {
+        AssetRoot::Games => match app.try_state::<AppState>() {
+            Some(state) => state.games_dir.clone(),
+            None => {
+                log::warn!("asset scheme: request before the launcher finished booting");
+                return empty(503);
+            }
         },
-        Err(e) => {
-            log::warn!("asset scheme: could not resolve app data dir: {}", e);
-            return empty(500);
-        }
+        AssetRoot::AppData => match app.path().app_data_dir() {
+            Ok(dir) => dir,
+            Err(e) => {
+                log::warn!("asset scheme: could not resolve app data dir: {}", e);
+                return empty(500);
+            }
+        },
     };
     let file_path = base.join(&relative);
 
@@ -312,6 +327,8 @@ pub struct AppState {
     pub shared: Arc<mqtt_state::SharedLauncherState>,
     pub runners: config::RunnersConfig,
     pub app_data_dir: PathBuf,
+    /// Where the game packages live (`games/` next to the loaded config).
+    pub games_dir: PathBuf,
     pub ui_config: config::UiConfig,
     pub playtime: Arc<PlaytimeStore>,
     /// Runtime flag toggled by the Settings menu (`set_vibration_enabled`
@@ -415,15 +432,15 @@ pub fn run() {
             .build(),
         )
         .register_uri_scheme_protocol("game-asset", |ctx, request| {
-            // Resolves under <appDataDir>/games/<path>. Used for per-game
+            // Resolves under the games directory. Used for per-game
             // assets (covers, logos, screenshots, …).
-            serve_app_data_file(ctx.app_handle(), request, Some("games"))
+            serve_app_data_file(ctx.app_handle(), request, AssetRoot::Games)
         })
         .register_uri_scheme_protocol("app-asset", |ctx, request| {
             // Resolves under <appDataDir>/<path>. Used for launcher-wide
             // assets (notch logo, branding, …) that don't belong under
             // any specific game's directory.
-            serve_app_data_file(ctx.app_handle(), request, None)
+            serve_app_data_file(ctx.app_handle(), request, AssetRoot::AppData)
         })
         .plugin(navigation_guard())
         .plugin(tauri_plugin_autostart::init(
@@ -474,7 +491,6 @@ pub fn run() {
             // a one-off log line warning about the divergence is plenty.
             let app_data_dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&app_data_dir)?;
-            std::fs::create_dir_all(app_data_dir.join("games"))?;
             if app_data_dir != early_app_data_dir {
                 log::warn!(
                     "app data dir from Tauri ({}) differs from early peek ({}). Logs will be written to the early-peek path.",
@@ -512,11 +528,17 @@ pub fn run() {
             });
             config::warn_if_credentials_exposed(&config_path, &launcher_config);
 
+            let games_dir = config::games_dir(&config_path);
+            if let Err(e) = std::fs::create_dir_all(&games_dir) {
+                log::warn!("could not create {}: {e}", games_dir.display());
+            }
+            let library = games::load_library(&games_dir, &launcher_config.categories);
+
             let (publish_tx, publish_rx) = std::sync::mpsc::channel::<()>();
             let shared = mqtt_state::SharedLauncherState::new(publish_tx);
             let mqtt_config = launcher_config.mqtt.clone();
-            let games_for_mqtt = launcher_config.games.clone();
-            let categories_for_mqtt = launcher_config.categories.clone();
+            let games_for_mqtt = library.games.clone();
+            let categories_for_mqtt = library.categories.clone();
             let runners_for_mqtt = Arc::new(launcher_config.runners.clone());
             let controller_deadzone = launcher_config.controller.deadzone;
             let vibration_enabled = Arc::new(AtomicBool::new(launcher_config.controller.vibration));
@@ -535,11 +557,12 @@ pub fn run() {
             let state = AppState {
                 controller_count: std::sync::atomic::AtomicUsize::new(0),
                 game_process: Arc::new(GameProcessManager::new(Arc::clone(&playtime))),
-                games: launcher_config.games,
-                categories: launcher_config.categories,
+                games: library.games,
+                categories: library.categories,
                 shared: Arc::clone(&shared),
                 runners: launcher_config.runners,
                 app_data_dir: app_data_dir.clone(),
+                games_dir,
                 ui_config: launcher_config.ui,
                 playtime,
                 vibration_enabled: Arc::clone(&vibration_enabled),

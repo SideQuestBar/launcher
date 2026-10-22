@@ -3,7 +3,7 @@
 
 import { beforeAll, describe, expect, it } from 'vitest';
 import { setLocale } from '../i18n';
-import { resolveCountry } from './country';
+import { formatCountries, resolveCountry } from './country';
 
 beforeAll(() => {
   setLocale('en');
@@ -60,5 +60,11 @@ describe('resolveCountry', () => {
   it('returns empty flag for empty input', () => {
     const r = resolveCountry('');
     expect(r.flag).toBe('');
+  });
+
+  it('formatCountries joins every resolved entry', () => {
+    setLocale('en');
+    expect(formatCountries(['CA', 'XX'])).toBe('Canada \u{1F1E8}\u{1F1E6} · XX');
+    expect(formatCountries([])).toBe('');
   });
 });

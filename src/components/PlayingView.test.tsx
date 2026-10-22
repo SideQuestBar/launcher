@@ -16,11 +16,11 @@ const game: Game = {
   developer: 'Maddy',
   publisher: 'Maddy Pub',
   players: '1',
-  country: 'CA',
+  country: ['CA'],
   releaseDate: '2018',
-  categoryId: 'arcade',
   screenshotUrls: [],
-  launcher: { type: 'steam', appId: 504230 },
+  launchOptions: [{ label: null, description: null, imageUrl: null, type: 'steam', appId: 504230 }],
+  controllerLayout: {},
   description: ['A mountain.'],
 };
 
@@ -182,5 +182,41 @@ describe('PlayingView - subviews', () => {
     dispatchPlayingSubViewInput('scroll_down');
     expect(scrollBy).toHaveBeenCalledWith({ top: 64, behavior: 'smooth' });
     scrollBy.mockRestore();
+  });
+
+  it('shows the controller layout with the game help, without the general help', () => {
+    const { getByText, queryByText } = render(() => (
+      <PlayingView
+        {...baseProps}
+        game={{ ...game, controllerLayout: { a: 'Jump' } }}
+        subView="help"
+        helpHtml="<p>Per-game help</p>"
+        generalHelpHtml="<p>General</p>"
+      />
+    ));
+    expect(getByText(t('help.controls'))).toBeInTheDocument();
+    expect(getByText('Jump')).toBeInTheDocument();
+    expect(getByText('Per-game help')).toBeInTheDocument();
+    expect(queryByText('General')).toBeNull();
+  });
+
+  it('a controller layout alone suppresses the general-help fallback', () => {
+    const { getByText, queryByText } = render(() => (
+      <PlayingView
+        {...baseProps}
+        game={{ ...game, controllerLayout: { b: 'Dash' } }}
+        subView="help"
+        generalHelpHtml="<p>General</p>"
+      />
+    ));
+    expect(getByText('Dash')).toBeInTheDocument();
+    expect(queryByText('General')).toBeNull();
+  });
+
+  it('shows no controls section for a game without a layout', () => {
+    const { queryByText } = render(() => (
+      <PlayingView {...baseProps} subView="help" generalHelpHtml="<p>General</p>" />
+    ));
+    expect(queryByText(t('help.controls'))).toBeNull();
   });
 });

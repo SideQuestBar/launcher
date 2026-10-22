@@ -31,18 +31,27 @@ const makeGame = (id = 'celeste'): Game => ({
   title: id,
   developer: 'Test',
   players: '1',
-  country: 'US',
+  country: ['US'],
   releaseDate: '2024',
   screenshotUrls: [],
-  categoryId: 'arcade',
-  launcher: { type: 'executable', path: '/bin/true', args: [] },
+  launchOptions: [
+    {
+      label: null,
+      description: null,
+      imageUrl: null,
+      type: 'executable',
+      path: '/bin/true',
+      args: [],
+    },
+  ],
+  controllerLayout: {},
   description: ['a'],
 });
 
 const makeState = (overrides: Partial<LauncherState> = {}): LauncherState => ({
   view: 'main',
   games: [makeGame()],
-  categories: [{ id: 'arcade', label: 'Arcade', sortOrder: 0 }],
+  categories: [{ id: 'arcade', label: 'Arcade', gameIds: ['celeste'] }],
   selectedCategoryId: 'arcade',
   selectedGameIndex: 0,
   selectedScreenshotIndex: 0,
@@ -53,7 +62,10 @@ const makeState = (overrides: Partial<LauncherState> = {}): LauncherState => ({
   onlyGameId: null,
   lockedCategoryId: null,
   uiConfig: makeUiConfig(),
+  launchPickerOpen: false,
+  selectedLaunchOptionIndex: 0,
   launchingGame: null,
+  launchingOptionIndex: 0,
   launching: false,
   ingameMenuActive: false,
   playtimes: {},
@@ -77,6 +89,9 @@ const makeActions = (): LauncherActions => ({
   setLocked: vi.fn(),
   setOnlyGameId: vi.fn(),
   setLockedCategoryId: vi.fn(),
+  openLaunchPicker: vi.fn(),
+  closeLaunchPicker: vi.fn(),
+  navigateLaunchOption: vi.fn(),
   setLaunchingGame: vi.fn(),
   setLaunching: vi.fn(),
   setIngameMenuActive: vi.fn(),
@@ -100,6 +115,7 @@ interface CtxBag {
   playingPhase: ReturnType<typeof vi.fn>;
   currentGame: ReturnType<typeof vi.fn>;
   playingMenuItems: ReturnType<typeof vi.fn>;
+  panelAtBottom: ReturnType<typeof vi.fn>;
   startLaunchOrCountdown: ReturnType<typeof vi.fn>;
   cancelPreLaunch: ReturnType<typeof vi.fn>;
   doCloseGame: ReturnType<typeof vi.fn>;
@@ -131,6 +147,7 @@ function makeCtx(
     currentGame?: Game | undefined;
     playingMenuItems?: { id: string }[];
     advanceKonamiReturnValue?: boolean;
+    panelAtBottom?: boolean;
   } = {},
 ): CtxBag {
   const state = makeState(overrides.state);
@@ -146,6 +163,7 @@ function makeCtx(
     playingPhase: vi.fn(() => overrides.playingPhase ?? ('playing' as PlayingPhase)),
     currentGame: vi.fn(() => overrides.currentGame ?? makeGame()),
     playingMenuItems: vi.fn(() => overrides.playingMenuItems ?? [{ id: 'resume' }]),
+    panelAtBottom: vi.fn(() => overrides.panelAtBottom ?? true),
     startLaunchOrCountdown: vi.fn(),
     cancelPreLaunch: vi.fn(),
     doCloseGame: vi.fn(),
@@ -175,6 +193,7 @@ function makeCtx(
     playingPhase: bag.playingPhase,
     currentGame: bag.currentGame,
     playingMenuItems: bag.playingMenuItems as unknown as DispatchContext['playingMenuItems'],
+    panelAtBottom: bag.panelAtBottom,
     setCloseConfirmActive: bag.setCloseConfirmActive,
     setCloseConfirmFocusIndex: bag.setCloseConfirmFocusIndex,
     setInGameIdlePromptActive: bag.setInGameIdlePromptActive,
@@ -405,9 +424,10 @@ describe('main view dispatch', () => {
 
   it('A launches the currently-selected game', () => {
     const game = makeGame('hk');
-    const { ctx, startLaunchOrCountdown } = makeCtx({ currentGame: game });
+    const { ctx, actions, startLaunchOrCountdown } = makeCtx({ currentGame: game });
     dispatchAction('a', 'pad', ctx);
-    expect(startLaunchOrCountdown).toHaveBeenCalledWith(game);
+    expect(startLaunchOrCountdown).toHaveBeenCalledWith(game, 0);
+    expect(actions.openLaunchPicker).not.toHaveBeenCalled();
   });
 
   it('Y opens settings into the help subview', () => {
@@ -450,6 +470,110 @@ describe('main view dispatch', () => {
     const { ctx, actions } = makeCtx({ currentGame: game });
     dispatchAction('x', 'pad', ctx);
     expect(actions.setView).not.toHaveBeenCalled();
+  });
+});
+
+// ── launch-options picker ───────────────────────────────────────────────────
+
+const multiOptionGame = (): Game => ({
+  ...makeGame('multi'),
+  launchOptions: [
+    { label: 'Story', description: null, imageUrl: null, type: 'steam', appId: 1 },
+    { label: 'Versus', description: null, imageUrl: null, type: 'steam', appId: 2 },
+  ],
+});
+
+describe('launch-options picker', () => {
+  it('A opens the picker instead of launching a multi-option game', () => {
+    const { ctx, actions, startLaunchOrCountdown } = makeCtx({ currentGame: multiOptionGame() });
+    dispatchAction('a', 'pad', ctx);
+    expect(actions.openLaunchPicker).toHaveBeenCalledTimes(1);
+    expect(startLaunchOrCountdown).not.toHaveBeenCalled();
+  });
+
+  it('down opens the picker once the description is scrolled to the end', () => {
+    const { ctx, actions } = makeCtx({ currentGame: multiOptionGame(), panelAtBottom: true });
+    dispatchAction('nav_down', 'pad', ctx);
+    expect(actions.openLaunchPicker).toHaveBeenCalledTimes(1);
+  });
+
+  it('down scrolls the description first while there is more to read', () => {
+    const onPanel = vi.fn();
+    window.addEventListener('panel_input', onPanel);
+    const { ctx, actions } = makeCtx({ currentGame: multiOptionGame(), panelAtBottom: false });
+    dispatchAction('nav_down', 'pad', ctx);
+    window.removeEventListener('panel_input', onPanel);
+    expect(actions.openLaunchPicker).not.toHaveBeenCalled();
+    expect(onPanel).toHaveBeenCalledTimes(1);
+  });
+
+  it('down only scrolls for a single-option game', () => {
+    const { ctx, actions } = makeCtx({ panelAtBottom: true });
+    dispatchAction('nav_down', 'pad', ctx);
+    expect(actions.openLaunchPicker).not.toHaveBeenCalled();
+  });
+
+  it('left/right move the focused option while open', () => {
+    const { ctx, actions } = makeCtx({
+      currentGame: multiOptionGame(),
+      state: { launchPickerOpen: true },
+    });
+    dispatchAction('nav_left', 'pad', ctx);
+    dispatchAction('nav_right', 'pad', ctx);
+    expect(actions.navigateLaunchOption).toHaveBeenNthCalledWith(1, 'left');
+    expect(actions.navigateLaunchOption).toHaveBeenNthCalledWith(2, 'right');
+    expect(actions.navigateCarousel).not.toHaveBeenCalled();
+  });
+
+  it('A launches the focused option and closes the picker', () => {
+    const game = multiOptionGame();
+    const { ctx, actions, startLaunchOrCountdown } = makeCtx({
+      currentGame: game,
+      state: { launchPickerOpen: true, selectedLaunchOptionIndex: 1 },
+    });
+    dispatchAction('a', 'pad', ctx);
+    expect(actions.closeLaunchPicker).toHaveBeenCalledTimes(1);
+    expect(startLaunchOrCountdown).toHaveBeenCalledWith(game, 1);
+  });
+
+  it.each(['b', 'nav_up'] as const)('%s closes the picker', (action) => {
+    const { ctx, actions, startLaunchOrCountdown } = makeCtx({
+      currentGame: multiOptionGame(),
+      state: { launchPickerOpen: true },
+    });
+    dispatchAction(action, 'pad', ctx);
+    expect(actions.closeLaunchPicker).toHaveBeenCalledTimes(1);
+    expect(startLaunchOrCountdown).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    'lb',
+    'rb',
+    'x',
+    'y',
+    'home',
+    'nav_down',
+  ] as const)('%s is swallowed while open', (action) => {
+    const { ctx, actions, openSettingsAt } = makeCtx({
+      currentGame: multiOptionGame(),
+      state: { launchPickerOpen: true },
+    });
+    dispatchAction(action, 'pad', ctx);
+    expect(actions.navigateCategory).not.toHaveBeenCalled();
+    expect(actions.setView).not.toHaveBeenCalled();
+    expect(openSettingsAt).not.toHaveBeenCalled();
+    expect(actions.openLaunchPicker).not.toHaveBeenCalled();
+  });
+
+  it('keyboard Enter/Backspace map onto the same picker actions', () => {
+    const { ctx, actions, startLaunchOrCountdown } = makeCtx({
+      currentGame: multiOptionGame(),
+      state: { launchPickerOpen: true },
+    });
+    dispatchAction('a', 'kb', ctx);
+    expect(startLaunchOrCountdown).toHaveBeenCalledTimes(1);
+    dispatchAction('b', 'kb', ctx);
+    expect(actions.closeLaunchPicker).toHaveBeenCalledTimes(2);
   });
 });
 

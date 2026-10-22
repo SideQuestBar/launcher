@@ -5,8 +5,9 @@
 
 use serial_test::serial;
 use sidequest_launcher_lib::config::{
-    ensure_config, expand_tilde, load_config, read_early_peek, resolve_config_path,
+    ensure_config, expand_tilde, games_dir, load_config, read_early_peek, resolve_config_path,
 };
+use sidequest_launcher_lib::games::load_library;
 use std::io::Write;
 use tempfile::TempDir;
 
@@ -39,28 +40,13 @@ fn rich_config_round_trips_with_defaults_applied() {
 categories:
   - id: arcade
     label: Arcade
-    sortOrder: 0
-  - id: rpg
-    label: RPG
-    sortOrder: 1
-games:
-  - id: celeste
-    title: Celeste
-    developer: Maddy Makes Games
-    players: "1"
-    country: CA
-    releaseDate: "2018"
-    categoryId: arcade
-    launcher:
-      type: steam
-      appId: 504230
-    description:
-      - "Tight precision platformer."
+    games: [celeste]
+  - label: RPG
 "#,
     );
     let cfg = load_config(&p).unwrap();
     assert_eq!(cfg.categories.len(), 2);
-    assert_eq!(cfg.games.len(), 1);
+    assert!(cfg.categories[1].games.is_empty());
 
     // Defaults preserved
     assert_eq!(cfg.runners.proton.steam_root, "~/.steam/root");
@@ -77,6 +63,61 @@ games:
 }
 
 #[test]
+fn default_config_written_on_first_run_loads_cleanly() {
+    // The bundled template must parse under the current schema, or a fresh
+    // install would fail to boot.
+    let appdata = TempDir::new().unwrap();
+    let neutral_cwd = TempDir::new().unwrap();
+    let path = with_cwd(&neutral_cwd, || ensure_config(appdata.path()));
+    let cfg = load_config(&path).expect("default config loads");
+    assert!(cfg.categories.is_empty());
+    assert_eq!(cfg.ui.language, "en");
+}
+
+#[test]
+fn config_and_game_packages_load_together() {
+    // The games directory is resolved next to the config file, and
+    // categories reference packages by folder name.
+    let dir = TempDir::new().unwrap();
+    let p = write_config(
+        &dir,
+        r#"
+categories:
+  - label: Platformers
+    games: [celeste]
+  - label: Everything
+    games: [hades, celeste]
+"#,
+    );
+    for (id, title) in [("celeste", "Celeste"), ("hades", "Hades")] {
+        let pkg = dir.path().join("games").join(id);
+        std::fs::create_dir_all(pkg.join("screenshots")).unwrap();
+        std::fs::write(
+            pkg.join("manifest.yaml"),
+            format!(
+                "title: {title}\ndeveloper: Dev\nplayers: 1\ncountry: [US]\nreleaseDate: 2020\n\
+                 launchers:\n  - type: steam\n    appId: 1\n"
+            ),
+        )
+        .unwrap();
+        std::fs::write(pkg.join("cover.jpg"), b"jpg").unwrap();
+        std::fs::write(pkg.join("screenshots/1.jpg"), b"jpg").unwrap();
+    }
+
+    let cfg = load_config(&p).unwrap();
+    let lib = load_library(&games_dir(&p), &cfg.categories);
+    assert_eq!(lib.games.len(), 2);
+    assert_eq!(lib.categories[0].id, "platformers");
+    assert_eq!(lib.categories[1].game_ids, vec!["hades", "celeste"]);
+    let celeste = lib.games.iter().find(|g| g.id == "celeste").unwrap();
+    assert_eq!(
+        celeste.cover_url.as_deref(),
+        Some("game-asset://games/celeste/cover.jpg")
+    );
+    assert_eq!(celeste.screenshot_urls.len(), 1);
+}
+
+#[test]
 #[serial]
 fn early_peek_reads_the_same_file_ensure_config_returns() {
     // Regression: the early-boot peek used to hard-code
@@ -86,7 +127,7 @@ fn early_peek_reads_the_same_file_ensure_config_returns() {
     let appdata = TempDir::new().unwrap();
     std::fs::write(
         appdata.path().join("config.yaml"),
-        "categories: []\ngames: []\nlogging:\n  level: debug\nautostart:\n  args: [\"--foo\"]\n",
+        "categories: []\nlogging:\n  level: debug\nautostart:\n  args: [\"--foo\"]\n",
     )
     .unwrap();
 
@@ -115,14 +156,14 @@ fn dev_build_early_peek_follows_the_working_directory_config() {
     let appdata = TempDir::new().unwrap();
     std::fs::write(
         appdata.path().join("config.yaml"),
-        "categories: []\ngames: []\nlogging:\n  level: error\n",
+        "categories: []\nlogging:\n  level: error\n",
     )
     .unwrap();
 
     let cwd = TempDir::new().unwrap();
     std::fs::write(
         cwd.path().join("config.yaml"),
-        "categories: []\ngames: []\nlogging:\n  level: trace\n",
+        "categories: []\nlogging:\n  level: trace\n",
     )
     .unwrap();
 
@@ -161,8 +202,6 @@ fn config_with_partial_in_game_menu_only_overrides_specified_fields() {
 categories:
   - id: arcade
     label: Arcade
-    sortOrder: 0
-games: []
 ui:
   inGameMenu:
     showSettings: false
@@ -175,37 +214,32 @@ ui:
 }
 
 #[test]
-fn config_with_executable_paths_containing_spaces_and_unicode() {
+fn manifest_with_executable_paths_containing_spaces_and_unicode() {
     // LAUNCH-14: serde round-trips bytes verbatim.
     let dir = TempDir::new().unwrap();
-    let p = write_config(
-        &dir,
+    let pkg = dir.path().join("u");
+    std::fs::create_dir_all(&pkg).unwrap();
+    std::fs::write(
+        pkg.join("manifest.yaml"),
         r#"
-categories:
-  - id: arcade
-    label: Arcade
-    sortOrder: 0
-games:
-  - id: u
-    title: "ユニコード Game"
-    developer: ストゥディオ
-    players: "1"
-    country: JP
-    releaseDate: "2024"
-    categoryId: arcade
-    launcher:
-      type: executable
-      path: "/opt/Tony Hawk's Pro Skater 4/run.sh"
-      args:
-        - "--lang=日本語"
-    description: ["x"]
+title: "ユニコード Game"
+developer: ストゥディオ
+players: "1"
+country: JP
+releaseDate: "2024"
+launchers:
+  - type: executable
+    path: "/opt/Tony Hawk's Pro Skater 4/run.sh"
+    args:
+      - "--lang=日本語"
+description: ["x"]
 "#,
-    );
-    let cfg = load_config(&p).unwrap();
-    let g = &cfg.games[0];
+    )
+    .unwrap();
+    let g = sidequest_launcher_lib::games::load_game(&pkg).unwrap().game;
     assert_eq!(g.title, "ユニコード Game");
-    match &g.launcher {
-        sidequest_launcher_lib::Launcher::Executable { path, args } => {
+    match &g.launch_options[0].launcher {
+        sidequest_launcher_lib::Launcher::Executable { path, args, .. } => {
             assert_eq!(path, "/opt/Tony Hawk's Pro Skater 4/run.sh");
             assert_eq!(args[0], "--lang=日本語");
         }

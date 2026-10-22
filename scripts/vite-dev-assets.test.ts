@@ -9,7 +9,13 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { DEV_ASSET_PREFIX as FRONTEND_PREFIX } from '../src/lib/media';
-import { appDataDir, DEV_ASSET_PREFIX, resolveDevAsset } from './vite-dev-assets';
+import {
+  appDataDir,
+  DEV_ASSET_PREFIX,
+  devGamesDir,
+  resolveDevAsset,
+  routeDevAsset,
+} from './vite-dev-assets';
 
 describe('appDataDir', () => {
   it('follows XDG_DATA_HOME when it is absolute', () => {
@@ -78,6 +84,45 @@ describe('resolveDevAsset', () => {
   it('400s on malformed percent-encoding and NUL bytes', () => {
     expect(resolveDevAsset(base, '/games/%E0%A4%A.png')).toEqual({ status: 400 });
     expect(resolveDevAsset(base, '/games/a%00.png')).toEqual({ status: 400 });
+  });
+});
+
+describe('games directory routing', () => {
+  let appData: string;
+  let cwd: string;
+
+  beforeEach(() => {
+    appData = fs.mkdtempSync(path.join(os.tmpdir(), 'sidelauncher-appdata-'));
+    cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'sidelauncher-cwd-'));
+    fs.mkdirSync(path.join(appData, 'games', 'celeste'), { recursive: true });
+    fs.writeFileSync(path.join(appData, 'games', 'celeste', 'cover.jpg'), 'appdata');
+    fs.writeFileSync(path.join(appData, 'logo.png'), 'logo');
+    fs.mkdirSync(path.join(cwd, 'games', 'celeste'), { recursive: true });
+    fs.writeFileSync(path.join(cwd, 'games', 'celeste', 'cover.jpg'), 'cwd');
+  });
+
+  afterEach(() => {
+    fs.rmSync(appData, { recursive: true, force: true });
+    fs.rmSync(cwd, { recursive: true, force: true });
+  });
+
+  it('uses <appData>/games without a dev config.yaml in the working directory', () => {
+    expect(devGamesDir(appData, cwd)).toBe(path.join(appData, 'games'));
+  });
+
+  it('follows ./games when ./config.yaml exists, like the backend in dev builds', () => {
+    fs.writeFileSync(path.join(cwd, 'config.yaml'), 'categories: []');
+    expect(devGamesDir(appData, cwd)).toBe(path.join(cwd, 'games'));
+  });
+
+  it('serves /games/... from the games dir and everything else from app data', () => {
+    const gamesDir = path.join(cwd, 'games');
+    const game = routeDevAsset(appData, gamesDir, '/games/celeste/cover.jpg');
+    expect(game).toMatchObject({ status: 200 });
+    expect('file' in game && fs.readFileSync(game.file, 'utf8')).toBe('cwd');
+    expect(routeDevAsset(appData, gamesDir, '/logo.png')).toMatchObject({ status: 200 });
+    // The games root can't be escaped back into the app data dir.
+    expect(routeDevAsset(appData, gamesDir, '/games/..%2F..%2Flogo.png').status).toBe(403);
   });
 });
 

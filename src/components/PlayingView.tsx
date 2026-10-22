@@ -8,6 +8,7 @@ import { formatDuration } from '../lib/formatDuration';
 import { renderMarkdown } from '../lib/markdown';
 import type { Game, PlayingPhase } from '../types';
 import ControlHint from './ControlHint';
+import ControllerLayout, { hasControllerLayout } from './ControllerLayout';
 import s from './PlayingView.module.css';
 
 // Pixels scrolled per nav tick inside the in-game help / about-game
@@ -58,7 +59,10 @@ interface Props {
    * with the corresponding info pane. `null` shows the menu list.
    */
   subView: null | 'help' | 'about-game';
-  /** Per-game help markdown (already rendered) - falls back to general help. */
+  /**
+   * The game's `help.md`, already rendered. Shown with the game's controller
+   * layout; the general help is the fallback only when the game has neither.
+   */
   helpHtml: string;
   /** General help markdown (already rendered). */
   generalHelpHtml: string;
@@ -299,10 +303,13 @@ interface SubViewProps {
 }
 
 const SubView: Component<SubViewProps> = (props) => {
-  // Help: prefer per-game help if available, otherwise show the general help
-  // text bundled with the launcher.
-  const helpHtmlToShow = () =>
-    props.helpHtml.trim().length > 0 ? props.helpHtml : props.generalHelpHtml;
+  // Help: the game's controller layout and help.md; the general launcher
+  // help only stands in when the game ships neither.
+  const hasLayout = () => hasControllerLayout(props.game);
+  const helpHtmlToShow = () => {
+    if (props.helpHtml.trim().length > 0) return props.helpHtml;
+    return hasLayout() ? '' : props.generalHelpHtml;
+  };
 
   // The scroll target depends on which kind we render: for help it's the
   // markdown div directly; for about-game it's the AboutGame's outer
@@ -332,7 +339,7 @@ const SubView: Component<SubViewProps> = (props) => {
   });
 
   return (
-    <div class={s.subPanel}>
+    <div class={s.subPanel} classList={{ [s.subPanelWide]: props.kind === 'help' && hasLayout() }}>
       <div class={s.subHeader}>
         <button type="button" class={s.backBtn} onClick={props.onBack}>
           ←
@@ -345,7 +352,12 @@ const SubView: Component<SubViewProps> = (props) => {
       </div>
 
       <Show when={props.kind === 'help'}>
-        <div ref={setScrollRef} class={s.markdownBody} innerHTML={helpHtmlToShow()} />
+        <div ref={setScrollRef} class={s.markdownBody}>
+          <Show when={hasLayout() && props.game}>
+            {(game) => <ControllerLayout layout={game().controllerLayout} />}
+          </Show>
+          <div innerHTML={helpHtmlToShow()} />
+        </div>
       </Show>
 
       <Show when={props.kind === 'about-game' && props.game}>

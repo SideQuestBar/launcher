@@ -51,10 +51,10 @@ const de = {
   },
   help: {
     title: 'Hilfe',
+    controls: 'Steuerung',
   },
   settings: {
     title: 'Einstellungen',
-    language: 'Sprache',
     volume: 'Lautstärke',
     volumeValue: '{{ value }}%',
     vibration: 'Vibration',
@@ -82,6 +82,7 @@ const de = {
     cancel: 'Abbrechen',
     licenses: 'Lizenzen',
     launch: 'Starten',
+    launchOptions: 'Startoptionen',
     videoScreenshots: 'Screenshots',
     category: 'Kategorie',
     help: 'Hilfe',
@@ -117,6 +118,27 @@ const de = {
     rsV: 'Rechter Stick hoch/runter',
     guide: 'Guide',
     start: 'Start',
+  },
+  categories: {
+    all: 'Alle Spiele',
+  },
+  launchOptions: {
+    title: 'Spielmodus wählen',
+    optionFallback: 'Option {{ n }}',
+  },
+  controllerLayout: {
+    leftStick: 'Linker Stick',
+    rightStick: 'Rechter Stick',
+    leftStickPress: 'Linker Stick (drücken)',
+    rightStickPress: 'Rechter Stick (drücken)',
+    dpad: 'Steuerkreuz',
+    dpadUp: 'Steuerkreuz oben',
+    dpadDown: 'Steuerkreuz unten',
+    dpadLeft: 'Steuerkreuz links',
+    dpadRight: 'Steuerkreuz rechts',
+    view: 'Ansicht',
+    menu: 'Menü',
+    controllerAlt: 'Controller',
   },
   gamepad: {
     alt: 'Gamepad {{ n }}',

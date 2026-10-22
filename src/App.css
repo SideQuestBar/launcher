@@ -19,6 +19,7 @@
      settings, exit confirmation, lock). Local stacking inside a component
      (z-index 0/1/-1 …) stays hardcoded in its module. */
   --z-media-overlay: 40;
+  --z-launch-picker: 45;
   --z-top-notch: 50;
   --z-easter-egg: 90;
   --z-idle-overlay: 95;

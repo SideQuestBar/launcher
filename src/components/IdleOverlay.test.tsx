@@ -10,18 +10,18 @@ import { t } from '../i18n';
 import type { Category, Game } from '../types';
 import IdleOverlay from './IdleOverlay';
 
-const cats: Category[] = [{ id: 'arcade', label: 'Arcade', sortOrder: 0 }];
+const cats: Category[] = [{ id: 'arcade', label: 'Arcade', gameIds: ['celeste', 'pico'] }];
 
 const game = (id: string, screenshotUrls: string[]): Game => ({
   id,
   title: id.toUpperCase(),
   developer: 'Dev',
   players: '1',
-  country: 'CA',
+  country: ['CA'],
   releaseDate: '2018',
-  categoryId: 'arcade',
   screenshotUrls,
-  launcher: { type: 'steam', appId: 1 },
+  launchOptions: [{ label: null, description: null, imageUrl: null, type: 'steam', appId: 1 }],
+  controllerLayout: {},
   description: ['Climb a mountain.'],
 });
 

@@ -14,11 +14,11 @@ const game: Game = {
   title: 'Celeste',
   developer: 'Maddy',
   players: '1',
-  country: 'CA',
+  country: ['CA'],
   releaseDate: '2018',
-  categoryId: 'arcade',
   screenshotUrls: [],
-  launcher: { type: 'steam', appId: 504230 },
+  launchOptions: [{ label: null, description: null, imageUrl: null, type: 'steam', appId: 504230 }],
+  controllerLayout: {},
   description: ['x'],
 };
 
@@ -83,5 +83,23 @@ describe('LaunchCountdown', () => {
     unmount();
     vi.advanceTimersByTime(5_000);
     expect(onLaunch).not.toHaveBeenCalled();
+  });
+
+  it('names the chosen launch option when one is given', () => {
+    const { getByText, queryByText, unmount } = render(() => (
+      <LaunchCountdown
+        game={game}
+        optionLabel="Versus"
+        delaySecs={5}
+        onLaunch={() => {}}
+        onCancel={() => {}}
+      />
+    ));
+    expect(getByText('Versus')).toBeInTheDocument();
+    unmount();
+    render(() => (
+      <LaunchCountdown game={game} delaySecs={5} onLaunch={() => {}} onCancel={() => {}} />
+    ));
+    expect(queryByText('Versus')).toBeNull();
   });
 });

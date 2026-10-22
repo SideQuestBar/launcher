@@ -39,8 +39,8 @@ export function resolveAssetUrl(url: string, dev: boolean = import.meta.env.DEV)
   return url;
 }
 
-const resolveOptional = (url: string | undefined, dev: boolean) =>
-  url === undefined ? undefined : resolveAssetUrl(url, dev);
+const resolveOptional = (url: string | null | undefined, dev: boolean) =>
+  url ? resolveAssetUrl(url, dev) : url;
 
 export function resolveGameAssetUrls(game: Game, dev: boolean = import.meta.env.DEV): Game {
   if (!dev) return game;
@@ -50,6 +50,10 @@ export function resolveGameAssetUrls(game: Game, dev: boolean = import.meta.env.
     logoUrl: resolveOptional(game.logoUrl, dev),
     backgroundUrl: resolveOptional(game.backgroundUrl, dev),
     screenshotUrls: game.screenshotUrls.map((u) => resolveAssetUrl(u, dev)),
+    launchOptions: game.launchOptions.map((o) => ({
+      ...o,
+      imageUrl: resolveOptional(o.imageUrl, dev) ?? null,
+    })),
   };
 }
 

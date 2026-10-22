@@ -3,7 +3,8 @@
 //!
 //! Every field that comes from `config.yaml` is defined here; the surrounding
 //! `mod.rs` owns the `load_config` / `ensure_config` plumbing and the bundled
-//! `DEFAULT_CONFIG` template that's written on first run.
+//! `DEFAULT_CONFIG` template that's written on first run. Games are not part
+//! of this file - each one is a `games/<id>/` package, see [`crate::games`].
 //!
 //! Adding a new field?
 //! 1. Add it to the matching struct here (with `#[serde(default = "...")]` or
@@ -12,7 +13,6 @@
 //! 3. Mirror the type in `src/types/index.ts` if the frontend reads it via
 //!    `get_ui_config` or any other Tauri command.
 
-use crate::types::{Category, Game};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -204,6 +204,10 @@ fn default_false() -> bool {
     false
 }
 
+fn default_language() -> String {
+    "en".to_string()
+}
+
 fn default_launch_delay_secs() -> u32 {
     5
 }
@@ -249,10 +253,12 @@ impl Default for InGameMenuConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UiConfig {
-    /// Restrict which language codes appear in the Settings menu.
-    /// `null` (or omitted) means all built-in languages are available.
-    #[serde(default)]
-    pub languages: Option<Vec<String>>,
+    /// UI language code (`en`, `de` or `fr`). There is no in-launcher
+    /// language switcher: the game content is written in one language, so
+    /// the chrome around it is pinned to match. Unknown codes fall back to
+    /// English on the frontend. Default: `en`.
+    #[serde(default = "default_language")]
+    pub language: String,
     /// Show the volume control in Settings. Default: true.
     #[serde(default = "default_true")]
     pub allow_volume_control: bool,
@@ -302,7 +308,7 @@ pub struct UiConfig {
 impl Default for UiConfig {
     fn default() -> Self {
         Self {
-            languages: None,
+            language: default_language(),
             allow_volume_control: true,
             allow_restart: true,
             allow_restart_launcher: true,
@@ -577,10 +583,27 @@ pub struct AutostartConfig {
     pub args: Vec<String>,
 }
 
+/// A carousel tab. Games are referenced by their package folder name; a game
+/// may be listed in several categories, and the list order is the carousel
+/// order.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CategoryConfig {
+    /// Stable identifier used by MQTT (`lock_category`). Defaults to a slug
+    /// of `label` (`"Retro Classics"` → `retro-classics`).
+    #[serde(default)]
+    pub id: Option<String>,
+    pub label: String,
+    #[serde(default)]
+    pub games: Vec<String>,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 pub struct LauncherConfig {
-    pub categories: Vec<Category>,
-    pub games: Vec<Game>,
+    /// Carousel tabs, in display order. When empty, every installed game is
+    /// shown under a single implicit "All games" tab.
+    #[serde(default)]
+    pub categories: Vec<CategoryConfig>,
     #[serde(default)]
     pub mqtt: Option<MqttConfig>,
     #[serde(default)]

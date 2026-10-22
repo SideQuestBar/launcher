@@ -2,7 +2,7 @@
 import { CalendarCheck, Earth, UsersRound } from 'lucide-solid';
 import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from 'solid-js';
 import { t } from '../i18n';
-import { resolveCountry } from '../lib/country';
+import { formatCountries } from '../lib/country';
 import { classifyMedia } from '../lib/media';
 import type { Category, Game } from '../types';
 import s from './IdleOverlay.module.css';
@@ -124,8 +124,9 @@ export default function IdleOverlay(props: Props) {
     if (timer !== null) clearTimeout(timer);
   });
 
+  // A game can sit in several categories; the first one listing it names it.
   function categoryLabelFor(game: Game): string {
-    return props.categories.find((c) => c.id === game.categoryId)?.label ?? game.categoryId;
+    return props.categories.find((c) => c.gameIds.includes(game.id))?.label ?? '';
   }
 
   function dismiss() {
@@ -156,7 +157,7 @@ export default function IdleOverlay(props: Props) {
           // animations restart cleanly on each slide. We capture all
           // derived values up-front so the slide stays stable.
           const { game, image } = slide;
-          const c = resolveCountry(game.country);
+          const countries = formatCountries(game.country);
           const publisher = game.publisher;
           const credit = publisher
             ? t('game.developedByPublished', {
@@ -185,10 +186,12 @@ export default function IdleOverlay(props: Props) {
                     <CalendarCheck size={18} />
                     {game.releaseDate}
                   </span>
-                  <span class={s.metaChunk}>
-                    <Earth size={18} />
-                    {c.flag ? `${c.name} ${c.flag}` : c.name}
-                  </span>
+                  <Show when={countries}>
+                    <span class={s.metaChunk}>
+                      <Earth size={18} />
+                      {countries}
+                    </span>
+                  </Show>
                   <span class={s.metaChunk}>
                     <UsersRound size={18} />
                     {game.players}

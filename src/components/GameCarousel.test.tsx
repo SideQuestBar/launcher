@@ -15,11 +15,13 @@ const games = (): Game[] => [
     title: 'Celeste',
     developer: 'Maddy',
     players: '1',
-    country: 'CA',
+    country: ['CA'],
     releaseDate: '2018',
-    categoryId: 'arcade',
     screenshotUrls: [],
-    launcher: { type: 'steam', appId: 504230 },
+    launchOptions: [
+      { label: null, description: null, imageUrl: null, type: 'steam', appId: 504230 },
+    ],
+    controllerLayout: {},
     description: ['x'],
   },
   {
@@ -27,11 +29,11 @@ const games = (): Game[] => [
     title: 'Pico Park',
     developer: 'TecoGamePixel',
     players: '2',
-    country: 'JP',
+    country: ['JP'],
     releaseDate: '2021',
-    categoryId: 'arcade',
     screenshotUrls: [],
-    launcher: { type: 'steam', appId: 1 },
+    launchOptions: [{ label: null, description: null, imageUrl: null, type: 'steam', appId: 1 }],
+    controllerLayout: {},
     description: ['x'],
   },
   {
@@ -39,18 +41,20 @@ const games = (): Game[] => [
     title: 'Hollow Knight',
     developer: 'Team Cherry',
     players: '1',
-    country: 'AU',
+    country: ['AU'],
     releaseDate: '2017',
-    categoryId: 'rpg',
     screenshotUrls: [],
-    launcher: { type: 'steam', appId: 367520 },
+    launchOptions: [
+      { label: null, description: null, imageUrl: null, type: 'steam', appId: 367520 },
+    ],
+    controllerLayout: {},
     description: ['x'],
   },
 ];
 
 const categories = (): Category[] => [
-  { id: 'arcade', label: 'Arcade', sortOrder: 0 },
-  { id: 'rpg', label: 'RPG', sortOrder: 1 },
+  { id: 'arcade', label: 'Arcade', gameIds: ['celeste', 'pico'] },
+  { id: 'rpg', label: 'RPG', gameIds: ['hk'] },
 ];
 
 describe('GameCarousel', () => {

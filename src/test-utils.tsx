@@ -12,6 +12,7 @@ import {
   LauncherStoreProvider,
   useLauncherStore,
 } from './store';
+import type { Game, LaunchOption } from './types';
 
 export interface StoreRenderResult extends ReturnType<typeof render> {
   state: LauncherState;
@@ -41,4 +42,35 @@ export function renderWithStore(
   if (!store) throw new Error('store probe failed to capture the store');
   if (seed) seed(store[1], store[0]);
   return Object.assign(result, { state: store[0], actions: store[1] });
+}
+
+/** A launch option with no label/description/image - override what matters. */
+export function launchOption(overrides: Partial<LaunchOption> = {}): LaunchOption {
+  return {
+    label: null,
+    description: null,
+    imageUrl: null,
+    type: 'executable',
+    path: '/bin/true',
+    args: [],
+    ...overrides,
+  } as LaunchOption;
+}
+
+/** Minimal valid `Game` with a single launch option. */
+export function makeGame(overrides: Partial<Game> = {}): Game {
+  const id = overrides.id ?? 'celeste';
+  return {
+    id,
+    title: id,
+    developer: 'Test',
+    players: '1',
+    country: ['US'],
+    releaseDate: '2024',
+    screenshotUrls: [],
+    description: ['a'],
+    launchOptions: [launchOption()],
+    controllerLayout: {},
+    ...overrides,
+  };
 }

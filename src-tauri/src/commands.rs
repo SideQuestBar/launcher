@@ -86,24 +86,23 @@ fn roll_back_status(state: &AppState) {
     }
 }
 
+/// Launches game `id` with its launch option at `option` (0-based; the
+/// first option when omitted).
 #[tauri::command]
 pub async fn launch_game(
     id: String,
+    option: Option<usize>,
     app_handle: tauri::AppHandle,
     state: State<'_, AppState>,
 ) -> Result<(), LauncherError> {
-    let game = state
-        .games
-        .iter()
-        .find(|g| g.id == id)
-        .ok_or_else(|| LauncherError::GameNotFound(id.clone()))?;
+    let launcher = find_launcher(&state.games, &id, option)?;
 
     state.shared.set_status(LauncherStatus::Launching);
 
     state
         .game_process
         .launch(
-            &game.launcher,
+            launcher,
             &id,
             app_handle,
             state.shared.clone(),
@@ -112,6 +111,26 @@ pub async fn launch_game(
         .inspect_err(|e| {
             log::warn!("launch_game '{id}' failed: {e}");
             roll_back_status(&state);
+        })
+}
+
+fn find_launcher<'a>(
+    games: &'a [Game],
+    id: &str,
+    option: Option<usize>,
+) -> Result<&'a crate::types::Launcher, LauncherError> {
+    let game = games
+        .iter()
+        .find(|g| g.id == id)
+        .ok_or_else(|| LauncherError::GameNotFound(id.to_string()))?;
+    game.launch_option(option)
+        .map(|o| &o.launcher)
+        .ok_or_else(|| {
+            LauncherError::LaunchOptionNotFound(format!(
+                "game '{id}' has {} launch option(s), requested index {}",
+                game.launch_options.len(),
+                option.unwrap_or(0)
+            ))
         })
 }
 
@@ -592,6 +611,36 @@ pub async fn _test_inspect_state(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::types::{sample_game, Launcher};
+
+    #[test]
+    fn find_launcher_picks_the_requested_option() {
+        let games = vec![sample_game(
+            "g",
+            vec![Launcher::Steam { app_id: 1 }, Launcher::Steam { app_id: 2 }],
+        )];
+        assert_eq!(
+            find_launcher(&games, "g", None).unwrap(),
+            &Launcher::Steam { app_id: 1 }
+        );
+        assert_eq!(
+            find_launcher(&games, "g", Some(1)).unwrap(),
+            &Launcher::Steam { app_id: 2 }
+        );
+    }
+
+    #[test]
+    fn find_launcher_rejects_unknown_game_and_out_of_range_option() {
+        let games = vec![sample_game("g", vec![Launcher::Steam { app_id: 1 }])];
+        assert!(matches!(
+            find_launcher(&games, "nope", None),
+            Err(LauncherError::GameNotFound(id)) if id == "nope"
+        ));
+        assert!(matches!(
+            find_launcher(&games, "g", Some(1)),
+            Err(LauncherError::LaunchOptionNotFound(_))
+        ));
+    }
 
     // A failed launch / stop must never leave the published status pinned on
     // the transitional value - MQTT subscribers would see `launching` or

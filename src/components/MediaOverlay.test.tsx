@@ -8,18 +8,18 @@ import { renderWithStore } from '../test-utils';
 import type { Category, Game } from '../types';
 import MediaOverlay from './MediaOverlay';
 
-const cats: Category[] = [{ id: 'arcade', label: 'Arcade', sortOrder: 0 }];
+const cats: Category[] = [{ id: 'arcade', label: 'Arcade', gameIds: ['celeste'] }];
 
 const game = (screenshotUrls: string[]): Game => ({
   id: 'celeste',
   title: 'Celeste',
   developer: 'Maddy',
   players: '1',
-  country: 'CA',
+  country: ['CA'],
   releaseDate: '2018',
-  categoryId: 'arcade',
   screenshotUrls,
-  launcher: { type: 'steam', appId: 504230 },
+  launchOptions: [{ label: null, description: null, imageUrl: null, type: 'steam', appId: 504230 }],
+  controllerLayout: {},
   description: ['x'],
 });
 

@@ -4,8 +4,17 @@
 
 import { render } from '@solidjs/testing-library';
 import { describe, expect, it } from 'vitest';
-import type { Category, Game } from '../types';
-import { canShowSlideshow, LauncherStoreProvider, slideshowGames, useLauncherStore } from './index';
+import { locale, setLocale } from '../i18n';
+import { launchOption, makeGame } from '../test-utils';
+import { type Category, DEFAULT_UI_CONFIG, type Game } from '../types';
+import {
+  ALL_GAMES_CATEGORY_ID,
+  canShowSlideshow,
+  categoryGames,
+  LauncherStoreProvider,
+  slideshowGames,
+  useLauncherStore,
+} from './index';
 
 const makeGames = (): Game[] => [
   {
@@ -13,11 +22,13 @@ const makeGames = (): Game[] => [
     title: 'Celeste',
     developer: 'Maddy',
     players: '1',
-    country: 'CA',
+    country: ['CA'],
     releaseDate: '2018',
-    categoryId: 'arcade',
     screenshotUrls: [],
-    launcher: { type: 'steam', appId: 504230 },
+    launchOptions: [
+      { label: null, description: null, imageUrl: null, type: 'steam', appId: 504230 },
+    ],
+    controllerLayout: {},
     description: ['x'],
   },
   {
@@ -25,18 +36,20 @@ const makeGames = (): Game[] => [
     title: 'Hollow Knight',
     developer: 'Team Cherry',
     players: '1',
-    country: 'AU',
+    country: ['AU'],
     releaseDate: '2017',
-    categoryId: 'rpg',
     screenshotUrls: ['game-asset://games/hk/s1.jpg', 'game-asset://games/hk/s2.jpg'],
-    launcher: { type: 'steam', appId: 367520 },
+    launchOptions: [
+      { label: null, description: null, imageUrl: null, type: 'steam', appId: 367520 },
+    ],
+    controllerLayout: {},
     description: ['x'],
   },
 ];
 
 const makeCategories = (): Category[] => [
-  { id: 'rpg', label: 'RPG', sortOrder: 1 },
-  { id: 'arcade', label: 'Arcade', sortOrder: 0 },
+  { id: 'arcade', label: 'Arcade', gameIds: ['celeste', 'celeste2'] },
+  { id: 'rpg', label: 'RPG', gameIds: ['hk'] },
 ];
 
 // Helper: mount the provider and yank the store handle out via a probe.
@@ -55,8 +68,147 @@ function mountStore() {
   return storeRef;
 }
 
+describe('LauncherStore categories', () => {
+  it('filteredGames follows the category list order and skips unknown ids', () => {
+    const [state, actions] = mountStore();
+    actions.setData(makeGames(), [{ id: 'mix', label: 'Mix', gameIds: ['hk', 'nope', 'celeste'] }]);
+    expect(actions.filteredGames().map((g) => g.id)).toEqual(['hk', 'celeste']);
+    expect(categoryGames(state, 'mix').map((g) => g.id)).toEqual(['hk', 'celeste']);
+    expect(categoryGames(state, 'missing')).toEqual([]);
+  });
+
+  it('a game can be listed in several categories', () => {
+    const [, actions] = mountStore();
+    actions.setData(makeGames(), [
+      { id: 'all', label: 'All', gameIds: ['celeste', 'hk'] },
+      { id: 'rpg', label: 'RPG', gameIds: ['hk'] },
+    ]);
+    expect(actions.filteredGames().map((g) => g.id)).toEqual(['celeste', 'hk']);
+    actions.navigateCategory('next');
+    expect(actions.filteredGames().map((g) => g.id)).toEqual(['hk']);
+  });
+
+  it('selectGameById stays on the current tab when the game is listed there', () => {
+    const [state, actions] = mountStore();
+    actions.setData(makeGames(), [
+      { id: 'rpg', label: 'RPG', gameIds: ['hk'] },
+      { id: 'all', label: 'All', gameIds: ['celeste', 'hk'] },
+    ]);
+    actions.setSelectedCategory('all');
+    actions.selectGameById('hk');
+    expect(state.selectedCategoryId).toBe('all');
+    expect(state.selectedGameIndex).toBe(1);
+  });
+
+  it('selectGameById ignores a game that is in no category', () => {
+    const [state, actions] = mountStore();
+    actions.setData(makeGames(), [{ id: 'rpg', label: 'RPG', gameIds: ['hk'] }]);
+    actions.selectGameById('celeste');
+    expect(state.selectedCategoryId).toBe('rpg');
+    expect(state.selectedGameIndex).toBe(0);
+  });
+
+  it('synthesises an "All games" tab sorted by title when no categories are configured', () => {
+    setLocale('en');
+    const [state, actions] = mountStore();
+    actions.setData(makeGames(), []);
+    expect(state.categories).toEqual([
+      { id: ALL_GAMES_CATEGORY_ID, label: 'All games', gameIds: ['celeste', 'hk'] },
+    ]);
+    expect(state.selectedCategoryId).toBe(ALL_GAMES_CATEGORY_ID);
+  });
+
+  it('does not synthesise a tab when there are no games either', () => {
+    const [state, actions] = mountStore();
+    actions.setData([], []);
+    expect(state.categories).toEqual([]);
+  });
+
+  it('slideshowGames leaves out games that are in no category', () => {
+    const [state, actions] = mountStore();
+    actions.setData(makeGames(), [{ id: 'rpg', label: 'RPG', gameIds: ['hk'] }]);
+    expect(slideshowGames(state).map((g) => g.id)).toEqual(['hk']);
+  });
+});
+
+describe('LauncherStore launch picker', () => {
+  const multi = (): Game =>
+    makeGame({
+      id: 'multi',
+      launchOptions: [launchOption({ label: 'A' }), launchOption({ label: 'B' }), launchOption()],
+    });
+
+  function mountWithMulti() {
+    const store = mountStore();
+    store[1].setData(
+      [multi(), makeGame({ id: 'single' })],
+      [{ id: 'c', label: 'C', gameIds: ['multi', 'single'] }],
+    );
+    return store;
+  }
+
+  it('opens on a multi-option game and wraps left/right', () => {
+    const [state, actions] = mountWithMulti();
+    actions.openLaunchPicker();
+    expect(state.launchPickerOpen).toBe(true);
+    expect(state.selectedLaunchOptionIndex).toBe(0);
+    actions.navigateLaunchOption('left');
+    expect(state.selectedLaunchOptionIndex).toBe(2);
+    actions.navigateLaunchOption('right');
+    expect(state.selectedLaunchOptionIndex).toBe(0);
+    actions.closeLaunchPicker();
+    expect(state.launchPickerOpen).toBe(false);
+  });
+
+  it('never opens for a single-option game', () => {
+    const [state, actions] = mountWithMulti();
+    actions.navigateCarousel('right');
+    actions.openLaunchPicker();
+    expect(state.launchPickerOpen).toBe(false);
+  });
+
+  it('ignores navigation while closed', () => {
+    const [state, actions] = mountWithMulti();
+    actions.navigateLaunchOption('right');
+    expect(state.selectedLaunchOptionIndex).toBe(0);
+  });
+
+  it('closes whenever the selected game changes', () => {
+    const [state, actions] = mountWithMulti();
+    actions.openLaunchPicker();
+    actions.navigateLaunchOption('right');
+    actions.navigateCarousel('right');
+    expect(state.launchPickerOpen).toBe(false);
+    expect(state.selectedLaunchOptionIndex).toBe(0);
+
+    actions.selectGameById('multi');
+    actions.openLaunchPicker();
+    actions.setOnlyGameId('single');
+    expect(state.launchPickerOpen).toBe(false);
+  });
+
+  it('setLaunchingGame records the option and clears it with the game', () => {
+    const [state, actions] = mountWithMulti();
+    actions.setLaunchingGame(multi(), 2);
+    expect(state.launchingOptionIndex).toBe(2);
+    actions.setLaunchingGame(null);
+    expect(state.launchingGame).toBeNull();
+    expect(state.launchingOptionIndex).toBe(0);
+  });
+});
+
+describe('LauncherStore ui config', () => {
+  it('setUiConfig applies the configured language', () => {
+    const [, actions] = mountStore();
+    actions.setUiConfig({ ...DEFAULT_UI_CONFIG, language: 'fr' });
+    expect(locale()).toBe('fr');
+    actions.setUiConfig({ ...DEFAULT_UI_CONFIG, language: 'klingon' });
+    expect(locale()).toBe('en');
+  });
+});
+
 describe('LauncherStore reducers', () => {
-  it('setData sorts categories by sortOrder and snaps selection to the first', () => {
+  it('setData keeps the configured category order and snaps selection to the first', () => {
     const [state, actions] = mountStore();
     actions.setData(makeGames(), makeCategories());
     expect(state.categories.map((c) => c.id)).toEqual(['arcade', 'rpg']);
@@ -74,11 +226,13 @@ describe('LauncherStore reducers', () => {
           title: 'Celeste II',
           developer: 'Maddy',
           players: '1',
-          country: 'CA',
+          country: ['CA'],
           releaseDate: '2024',
-          categoryId: 'arcade',
           screenshotUrls: [],
-          launcher: { type: 'steam', appId: 600000 },
+          launchOptions: [
+            { label: null, description: null, imageUrl: null, type: 'steam', appId: 600000 },
+          ],
+          controllerLayout: {},
           description: ['x'],
         },
       ],

@@ -362,9 +362,16 @@ impl GameProcessManager {
             Launcher::Steam { app_id } => {
                 self.launch_steam(*app_id, game_id, app_handle, &mut running, shared)
             }
-            Launcher::Executable { path, args } => {
+            Launcher::Executable {
+                path,
+                args,
+                working_dir,
+            } => {
                 let mut cmd = Command::new(path);
                 cmd.args(args);
+                if let Some(dir) = working_dir {
+                    cmd.current_dir(dir);
+                }
                 self.spawn_and_monitor(cmd, path, game_id, app_handle, &mut running, shared)
             }
             Launcher::Pcsx2 {

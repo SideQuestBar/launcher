@@ -10,7 +10,7 @@
 // handlers, which resolve them and return before `dispatchAction` is ever
 // called, so this is the only layer where the live implementation runs.
 
-import { render, waitFor } from '@solidjs/testing-library';
+import { cleanup, render, waitFor } from '@solidjs/testing-library';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -36,11 +36,13 @@ const games: Game[] = [
     title: 'Celeste',
     developer: 'Maddy',
     players: '1',
-    country: 'CA',
+    country: ['CA'],
     releaseDate: '2018',
-    categoryId: 'arcade',
     screenshotUrls: ['game-asset://games/celeste/s1.jpg'],
-    launcher: { type: 'steam', appId: 504230 },
+    launchOptions: [
+      { label: null, description: null, imageUrl: null, type: 'steam', appId: 504230 },
+    ],
+    controllerLayout: {},
     description: ['x'],
   },
   {
@@ -48,11 +50,11 @@ const games: Game[] = [
     title: 'Pico Park',
     developer: 'Teco',
     players: '2',
-    country: 'JP',
+    country: ['JP'],
     releaseDate: '2021',
-    categoryId: 'arcade',
     screenshotUrls: [],
-    launcher: { type: 'steam', appId: 1 },
+    launchOptions: [{ label: null, description: null, imageUrl: null, type: 'steam', appId: 1 }],
+    controllerLayout: {},
     description: ['x'],
   },
   {
@@ -60,18 +62,20 @@ const games: Game[] = [
     title: 'Hollow Knight',
     developer: 'Team Cherry',
     players: '1',
-    country: 'AU',
+    country: ['AU'],
     releaseDate: '2017',
-    categoryId: 'rpg',
     screenshotUrls: ['game-asset://games/hk/s1.jpg'],
-    launcher: { type: 'steam', appId: 367520 },
+    launchOptions: [
+      { label: null, description: null, imageUrl: null, type: 'steam', appId: 367520 },
+    ],
+    controllerLayout: {},
     description: ['x'],
   },
 ];
 
 const categories: Category[] = [
-  { id: 'arcade', label: 'Arcade', sortOrder: 0 },
-  { id: 'rpg', label: 'RPG', sortOrder: 1 },
+  { id: 'arcade', label: 'Arcade', gameIds: ['celeste', 'pico'] },
+  { id: 'rpg', label: 'RPG', gameIds: ['hk'] },
 ];
 
 const appState = () =>
@@ -125,6 +129,10 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  // `globals: false` disables testing-library's auto-cleanup. Without this a
+  // previous test's App keeps its window keydown listener and reacts to the
+  // next test's key presses.
+  cleanup();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
   vi.clearAllMocks();
@@ -228,6 +236,47 @@ describe('App keyboard routing', () => {
 
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
     expect(appState().view).toBe('settings');
+  });
+
+  it('Enter opens the launch picker of a multi-option game and launches the focused option', async () => {
+    const versus = {
+      ...games[0],
+      launchOptions: [
+        { ...games[0].launchOptions[0], label: 'Story' },
+        { ...games[0].launchOptions[0], label: 'Versus' },
+      ],
+    };
+    const base = vi.mocked(invoke).getMockImplementation();
+    vi.mocked(invoke).mockImplementation(async (cmd: string, args?: unknown) => {
+      if (cmd === 'get_games') return [versus, ...games.slice(1)];
+      if (cmd === 'get_ui_config') return { ...DEFAULT_UI_CONFIG, launchDelaySecs: 0 };
+      return base?.(cmd, args as never);
+    });
+    const { findByRole } = await boot();
+    const key = (k: string) => window.dispatchEvent(new KeyboardEvent('keydown', { key: k }));
+
+    key('Enter');
+    expect(appState().launchPickerOpen).toBe(true);
+    expect(await findByRole('button', { name: 'Versus' })).toBeInTheDocument();
+    expect(invoke).not.toHaveBeenCalledWith('launch_game', expect.anything());
+
+    key('ArrowRight');
+    key('Enter');
+    expect(appState().launchPickerOpen).toBe(false);
+    expect(invoke).toHaveBeenCalledWith('launch_game', { id: 'celeste', option: 1 });
+  });
+
+  it('Enter launches a single-option game straight away with option 0', async () => {
+    const base = vi.mocked(invoke).getMockImplementation();
+    vi.mocked(invoke).mockImplementation(async (cmd: string, args?: unknown) => {
+      if (cmd === 'get_ui_config') return { ...DEFAULT_UI_CONFIG, launchDelaySecs: 0 };
+      return base?.(cmd, args as never);
+    });
+    await boot();
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+    expect(appState().launchPickerOpen).toBe(false);
+    expect(invoke).toHaveBeenCalledWith('launch_game', { id: 'celeste', option: 0 });
   });
 });
 

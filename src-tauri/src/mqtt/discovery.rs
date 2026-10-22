@@ -336,36 +336,21 @@ mod tests {
     }
 
     fn sample_game(id: &str) -> Game {
-        Game {
-            id: id.into(),
-            title: id.into(),
-            developer: "dev".into(),
-            publisher: None,
-            players: "1".into(),
-            country: "US".into(),
-            release_date: "2024".into(),
-            cover_url: None,
-            logo_url: None,
-            background_url: None,
-            screenshot_urls: vec![],
-            qr_url: None,
-            qr_label: None,
-            category_id: "arcade".into(),
-            launcher: Launcher::Executable {
+        crate::types::sample_game(
+            id,
+            vec![Launcher::Executable {
                 path: "/bin/true".into(),
                 args: vec![],
-            },
-            description: vec!["d".into()],
-            tags: vec![],
-            help_md: None,
-        }
+                working_dir: None,
+            }],
+        )
     }
 
     fn sample_category(id: &str) -> Category {
         Category {
             id: id.into(),
             label: id.into(),
-            sort_order: 0,
+            game_ids: vec![],
         }
     }
 

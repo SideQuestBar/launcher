@@ -102,14 +102,13 @@ On first launch the launcher creates its app data directory and drops in a defau
 ~/.local/share/bar.side-quest.launcher/
 ├── config.yaml          ← you create this
 ├── help.md              ← created on first run
-├── help-de.md           ← optional, German help
-├── help-fr.md           ← optional, French help
+├── help-de.md           ← optional, used when ui.language is de
 ├── playtime.json        ← created automatically on first launch
 └── games/
-    └── <game-id>/       ← per-game assets (covers, logos, screenshots)
+    └── <game-id>/       ← one package per game: manifest.yaml + images
 ```
 
-> In **development builds** (`bun run tauri dev`) the launcher first checks `./config.yaml` in the working directory, then falls back to the path above. That makes it easy to iterate without touching the production config.
+> In **development builds** (`bun run tauri dev`) the launcher first checks `./config.yaml` in the working directory, then falls back to the path above - and reads games from the `games/` folder next to whichever config it picked (`./games/` in that case). That makes it easy to iterate without touching the production install.
 
 Copy the bundled example and edit it:
 
@@ -123,30 +122,18 @@ The example file is annotated and covers every option. The full reference (every
 
 ### Minimum viable config
 
-A working `config.yaml` only needs **`categories`** and **`games`** - all other top-level sections are optional. Each game entry does have a few required metadata fields (`developer`, `players`, `country`, `releaseDate`, and at least one `description` paragraph). The smallest sensible file looks like:
+Every section of `config.yaml` is optional. Games are **not** listed in it - each game is a folder under `games/` (see [section 4](#4-adding-games)). The config only decides which tabs exist and which games go in them:
 
 ```yaml
-categories:
-  - id: indie
-    label: Indie
-    sortOrder: 0
+ui:
+  language: en              # en, de or fr - there's no language picker on the cabinet
 
-games:
-  - id: celeste
-    title: Celeste
-    categoryId: indie
-    developer: "Maddy Makes Games"
-    players: "1"
-    country: CA
-    releaseDate: "2018"
-    description:
-      - "A tight precision platformer about climbing a mountain."
-    launcher:
-      type: steam
-      appId: 504230
+categories:
+  - label: Indie
+    games: [celeste]
 ```
 
-Restart the launcher and Celeste should appear in the carousel under "Indie".
+With no `categories` at all, every installed game is shown under a single "All games" tab - fine for a first test.
 
 ### Common UI tweaks
 
@@ -184,25 +171,55 @@ The launcher reconciles `~/.config/autostart/*.desktop` on every boot, so flippi
 
 ## 4. Adding games
 
-Every game lives under the top-level `games:` list and points at a category. The shape of the `launcher:` block depends on what kind of game it is. There are five types: `steam`, `executable`, `proton`, `pcsx2`, `duckstation`. The full reference is [docs/game-launchers.md](game-launchers.md); each type is shown below.
+Each game is a **package**: a folder in `~/.local/share/bar.side-quest.launcher/games/` named after the game's id, containing a `manifest.yaml` and conventionally named images. The complete format - every field, image sizes, multiple launch options, controller layouts, zip rules - is in **[game-packages.md](game-packages.md)**; that's also the document to hand to developers who send you their games.
 
-> The snippets below focus on the `launcher:` block - remember that every entry also needs the required metadata fields from the minimum viable config above (`developer`, `players`, `country`, `releaseDate`, `description`).
+```
+games/celeste/
+├── manifest.yaml
+├── cover.jpg            square, ≥600×600 - carousel tile
+├── background.jpg       1920×1080
+├── logo.png             optional, transparent
+├── help.md              optional - rules / controls shown in the in-game Help
+└── screenshots/
+    ├── 1.jpg
+    └── 2.jpg
+```
+
+After adding a package, list its id in a category and restart the launcher:
+
+```yaml
+categories:
+  - label: Indie
+    games: [celeste]
+```
+
+Three ways to get a package in place:
+
+- **A developer sent you a zip** → `bun run games:import their-game.zip` validates it and installs it (`bun run games:check` only validates).
+- **A Steam game** → `bun run games:add-steam` pulls the metadata, cover and screenshots from the Steam store and writes the package for you.
+- **By hand** → create the folder and write the manifest yourself, as in the examples below. Check it with `bun run games:check ~/.local/share/bar.side-quest.launcher/games`.
+
+Upgrading from a version that listed games inside `config.yaml`? Run `bun run migrate:config <path/to/config.yaml>` - see [configuration.md](configuration.md#migrating-from-inline-games).
+
+Every manifest needs `title`, `developer`, `players`, `releaseDate` and at least one entry under `launchers`. The entry's `type` - `steam`, `executable`, `proton`, `pcsx2` or `duckstation` - decides how the game is started; [game-launchers.md](game-launchers.md) covers each in depth.
 
 ### 4a. Steam games
 
 Find the app ID in the Steam store URL - for example `store.steampowered.com/app/504230/Celeste/` → `504230`.
 
+`games/celeste/manifest.yaml`:
+
 ```yaml
-- id: celeste
-  title: Celeste
-  categoryId: indie
-  developer: "Maddy Makes Games"
-  releaseDate: "2018"
-  players: "1"
-  country: CA
-  coverUrl: "game-asset://games/celeste/cover.jpg"
-  launcher:
-    type: steam
+title: Celeste
+developer: "Maddy Makes Games"
+players: 1
+country: CA
+releaseDate: 2018
+tags: [Platformer, Indie]
+description: |
+  A tight precision platformer about climbing a mountain.
+launchers:
+  - type: steam
     appId: 504230
 ```
 
@@ -210,30 +227,23 @@ The launcher fires `xdg-open steam://rungameid/<appId>` and then watches `/proc`
 
 ### 4b. Native Linux executables
 
-Anything that's just a binary on disk:
+Anything that's just a binary on disk. Relative paths point inside the package, so a developer can ship the whole game in the folder:
 
 ```yaml
-- id: towerfall
-  title: TowerFall Ascension
-  categoryId: multiplayer
-  launcher:
-    type: executable
-    path: /usr/bin/TowerFall
-    args:
-      - "--fullscreen"
+launchers:
+  - type: executable
+    path: build/TowerFall          # = games/towerfall/build/TowerFall
+    args: ["--fullscreen"]
 ```
 
-`path` must be absolute. `args` is optional.
+Absolute paths (`/usr/bin/TowerFall`) and bare command names on `$PATH` work too. Packaged binaries run with their own folder as the working directory (override with `workingDir`).
 
 ### 4c. Windows games via Proton
 
 ```yaml
-- id: my-windows-game
-  title: My Windows Game
-  categoryId: windows
-  launcher:
-    type: proton
-    exe: /media/games/MyGame/MyGame.exe
+launchers:
+  - type: proton
+    exe: /media/games/MyGame/MyGame.exe   # or a path inside the package
     # prefix: /custom/path                 # optional, defaults to <prefixRoot>/<exe-name>
     # extraEnv:
     #   DXVK_HUD: "fps"
@@ -241,7 +251,7 @@ Anything that's just a binary on disk:
     # extraArgs: []
 ```
 
-You can change which Proton install is used and where prefixes live under `runners.proton`:
+You can change which Proton install is used and where prefixes live under `runners.proton` in `config.yaml`:
 
 ```yaml
 runners:
@@ -256,18 +266,15 @@ Each game gets its own Wine prefix under `prefixRoot/<exe-name>/` on first launc
 ### 4d. PlayStation 2 games (PCSX2)
 
 ```yaml
-- id: thps4
-  title: "Tony Hawk's Pro Skater 4"
-  categoryId: ps2
-  launcher:
-    type: pcsx2
-    isoPath: /media/games/thps4.iso
+launchers:
+  - type: pcsx2
+    isoPath: /media/games/thps4.iso      # or e.g. `thps4.iso` shipped in the package
     # extraArgs:        # uncomment to override the global defaults
     #   - "-bigpicture"
     #   - "-fullscreen"
 ```
 
-Global PCSX2 configuration lives under `runners.pcsx2`:
+Global PCSX2 configuration lives under `runners.pcsx2` in `config.yaml`:
 
 ```yaml
 runners:
@@ -278,16 +285,13 @@ runners:
       - "-fullscreen"
 ```
 
-> ⚠️ `extraArgs` on a game **replaces** `defaultArgs` entirely - it does not merge. If you want to extend the defaults for one game, duplicate them in the game's `extraArgs`.
+> ⚠️ `extraArgs` on a launch option **replaces** `defaultArgs` entirely - it does not merge. If you want to extend the defaults for one game, duplicate them in its `extraArgs`.
 
 ### 4e. PlayStation 1 games (DuckStation)
 
 ```yaml
-- id: crash-bandicoot
-  title: Crash Bandicoot
-  categoryId: ps1
-  launcher:
-    type: duckstation
+launchers:
+  - type: duckstation
     isoPath: /media/games/crash-bandicoot.bin
     # extraArgs:        # uncomment to override the global defaults
     #   - "-batch"
@@ -305,26 +309,30 @@ runners:
       - "-fullscreen"
 ```
 
-### 4f. Game assets (covers, logos, screenshots)
+### 4f. Several ways to start one game
 
-Two URL schemes resolve under your app data dir:
+A manifest can list several launch options - e.g. a story and a versus mode, or a game in two emulator configurations. The player then picks one from a row of tiles (pictures from `launch/1.jpg`, `launch/2.jpg`, …) after pressing **A**:
 
-- `app-asset://logo.png` → `~/.local/share/bar.side-quest.launcher/logo.png`
-- `game-asset://games/<id>/cover.jpg` → `~/.local/share/bar.side-quest.launcher/games/<id>/cover.jpg`
-
-`https://` URLs work too. The recommended layout for per-game assets:
-
-```
-~/.local/share/bar.side-quest.launcher/games/<game-id>/
-├── cover.jpg          ~300×400  (portrait)
-├── logo.png           transparent PNG, shown big in the info panel
-├── bg.jpg             ≥1920×1080
-├── screenshot1.jpg
-├── screenshot2.jpg
-└── screenshot3.jpg
+```yaml
+launchers:
+  - label: Story mode
+    description: The full single-player campaign.
+    type: executable
+    path: build/Game.x86_64
+  - label: Versus
+    description: 2-4 players, last one standing wins.
+    type: executable
+    path: build/Game.x86_64
+    args: ["--versus"]
 ```
 
-If `coverUrl` is missing, the launcher falls back to a built-in default cover.
+A game with a single launch option starts directly.
+
+### 4g. Images, help and controls
+
+Images are discovered by name - `cover.jpg`, `background.jpg`, `logo.png`, `screenshots/<n>.jpg`, `launch/<n>.jpg` - no URLs in the manifest. A package without `cover.jpg` shows a built-in placeholder tile. An optional `help.md` and a `controllerLayout` block in the manifest feed the in-game **Help** page. Sizes and rules: [game-packages.md](game-packages.md#images).
+
+Launcher-wide branding (the notch logo) lives at the app data root and is referenced as `app-asset://logo.png`.
 
 ---
 
@@ -536,6 +544,7 @@ Steam updates itself. To pin a Proton version, set `runners.proton.version` to t
 | Want to… | Read |
 |---|---|
 | See every config field with defaults | [configuration.md](configuration.md) |
+| Package a game / brief a game developer | [game-packages.md](game-packages.md) |
 | Understand each launcher type in depth | [game-launchers.md](game-launchers.md) |
 | Wire deeper MQTT automations | [mqtt.md](mqtt.md) |
 | Debug compositor focus problems | [window-management.md](window-management.md) |

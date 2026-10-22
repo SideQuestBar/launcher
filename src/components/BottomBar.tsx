@@ -22,7 +22,8 @@ function formatTime(d: Date, loc: string, fmt: TimeFormat) {
 }
 
 export default function BottomBar() {
-  const [state] = useLauncherStore();
+  const [state, actions] = useLauncherStore();
+  const hasLaunchChoice = () => (actions.currentGame()?.launchOptions.length ?? 0) > 1;
   const [time, setTime] = createSignal(formatTime(new Date(), locale(), state.uiConfig.timeFormat));
 
   onMount(() => {
@@ -55,8 +56,16 @@ export default function BottomBar() {
       <Show
         when={state.view !== 'easter-egg' && !state.gameRunning && state.launchingGame === null}
       >
-        <Show when={state.view !== 'media'}>
+        <Show when={state.view === 'main' && state.launchPickerOpen}>
           <ControlHint controls="a" label={t('hints.launch')} />
+          <ControlHint controls={['ls-h', 'dpad-h']} label={t('hints.navigate')} />
+          <ControlHint controls="b" label={t('hints.back')} />
+        </Show>
+        <Show when={state.view !== 'media' && !state.launchPickerOpen}>
+          <ControlHint
+            controls="a"
+            label={hasLaunchChoice() ? t('hints.launchOptions') : t('hints.launch')}
+          />
           <ControlHint controls="x" label={t('hints.videoScreenshots')} />
           <ControlHint controls="y" label={t('hints.help')} />
           <ControlHint controls="start" label={t('menu.title')} />

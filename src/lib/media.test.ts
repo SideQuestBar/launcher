@@ -73,14 +73,16 @@ describe('resolveGameAssetUrls', () => {
     title: 'Celeste',
     developer: 'EXOK',
     players: '1',
-    country: 'CA',
+    country: ['CA'],
     releaseDate: '2018',
     coverUrl: 'game-asset://games/celeste/cover.jpg',
     backgroundUrl: 'https://example.com/bg.jpg',
     screenshotUrls: ['game-asset://games/celeste/s1.jpg', 'game-asset://games/celeste/s2.jpg'],
     qrUrl: 'https://example.com/store',
-    categoryId: 'indie',
-    launcher: { type: 'steam', appId: 504230 },
+    launchOptions: [
+      { label: null, description: null, imageUrl: null, type: 'steam', appId: 504230 },
+    ],
+    controllerLayout: {},
     description: [],
   };
 
@@ -99,6 +101,23 @@ describe('resolveGameAssetUrls', () => {
 
   it('returns the same object in production builds', () => {
     expect(resolveGameAssetUrls(game, false)).toBe(game);
+  });
+
+  it('rewrites launch-option images and keeps missing ones null', () => {
+    const multi: Game = {
+      ...game,
+      launchOptions: [
+        { ...game.launchOptions[0], imageUrl: 'game-asset://games/celeste/launch/1.jpg' },
+        { ...game.launchOptions[0], imageUrl: null },
+      ],
+    };
+    const out = resolveGameAssetUrls(multi, true);
+    expect(out.launchOptions.map((o) => o.imageUrl)).toEqual([
+      '/__app-data/games/celeste/launch/1.jpg',
+      null,
+    ]);
+    // The launcher fields ride along untouched.
+    expect(out.launchOptions[0].type).toBe('steam');
   });
 });
 

@@ -1,47 +1,93 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 export type Launcher =
-  | { type: 'executable'; path: string; args: string[] }
+  | { type: 'executable'; path: string; args: string[]; workingDir?: string | null }
   | { type: 'steam'; appId: number }
-  | { type: 'pcsx2'; isoPath: string; extraArgs?: string[] }
-  | { type: 'duckstation'; isoPath: string; extraArgs?: string[] }
+  | { type: 'pcsx2'; isoPath: string; extraArgs?: string[] | null }
+  | { type: 'duckstation'; isoPath: string; extraArgs?: string[] | null }
   | {
       type: 'proton';
       exe: string;
-      prefix?: string;
+      prefix?: string | null;
       extraEnv?: Record<string, string>;
-      extraArgs?: string[];
+      extraArgs?: string[] | null;
     };
 
+/**
+ * One way of starting a game (e.g. "Story mode", "Versus"). Mirrors
+ * `LaunchOption` in `src-tauri/src/types.rs`; the launcher fields are
+ * flattened in.
+ */
+export type LaunchOption = Launcher & {
+  label: string | null;
+  description: string | null;
+  /** `launch/<n>.jpg` from the game package (n = 1-based position). */
+  imageUrl: string | null;
+};
+
+/**
+ * Canonical `controllerLayout` keys, in display order. Mirrors
+ * `CONTROLLER_LAYOUT_KEYS` in `src-tauri/src/games.rs`.
+ */
+export const CONTROLLER_LAYOUT_KEYS = [
+  'a',
+  'b',
+  'x',
+  'y',
+  'lb',
+  'rb',
+  'lt',
+  'rt',
+  'leftStick',
+  'rightStick',
+  'leftStickPress',
+  'rightStickPress',
+  'dpad',
+  'dpadUp',
+  'dpadDown',
+  'dpadLeft',
+  'dpadRight',
+  'view',
+  'menu',
+] as const;
+
+export type ControllerLayoutKey = (typeof CONTROLLER_LAYOUT_KEYS)[number];
+
 export interface Game {
+  /** The package folder name under `games/`. */
   id: string;
   title: string;
   developer: string;
-  publisher?: string;
+  publisher?: string | null;
   players: string;
-  country: string;
+  /** Country codes (or free text) - a game can be a co-production. */
+  country: string[];
   releaseDate: string;
-  coverUrl?: string;
-  logoUrl?: string;
-  backgroundUrl?: string;
+  coverUrl?: string | null;
+  logoUrl?: string | null;
+  backgroundUrl?: string | null;
   screenshotUrls: string[];
-  qrUrl?: string;
-  qrLabel?: string;
-  categoryId: string;
-  launcher: Launcher;
+  qrUrl?: string | null;
+  qrLabel?: string | null;
   /** Each string is one paragraph of the description. */
   description: string[];
   tags?: string[];
+  /** Never empty - packages without a launch option are rejected at load. */
+  launchOptions: LaunchOption[];
+  /** Button → action label. Empty when the package doesn't describe its controls. */
+  controllerLayout: Partial<Record<ControllerLayoutKey, string>>;
   /**
-   * Optional per-game help text in Markdown. Shown in the in-game menu →
-   * Help when set; falls back to the general launcher help otherwise.
+   * The package's `help.md`. Shown in the in-game menu → Help together with
+   * the controller layout; the general launcher help is the fallback when
+   * the game has neither.
    */
-  helpMd?: string;
+  helpMd?: string | null;
 }
 
 export interface Category {
   id: string;
   label: string;
-  sortOrder: number;
+  /** Games in carousel order. A game may appear in several categories. */
+  gameIds: string[];
 }
 
 export type ControllerAction =
@@ -110,7 +156,8 @@ export interface InGameMenuConfig {
 export type TimeFormat = '24h' | '12h';
 
 export interface UiConfig {
-  languages: string[] | null;
+  /** UI language code. Unknown codes fall back to English. */
+  language: string;
   allowVolumeControl: boolean;
   allowRestart: boolean;
   allowRestartLauncher: boolean;
@@ -137,7 +184,7 @@ export interface UiConfig {
  * (`{ ...DEFAULT_UI_CONFIG, <overrides> }`) instead of hand-rolling copies.
  */
 export const DEFAULT_UI_CONFIG: UiConfig = {
-  languages: null,
+  language: 'en',
   allowVolumeControl: true,
   allowRestart: true,
   allowRestartLauncher: true,
@@ -252,6 +299,7 @@ export interface LicensesData {
  */
 export type LauncherError =
   | { kind: 'gameNotFound'; message: string }
+  | { kind: 'launchOptionNotFound'; message: string }
   | { kind: 'alreadyRunning' }
   | { kind: 'processSpawnFailed'; message: string }
   | { kind: 'lockPoisoned' }

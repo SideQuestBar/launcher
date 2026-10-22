@@ -134,11 +134,11 @@ Send the payload directly to a dedicated per-command topic:
 |---|---|---|
 | `<prefix>/<machine_id>/cmd/lock` | (ignored) | Toggle UI lock. Alias: `lock_toggle` |
 | `<prefix>/<machine_id>/locked/set` | `ON` / `OFF` (or `true`/`false`) | Set UI lock to a specific state (HA switch convention) |
-| `<prefix>/<machine_id>/cmd/launch_game` | `<game_id>` (plain string) or `{"gameId":"…"}` | Launch a game |
+| `<prefix>/<machine_id>/cmd/launch_game` | `<game_id>` (plain string) or `{"gameId":"…"}`, optionally `{"gameId":"…","launchOption":2}` | Launch a game. `launchOption` picks one of the game's launch options, 1-based (matching the package's `launch/<n>.jpg`); omitted → the first option. `0`, non-integers and out-of-range numbers are rejected. Games that aren't in any category can still be launched this way |
 | `<prefix>/<machine_id>/cmd/close_game` | (ignored) | Stop the running game. Acks `ok=false` / `no game running` when nothing is running - the launcher state is left untouched in that case |
 | `<prefix>/<machine_id>/cmd/only_game` | `<game_id>` or empty / `all` / `reset` / `clear` / `none` | Set or clear the only-game restriction. Sending the same id again toggles off; sending one of the sentinel words clears explicitly. Unknown game ids are rejected with `cmd_result.ok=false` |
 | `<prefix>/<machine_id>/cmd/clear_only_game` | (ignored) | Explicit reset - clears the only-game restriction unconditionally. Equivalent to publishing an empty payload to `cmd/only_game`, but easier to wire as an HA `button`. Alias: `reset_only_game` |
-| `<prefix>/<machine_id>/cmd/lock_category` | `<category_id>` or empty / `all` / `reset` / `clear` / `none` | Lock the launcher to a single category - hides the category-cycle controls and the category tab strip, keeps only games in that category visible. Same toggle-off + sentinel-clear semantics as `only_game`. Unknown category ids are rejected |
+| `<prefix>/<machine_id>/cmd/lock_category` | `<category_id>` (the category's `id`, or the slug of its label when no `id` is set) or empty / `all` / `reset` / `clear` / `none` | Lock the launcher to a single category - hides the category-cycle controls and the category tab strip, keeps only games in that category visible. Same toggle-off + sentinel-clear semantics as `only_game`. Unknown category ids are rejected |
 | `<prefix>/<machine_id>/cmd/unlock_category` | (ignored) | Explicit reset - clears the locked category. Alias: `clear_locked_category` |
 | `<prefix>/<machine_id>/cmd/easter_egg` | (ignored) | Ask the frontend to open the easter-egg overlay. The frontend may ignore it (see [Fire-and-forget commands](#fire-and-forget-commands)) |
 | `<prefix>/<machine_id>/cmd/slideshow` | (ignored) | Start the idle slideshow now. Alias: `start_slideshow`. Ignored while a game is launching/running, while locked, while `only_game` is set, with no games configured, or while the slideshow is already active |
@@ -155,6 +155,7 @@ Every command produces a non-retained acknowledgement on `<prefix>/<machine_id>/
 ```json
 { "action": "launch_game", "ok": true,  "message": "launching celeste" }
 { "action": "launch_game", "ok": false, "message": "unknown gameId 'foo'" }
+{ "action": "launch_game", "ok": false, "message": "'celeste' has 1 launch option(s)" }
 { "action": "shutdown",    "ok": false, "message": "blocked: allow_system_actions=false" }
 ```
 
@@ -308,7 +309,7 @@ This is useful for managed environments where you want to restrict access to a s
 When `locked_category` is set to a category ID:
 
 - The category-cycle controls (LB / RB hint, the category tab strip) are hidden.
-- The carousel shows only games whose `categoryId` matches the locked category.
+- The carousel shows only the games listed in the locked category (`categories[].games` in config.yaml).
 - LB / RB / category-cycle inputs become no-ops.
 - Same payload semantics as `only_game`: send the same id to toggle off, send an empty payload or any of the clear sentinels (`all` / `reset` / `clear` / …) to release. `cmd/unlock_category` is the explicit-reset variant.
 - Unknown category ids are rejected.

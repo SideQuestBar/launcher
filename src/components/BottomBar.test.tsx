@@ -5,7 +5,7 @@
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { t } from '../i18n';
-import { renderWithStore } from '../test-utils';
+import { launchOption, makeGame, renderWithStore } from '../test-utils';
 import { DEFAULT_UI_CONFIG } from '../types';
 import BottomBar from './BottomBar';
 
@@ -71,5 +71,34 @@ describe('BottomBar', () => {
     // A HH:MM clock string contains a colon between digits.
     expect(getAllByText(/\d{1,2}:\d{2}/).length).toBeGreaterThan(0);
     expect(queryByText(t('hints.launch'))).toBeInTheDocument();
+  });
+
+  it('labels A as "launch options" for a game with several', () => {
+    const multi = makeGame({ id: 'm', launchOptions: [launchOption(), launchOption()] });
+    const { getByText, queryByText } = renderWithStore(
+      () => <BottomBar />,
+      (actions) => {
+        actions.setData([multi], [{ id: 'c', label: 'C', gameIds: ['m'] }]);
+        actions.setView('main');
+      },
+    );
+    expect(getByText(t('hints.launchOptions'))).toBeInTheDocument();
+    expect(queryByText(t('hints.launch'))).toBeNull();
+  });
+
+  it('shows only launch/navigate/back while the launch picker is open', () => {
+    const multi = makeGame({ id: 'm', launchOptions: [launchOption(), launchOption()] });
+    const { getByText, queryByText } = renderWithStore(
+      () => <BottomBar />,
+      (actions) => {
+        actions.setData([multi], [{ id: 'c', label: 'C', gameIds: ['m'] }]);
+        actions.setView('main');
+        actions.openLaunchPicker();
+      },
+    );
+    expect(getByText(t('hints.launch'))).toBeInTheDocument();
+    expect(getByText(t('hints.back'))).toBeInTheDocument();
+    expect(queryByText(t('hints.help'))).toBeNull();
+    expect(queryByText(t('hints.category'))).toBeNull();
   });
 });

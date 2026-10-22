@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 /// Typed error returned by `#[tauri::command]` handlers so the frontend can
 /// distinguish error kinds. Serialized as `{ kind: "...", message: "..." }`
@@ -9,6 +9,8 @@ use std::collections::HashMap;
 #[serde(tag = "kind", content = "message", rename_all = "camelCase")]
 pub enum LauncherError {
     GameNotFound(String),
+    /// The game exists but has no launch option at the requested index.
+    LaunchOptionNotFound(String),
     AlreadyRunning,
     ProcessSpawnFailed(String),
     LockPoisoned,
@@ -26,6 +28,9 @@ impl std::fmt::Display for LauncherError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             LauncherError::GameNotFound(id) => write!(f, "Game '{}' not found", id),
+            LauncherError::LaunchOptionNotFound(msg) => {
+                write!(f, "Launch option not found: {}", msg)
+            }
             LauncherError::AlreadyRunning => write!(f, "A game is already running"),
             LauncherError::ProcessSpawnFailed(msg) => write!(f, "Failed to spawn process: {}", msg),
             LauncherError::LockPoisoned => write!(f, "Internal mutex was poisoned"),
@@ -77,14 +82,23 @@ pub struct LockedCategoryChangedPayload {
 }
 
 /// How to launch a game. `type` field in YAML selects the variant.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+///
+/// Paths inside a game package's `manifest.yaml` may be relative; the game
+/// library loader ([`crate::games`]) resolves them against the game's folder
+/// before the launcher ever sees them, so every path here is final.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum Launcher {
     /// Spawn an arbitrary executable directly.
+    #[serde(rename_all = "camelCase")]
     Executable {
         path: String,
         #[serde(default)]
         args: Vec<String>,
+        /// Working directory for the process. Packaged binaries default to
+        /// their own folder (many games load assets relative to the CWD).
+        #[serde(default)]
+        working_dir: Option<String>,
     },
     /// Open a Steam game via `xdg-open steam://rungameid/<appId>`. The game is
     /// tracked by scanning `/proc` for Steam's `AppId=<id>` marker.
@@ -123,48 +137,71 @@ pub enum Launcher {
     },
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// One way of starting a game (e.g. "Story mode", "Arcade mode"). A game
+/// with several options shows a picker in the UI; a game with exactly one
+/// launches straight away.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LaunchOption {
+    pub label: Option<String>,
+    pub description: Option<String>,
+    /// `launch/<n>.jpg` in the game package, where `n` is the 1-based
+    /// position of this option in the manifest.
+    pub image_url: Option<String>,
+    #[serde(flatten)]
+    pub launcher: Launcher,
+}
+
+/// A game as the frontend and the MQTT layer see it, assembled from a
+/// `games/<id>/` package by [`crate::games::load_library`].
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Game {
+    /// The package folder name.
     pub id: String,
     pub title: String,
     pub developer: String,
-    #[serde(default)]
     pub publisher: Option<String>,
     pub players: String,
-    pub country: String,
+    /// ISO 3166-1 alpha-2 codes (or free text) - a game can be a
+    /// co-production of several countries.
+    pub country: Vec<String>,
     pub release_date: String,
-    #[serde(default)]
     pub cover_url: Option<String>,
-    #[serde(default)]
     pub logo_url: Option<String>,
-    #[serde(default)]
     pub background_url: Option<String>,
-    #[serde(default)]
     pub screenshot_urls: Vec<String>,
-    #[serde(default)]
     pub qr_url: Option<String>,
-    #[serde(default)]
     pub qr_label: Option<String>,
-    pub category_id: String,
-    pub launcher: Launcher,
     /// Each string is one paragraph of the game's description.
     pub description: Vec<String>,
-    #[serde(default)]
     pub tags: Vec<String>,
-    /// Optional per-game help text in Markdown. Surfaced in the in-game menu
-    /// → Help; the general launcher help is used as a fallback when this is
-    /// absent or blank.
-    #[serde(default)]
+    /// Never empty: packages without a launch option are rejected at load.
+    pub launch_options: Vec<LaunchOption>,
+    /// Button → action label, keyed by the canonical control names in
+    /// [`crate::games::CONTROLLER_LAYOUT_KEYS`]. Empty when the package
+    /// doesn't describe its controls.
+    pub controller_layout: BTreeMap<String, String>,
+    /// Contents of the package's `help.md`. Surfaced in the in-game menu →
+    /// Help; the general launcher help is used as a fallback when this is
+    /// absent and the game has no controller layout either.
     pub help_md: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+impl Game {
+    /// The launch option at `index`, or the first one when `index` is `None`.
+    pub fn launch_option(&self, index: Option<usize>) -> Option<&LaunchOption> {
+        self.launch_options.get(index.unwrap_or(0))
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Category {
     pub id: String,
     pub label: String,
-    pub sort_order: u32,
+    /// Games in display order. A game may appear in several categories.
+    pub game_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -195,10 +232,85 @@ pub struct GameStoppedPayload {
     pub exit_code: Option<i32>,
 }
 
+/// Minimal [`Game`] for unit tests elsewhere in the crate.
+#[cfg(test)]
+pub(crate) fn sample_game(id: &str, launchers: Vec<Launcher>) -> Game {
+    Game {
+        id: id.into(),
+        title: id.to_uppercase(),
+        developer: "Dev".into(),
+        publisher: None,
+        players: "1".into(),
+        country: vec!["US".into()],
+        release_date: "2024".into(),
+        cover_url: None,
+        logo_url: None,
+        background_url: None,
+        screenshot_urls: vec![],
+        qr_url: None,
+        qr_label: None,
+        description: vec![],
+        tags: vec![],
+        launch_options: launchers
+            .into_iter()
+            .map(|launcher| LaunchOption {
+                label: None,
+                description: None,
+                image_url: None,
+                launcher,
+            })
+            .collect(),
+        controller_layout: BTreeMap::new(),
+        help_md: None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn launch_option_flattens_the_launcher_for_the_frontend() {
+        let mut g = sample_game("g", vec![Launcher::Steam { app_id: 42 }]);
+        g.launch_options[0].label = Some("Play".into());
+        let v = serde_json::to_value(&g).unwrap();
+        assert_eq!(
+            v["launchOptions"][0],
+            json!({
+                "label": "Play",
+                "description": null,
+                "imageUrl": null,
+                "type": "steam",
+                "appId": 42
+            })
+        );
+        assert_eq!(v["controllerLayout"], json!({}));
+        assert_eq!(v["country"], json!(["US"]));
+    }
+
+    #[test]
+    fn launch_option_defaults_to_the_first() {
+        let g = sample_game(
+            "g",
+            vec![Launcher::Steam { app_id: 1 }, Launcher::Steam { app_id: 2 }],
+        );
+        assert_eq!(
+            g.launch_option(None).unwrap().launcher,
+            Launcher::Steam { app_id: 1 }
+        );
+        assert_eq!(
+            g.launch_option(Some(1)).unwrap().launcher,
+            Launcher::Steam { app_id: 2 }
+        );
+        assert!(g.launch_option(Some(2)).is_none());
+    }
+
+    #[test]
+    fn launcher_error_launch_option_not_found_serializes_with_message() {
+        let v = serde_json::to_value(LauncherError::LaunchOptionNotFound("x".into())).unwrap();
+        assert_eq!(v, json!({ "kind": "launchOptionNotFound", "message": "x" }));
+    }
 
     // UNIT-R-15: every LauncherError variant must serialise to the
     // {kind, message?} shape that the frontend's `LauncherError` discriminated

@@ -66,6 +66,11 @@ export interface DispatchContext {
   currentGame: () => Game | undefined;
   /** Items rendered in the playing menu (varies by `inGameMenu` config). */
   playingMenuItems: () => PlayingMenuItem[];
+  /**
+   * Whether the info panel's description has nothing left to scroll down.
+   * Down only opens the launch-options picker once it does.
+   */
+  panelAtBottom: () => boolean;
 
   // ---- setters ------------------------------------------------------------
   setCloseConfirmActive: (v: boolean) => void;
@@ -77,8 +82,11 @@ export interface DispatchContext {
   setPlayingSubView: (v: PlayingSubView) => void;
 
   // ---- callbacks ----------------------------------------------------------
-  /** Begin a launch, either immediately or via the pre-launch countdown. */
-  startLaunchOrCountdown: (game: Game) => void;
+  /**
+   * Begin a launch with the given launch option (0-based), either
+   * immediately or via the pre-launch countdown.
+   */
+  startLaunchOrCountdown: (game: Game, optionIndex: number) => void;
   /** Cancel an in-flight pre-launch countdown. */
   cancelPreLaunch: () => void;
   /** Kill the running game (forced close, with the 30-second fallback). */
@@ -261,6 +269,32 @@ export function dispatchAction(
     return;
   }
 
+  // Launch-options picker: modal over the carousel. Left/right pick, A
+  // launches, B or up backs out; everything else is swallowed so a stray
+  // bumper can't switch the game out from under the open picker.
+  if (state.view === 'main' && state.launchPickerOpen) {
+    switch (action) {
+      case 'nav_left':
+        actions.navigateLaunchOption('left');
+        break;
+      case 'nav_right':
+        actions.navigateLaunchOption('right');
+        break;
+      case 'a': {
+        const game = ctx.currentGame();
+        const index = state.selectedLaunchOptionIndex;
+        actions.closeLaunchPicker();
+        if (game) ctx.startLaunchOrCountdown(game, index);
+        break;
+      }
+      case 'b':
+      case 'nav_up':
+        actions.closeLaunchPicker();
+        break;
+    }
+    return;
+  }
+
   switch (action) {
     case 'nav_left':
       if (state.view === 'settings') dispatchSettingsInput('nav_left');
@@ -278,7 +312,12 @@ export function dispatchAction(
       break;
     case 'nav_down':
       if (state.view === 'settings') dispatchSettingsInput('nav_down');
-      else if (state.view === 'main') dispatchPanelInput('scroll_down');
+      else if (state.view === 'main') {
+        // Down reads the description first, then continues into the
+        // launch options once there's nothing left to scroll.
+        if (hasLaunchChoice(ctx.currentGame()) && ctx.panelAtBottom()) actions.openLaunchPicker();
+        else dispatchPanelInput('scroll_down');
+      }
       break;
     case 'lb':
       // Keyboard's existing Tab behaviour navigates categories in any view
@@ -297,7 +336,8 @@ export function dispatchAction(
       }
       if (state.view === 'main') {
         const game = ctx.currentGame();
-        if (game) ctx.startLaunchOrCountdown(game);
+        if (hasLaunchChoice(game)) actions.openLaunchPicker();
+        else if (game) ctx.startLaunchOrCountdown(game, 0);
       }
       break;
     case 'b':
@@ -340,4 +380,9 @@ export function dispatchAction(
       }
       break;
   }
+}
+
+/** A game with several launch options goes through the picker. */
+function hasLaunchChoice(game: Game | undefined): boolean {
+  return (game?.launchOptions.length ?? 0) > 1;
 }

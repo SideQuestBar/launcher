@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { onCleanup, onMount } from 'solid-js';
+import { onCleanup, onMount, Show } from 'solid-js';
 import imgGuide from '@/assets/xbox_guide_outline.png';
 import { t } from '../i18n';
 import type { Game } from '../types';
@@ -8,6 +8,8 @@ import s from './LaunchCountdown.module.css';
 
 interface Props {
   game: Game;
+  /** Which launch option is starting - only set for multi-option games. */
+  optionLabel?: string | null;
   delaySecs: number;
   onLaunch: () => void;
   onCancel: () => void;
@@ -49,6 +51,7 @@ export default function LaunchCountdown(props: Props) {
         aria-label={t('game.launching', { title: props.game.title })}
       >
         <div class={s.title}>{t('game.launching', { title: props.game.title })}</div>
+        <Show when={props.optionLabel}>{(label) => <div class={s.option}>{label()}</div>}</Show>
 
         <div class={s.dots}>
           <span />

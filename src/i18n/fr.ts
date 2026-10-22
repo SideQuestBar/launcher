@@ -50,10 +50,10 @@ const fr = {
   },
   help: {
     title: 'Aide',
+    controls: 'Commandes',
   },
   settings: {
     title: 'Paramètres',
-    language: 'Langue',
     volume: 'Volume',
     volumeValue: '{{ value }}%',
     vibration: 'Vibration',
@@ -81,6 +81,7 @@ const fr = {
     cancel: 'Annuler',
     licenses: 'Licences',
     launch: 'Lancer',
+    launchOptions: 'Options de lancement',
     videoScreenshots: 'Captures d’écran',
     category: 'Catégorie',
     help: 'Aide',
@@ -116,6 +117,27 @@ const fr = {
     rsV: 'Stick droit (haut/bas)',
     guide: 'Guide',
     start: 'Start',
+  },
+  categories: {
+    all: 'Tous les jeux',
+  },
+  launchOptions: {
+    title: 'Choisissez comment jouer',
+    optionFallback: 'Option {{ n }}',
+  },
+  controllerLayout: {
+    leftStick: 'Stick gauche',
+    rightStick: 'Stick droit',
+    leftStickPress: 'Stick gauche (clic)',
+    rightStickPress: 'Stick droit (clic)',
+    dpad: 'Croix directionnelle',
+    dpadUp: 'Croix haut',
+    dpadDown: 'Croix bas',
+    dpadLeft: 'Croix gauche',
+    dpadRight: 'Croix droite',
+    view: 'Affichage',
+    menu: 'Menu',
+    controllerAlt: 'Manette',
   },
   gamepad: {
     alt: 'Manette {{ n }}',

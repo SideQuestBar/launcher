@@ -31,22 +31,40 @@ pub fn expand_tilde(path: &str) -> String {
 
 const DEFAULT_CONFIG: &str = r#"# SideLauncher - configuration file
 #
-# This file lives in the app data directory. Game asset files (cover images,
-# logos, screenshots, etc.) should be placed in the 'games/' subdirectory
-# next to this file, organised per game:
+# This file holds the launcher-wide settings only. Games are NOT listed here:
+# each game is a package folder under 'games/' next to this file, named after
+# the game's id:
 #
 #   games/
-#     <game-id>/
-#       cover.jpg
-#       logo.png
-#       bg.jpg
-#       screenshot1.jpg
+#     celeste/
+#       manifest.yaml        title, developer, launch options, ...
+#       cover.jpg            images are picked up automatically by name
+#       background.jpg
+#       screenshots/1.jpg
+#       launch/1.jpg
+#       help.md
 #
-# Reference them in this file with:  game-asset://games/<game-id>/<filename>
+# The package format is documented in docs/game-packages.md. A game shows up
+# in the carousel once its id is listed in at least one category below.
 #
 # Launcher-wide assets (notch logo, branding) live at the appdata root and are
 # referenced via the `app-asset://` scheme - e.g. drop logo.png next to this
 # config file and reference it as `app-asset://logo.png`.
+
+# ---------------------------------------------------------------------------
+# Categories - the carousel tabs, in display order
+# ---------------------------------------------------------------------------
+# Each category has a label and the ids (folder names) of its games, in
+# carousel order. A game can be listed in several categories. `id` is
+# optional (defaults to a slug of the label) and is what the MQTT
+# `lock_category` action refers to. With no categories at all, every
+# installed game is shown under a single "All games" tab.
+categories: []
+# - label: Platformers
+#   games: [celeste, hollow-knight]
+# - id: party
+#   label: Party games
+#   games: [overcooked2, towerfall, celeste]
 
 # ---------------------------------------------------------------------------
 # MQTT (optional - delete or comment out this entire section to disable)
@@ -140,10 +158,12 @@ const DEFAULT_CONFIG: &str = r#"# SideLauncher - configuration file
 #   args: []                    # e.g. ["--log-level=info"]
 
 # ---------------------------------------------------------------------------
-# UI feature flags (optional - values shown are the defaults)
+# UI (optional - values shown are the defaults)
 # ---------------------------------------------------------------------------
 # ui:
-#   languages: [en, fr, de]       # restrict available languages (default: all)
+#   language: en                  # UI language: en, de or fr. There is no
+#                                 # language switcher in the launcher - pick the
+#                                 # language your game content is written in.
 #   allowVolumeControl: true      # show volume slider in Settings
 #   allowRestart: true            # show system Restart in main Settings menu
 #   allowRestartLauncher: true    # show "Restart launcher" in main Settings menu (never shown in-game)
@@ -170,141 +190,20 @@ const DEFAULT_CONFIG: &str = r#"# SideLauncher - configuration file
 #     bottomLabel: ""               # slideshow only: constant text rendered at the bottom; "" hides it
 #     autoCloseCountdownSecs: 120   # in-game prompt only: seconds before the game is auto-closed
 #     postLaunchGraceSecs: 300      # in-game prompt only: seconds after launch during which the prompt is suppressed (loading-screen grace)
-#     # When no game is running and idleTimeoutSecs elapses, a slideshow of all configured
+#     # When no game is running and idleTimeoutSecs elapses, a slideshow of all categorised
 #     # games fades in (random screenshot, logo/title, developer, year, country, players,
 #     # tags and first description paragraph). Any controller or keyboard input dismisses it.
 #     # When a game IS running and idleTimeoutSecs elapses with no controller input, the
 #     # launcher is brought back to the foreground and a "still there?" prompt is shown
 #     # with an "Auto closing in XXX..." countdown before auto-closing the game.
-
-# ---------------------------------------------------------------------------
-# Categories - add as many as you need
-# ---------------------------------------------------------------------------
-categories:
-  - id: arcade
-    label: Arcade
-    sortOrder: 0
-# - id: rpg
-#   label: RPG
-#   sortOrder: 1
-
-# ---------------------------------------------------------------------------
-# Games - remove the [] and add entries using the templates below
-# ---------------------------------------------------------------------------
-games: []
-
-# ---- Steam game ----
-# - id: celeste
-#   title: Celeste
-#   categoryId: arcade
-#   developer: "Maddy Thorson & Noel Berry"
-#   publisher: "Maddy Makes Games"  # optional
-#   players: "1"
-#   country: CA
-#   releaseDate: "2018"
-#   tags: [Indie, Precision Platformer, Story Rich]  # optional - plain strings, shown as pill chips
-#   coverUrl: "game-asset://games/celeste/cover.jpg"
-#   logoUrl: "game-asset://games/celeste/logo.png"
-#   backgroundUrl: "game-asset://games/celeste/bg.jpg"
-#   screenshotUrls:
-#     - "game-asset://games/celeste/screenshot1.jpg"
-#   qrUrl: "https://store.steampowered.com/app/504230/Celeste/"
-#   launcher:
-#     type: steam
-#     appId: 504230
-#   description:
-#     - "First paragraph of the game description."
-#     - "Second paragraph (optional)."
-#   helpMd: |                              # optional per-game help (Markdown), surfaced in the in-game menu
-#     ## Controls
-#     - **A**: Jump
-#     - **B**: Dash
-
-# ---- Executable game ----
-# - id: my-game
-#   title: My Game
-#   categoryId: arcade
-#   developer: "Studio Name"
-#   publisher: "Publisher Name"  # optional
-#   players: "1-2"
-#   country: US
-#   releaseDate: "2024"
-#   coverUrl: "game-asset://games/my-game/cover.jpg"
-#   backgroundUrl: "game-asset://games/my-game/bg.jpg"
-#   launcher:
-#     type: executable
-#     path: /usr/bin/my-game
-#     args:
-#       - "--fullscreen"
-#   description:
-#     - "Game description here."
-
-# ---- Proton (Windows game via Proton) ----
-# - id: my-windows-game
-#   title: My Windows Game
-#   categoryId: arcade
-#   developer: "Studio Name"
-#   publisher: "Publisher Name"  # optional
-#   players: "1"
-#   country: US
-#   releaseDate: "2024"
-#   coverUrl: "game-asset://games/my-windows-game/cover.jpg"
-#   backgroundUrl: "game-asset://games/my-windows-game/bg.jpg"
-#   launcher:
-#     type: proton
-#     exe: /media/games/MyGame/MyGame.exe
-#     # prefix: /custom/prefix/path     # optional: override per-game Proton prefix
-#     # extraEnv:                        # optional: extra environment variables
-#     #   DXVK_HUD: "1"
-#     # extraArgs: []                    # optional: args passed after the exe
-#   description:
-#     - "Game description here."
-
-# ---- PCSX2 (PlayStation 2) game ----
-# - id: thps4
-#   title: "Tony Hawk's Pro Skater 4"
-#   categoryId: arcade
-#   developer: Neversoft Entertainment
-#   publisher: Activision  # optional
-#   players: "1-2"
-#   country: US
-#   releaseDate: "2002"
-#   coverUrl: "game-asset://games/thps4/cover.jpg"
-#   backgroundUrl: "game-asset://games/thps4/bg.jpg"
-#   launcher:
-#     type: pcsx2
-#     isoPath: /media/games/thps4.iso
-#     # extraArgs omitted → inherits runners.pcsx2.defaultArgs
-#     # extraArgs:           # uncomment to override for this game only
-#     #   - "-bigpicture"
-#     #   - "-fullscreen"
-#   description:
-#     - "Game description here."
-
-# ---- DuckStation (PlayStation 1) game ----
-# - id: crash-bandicoot
-#   title: Crash Bandicoot
-#   categoryId: arcade
-#   developer: Naughty Dog
-#   publisher: Sony  # optional
-#   players: "1"
-#   country: US
-#   releaseDate: "1996"
-#   coverUrl: "game-asset://games/crash-bandicoot/cover.jpg"
-#   backgroundUrl: "game-asset://games/crash-bandicoot/bg.jpg"
-#   launcher:
-#     type: duckstation
-#     isoPath: /media/games/crash-bandicoot.bin
-#     # extraArgs omitted → inherits runners.duckstation.defaultArgs
-#   description:
-#     - "Game description here."
 "#;
 
 /// Resolves which `config.yaml` the launcher reads, without creating
 /// anything.
 ///
 /// In debug builds the working directory is checked first so editing the
-/// project-root config.yaml works during `tauri dev`. Both [`ensure_config`]
+/// project-root config.yaml works during `tauri dev` (with the games in
+/// `./games/`, see [`games_dir`]). Both [`ensure_config`]
 /// and the early-boot [`read_early_peek`] call site go through here - they
 /// used to disagree, so a developer's repo-root config was ignored for the
 /// early-boot settings (log level, log file, autostart args) while the rest
@@ -365,8 +264,42 @@ pub fn load_config(path: &Path) -> Result<LauncherConfig, String> {
     let content = std::fs::read_to_string(path)
         .map_err(|e| format!("Failed to read {}: {}", path.display(), e))?;
 
-    serde_norway::from_str(&content)
+    let value: serde_norway::Value = serde_norway::from_str(&content)
+        .map_err(|e| format!("Failed to parse {}: {}", path.display(), e))?;
+    reject_legacy_layout(&value).map_err(|e| format!("{}: {}", path.display(), e))?;
+    if value.get("ui").and_then(|ui| ui.get("languages")).is_some() {
+        log::warn!(
+            "{}: `ui.languages` is no longer supported and is ignored - set `ui.language` \
+             to the single language the launcher should use",
+            path.display()
+        );
+    }
+    serde_norway::from_value(value)
         .map_err(|e| format!("Failed to parse {}: {}", path.display(), e))
+}
+
+/// Fails on a pre-package config (games inlined under `games:`). Silently
+/// ignoring the key would boot an empty launcher with no clue as to why.
+fn reject_legacy_layout(value: &serde_norway::Value) -> Result<(), String> {
+    if value.get("games").is_some() {
+        return Err(
+            "the top-level `games:` list is no longer supported - every game now lives in its \
+             own games/<id>/ package folder. Convert this file with \
+             `bun run migrate:config <path-to-config.yaml>` (see docs/game-packages.md)"
+                .into(),
+        );
+    }
+    Ok(())
+}
+
+/// Directory holding the game packages: `games/` next to the config file
+/// that was actually loaded, so the dev-build `./config.yaml` pairs with a
+/// `./games/` in the same working directory.
+pub fn games_dir(config_path: &Path) -> PathBuf {
+    config_path
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join("games")
 }
 
 /// Permission bits that let anyone other than the owner read the file.
@@ -530,16 +463,16 @@ mod tests {
             &dir,
             r#"
 categories:
-  - id: arcade
-    label: Arcade
-    sortOrder: 0
-games: []
+  - label: Arcade
+    games: [celeste]
 "#,
         );
         let cfg = load_config(&p).expect("minimal config loads");
         assert_eq!(cfg.categories.len(), 1);
-        assert_eq!(cfg.games.len(), 0);
+        assert_eq!(cfg.categories[0].id, None);
+        assert_eq!(cfg.categories[0].games, vec!["celeste"]);
         // Every optional section gets defaulted.
+        assert_eq!(cfg.ui.language, "en");
         assert_eq!(cfg.runners.pcsx2.app_image, "pcsx2-qt");
         assert_eq!(
             cfg.runners.pcsx2.default_args,
@@ -568,13 +501,38 @@ games: []
     }
 
     #[test]
+    fn load_config_empty_file_sections_all_default() {
+        let dir = TempDir::new().unwrap();
+        let p = write_config(
+            &dir,
+            "ui:
+  language: de
+",
+        );
+        let cfg = load_config(&p).expect("categories are optional");
+        assert!(cfg.categories.is_empty());
+        assert_eq!(cfg.ui.language, "de");
+    }
+
+    #[test]
+    fn load_config_category_with_explicit_id() {
+        let dir = TempDir::new().unwrap();
+        let p = write_config(
+            &dir,
+            "categories:\n  - id: ps2\n    label: PlayStation 2\n    games: [thps4, gta3]\n",
+        );
+        let cfg = load_config(&p).unwrap();
+        assert_eq!(cfg.categories[0].id.as_deref(), Some("ps2"));
+        assert_eq!(cfg.categories[0].games, vec!["thps4", "gta3"]);
+    }
+
+    #[test]
     fn load_config_mqtt_tls_parses_and_system_actions_default_off() {
         let dir = TempDir::new().unwrap();
         let p = write_config(
             &dir,
             r#"
 categories: []
-games: []
 mqtt:
   host: "127.0.0.1"
   tls:
@@ -592,159 +550,36 @@ mqtt:
     }
 
     #[test]
-    fn load_config_steam_launcher_round_trip() {
+    fn load_config_rejects_legacy_inline_games() {
+        // Pre-package configs listed every game under `games:`. Booting
+        // with them silently dropped would show an empty carousel.
         let dir = TempDir::new().unwrap();
-        let p = write_config(
-            &dir,
-            r#"
-categories:
-  - id: arcade
-    label: Arcade
-    sortOrder: 0
-games:
-  - id: celeste
-    title: Celeste
-    developer: Maddy Makes Games
-    players: "1"
-    country: CA
-    releaseDate: "2018"
-    categoryId: arcade
-    launcher:
-      type: steam
-      appId: 504230
-    description:
-      - "Solid platformer."
-"#,
-        );
-        let cfg = load_config(&p).unwrap();
-        assert_eq!(cfg.games.len(), 1);
-        let g = &cfg.games[0];
-        match &g.launcher {
-            crate::types::Launcher::Steam { app_id } => assert_eq!(*app_id, 504230),
-            other => panic!("expected Steam launcher, got {:?}", other),
-        }
+        let p = write_config(&dir, "categories: []\ngames:\n  - id: celeste\n");
+        let err = load_config(&p).expect_err("legacy layout must fail");
+        assert!(err.contains("migrate:config"), "{err}");
     }
 
     #[test]
-    fn load_config_every_launcher_variant() {
+    fn load_config_category_without_label_fails() {
         let dir = TempDir::new().unwrap();
-        let p = write_config(
-            &dir,
-            r#"
-categories:
-  - id: arcade
-    label: Arcade
-    sortOrder: 0
-games:
-  - id: a
-    title: A
-    developer: Dev
-    players: "1"
-    country: US
-    releaseDate: "2024"
-    categoryId: arcade
-    launcher:
-      type: executable
-      path: /usr/bin/foo
-      args: ["--fullscreen"]
-    description: ["x"]
-  - id: b
-    title: B
-    developer: Dev
-    players: "1"
-    country: US
-    releaseDate: "2002"
-    categoryId: arcade
-    launcher:
-      type: pcsx2
-      isoPath: /tmp/b.iso
-    description: ["x"]
-  - id: c
-    title: C
-    developer: Dev
-    players: "1"
-    country: US
-    releaseDate: "1996"
-    categoryId: arcade
-    launcher:
-      type: duckstation
-      isoPath: /tmp/c.bin
-      extraArgs: ["-fullscreen"]
-    description: ["x"]
-  - id: d
-    title: D
-    developer: Dev
-    players: "1"
-    country: US
-    releaseDate: "2024"
-    categoryId: arcade
-    launcher:
-      type: proton
-      exe: /tmp/d.exe
-      extraEnv:
-        DXVK_HUD: "1"
-    description: ["x"]
-"#,
-        );
-        let cfg = load_config(&p).unwrap();
-        assert_eq!(cfg.games.len(), 4);
-        assert!(matches!(
-            cfg.games[0].launcher,
-            crate::types::Launcher::Executable { .. }
-        ));
-        assert!(matches!(
-            cfg.games[1].launcher,
-            crate::types::Launcher::Pcsx2 { .. }
-        ));
-        assert!(matches!(
-            cfg.games[2].launcher,
-            crate::types::Launcher::DuckStation { .. }
-        ));
-        assert!(matches!(
-            cfg.games[3].launcher,
-            crate::types::Launcher::Proton { .. }
-        ));
-    }
-
-    #[test]
-    fn load_config_rejects_unknown_launcher_type() {
-        let dir = TempDir::new().unwrap();
-        let p = write_config(
-            &dir,
-            r#"
-categories:
-  - id: arcade
-    label: Arcade
-    sortOrder: 0
-games:
-  - id: a
-    title: A
-    developer: Dev
-    players: "1"
-    country: US
-    releaseDate: "2024"
-    categoryId: arcade
-    launcher:
-      type: bogus
-      foo: bar
-    description: ["x"]
-"#,
-        );
-        let err = load_config(&p).expect_err("unknown launcher type must fail");
-        assert!(err.to_lowercase().contains("bogus") || err.to_lowercase().contains("variant"));
-    }
-
-    #[test]
-    fn load_config_missing_required_field_fails() {
-        let dir = TempDir::new().unwrap();
-        // `games` array is required.
-        let p = write_config(
-            &dir,
-            r#"
-categories: []
-"#,
-        );
+        let p = write_config(&dir, "categories:\n  - id: arcade\n    games: []\n");
         assert!(load_config(&p).is_err());
+    }
+
+    #[test]
+    fn load_config_ignores_removed_languages_list() {
+        let dir = TempDir::new().unwrap();
+        let p = write_config(&dir, "ui:\n  languages: [en, de]\n");
+        let cfg = load_config(&p).expect("old key is tolerated");
+        assert_eq!(cfg.ui.language, "en");
+    }
+
+    #[test]
+    fn games_dir_sits_next_to_the_config_file() {
+        assert_eq!(
+            games_dir(Path::new("/var/lib/app/config.yaml")),
+            PathBuf::from("/var/lib/app/games")
+        );
     }
 
     #[test]
@@ -759,8 +594,7 @@ categories: []
 
     fn config_with_mqtt_password(password: Option<&str>) -> LauncherConfig {
         let mut cfg: LauncherConfig =
-            serde_norway::from_str("categories: []\ngames: []\nmqtt:\n  host: broker.example\n")
-                .unwrap();
+            serde_norway::from_str("categories: []\nmqtt:\n  host: broker.example\n").unwrap();
         cfg.mqtt.as_mut().unwrap().password = password.map(String::from);
         cfg
     }
@@ -784,8 +618,7 @@ categories: []
             &config_with_mqtt_password(Some("")),
             0o100644
         ));
-        let no_mqtt: LauncherConfig =
-            serde_norway::from_str("categories: []\ngames: []\n").unwrap();
+        let no_mqtt: LauncherConfig = serde_norway::from_str("categories: []\n").unwrap();
         assert!(!exposes_mqtt_password(&no_mqtt, 0o100644));
     }
 
@@ -818,7 +651,7 @@ categories: []
         // The early-boot peek and `ensure_config` must agree on this, or a
         // dev config.yaml is honoured for games but not for logging.
         let dir = TempDir::new().unwrap();
-        write_config(&dir, "categories: []\ngames: []\n");
+        write_config(&dir, "categories: []\n");
         let prev = std::env::current_dir().unwrap();
         std::env::set_current_dir(dir.path()).unwrap();
         let resolved = resolve_config_path(Path::new("/var/lib/app"));
@@ -836,7 +669,6 @@ categories: []
             &dir,
             r#"
 categories: []
-games: []
 logging:
   level: debug
   file: ~/sidequest.log
@@ -853,7 +685,7 @@ logging:
     #[test]
     fn read_early_peek_defaults_when_fields_absent() {
         let dir = TempDir::new().unwrap();
-        let p = write_config(&dir, "categories: []\ngames: []\n");
+        let p = write_config(&dir, "categories: []\n");
         assert_eq!(read_early_peek(&p), EarlyPeek::default());
     }
 
@@ -917,7 +749,6 @@ logging:
             &dir,
             r#"
 categories: []
-games: []
 updater:
   enabled: true
   channel: prerelease
@@ -937,7 +768,6 @@ updater:
             &dir,
             r#"
 categories: []
-games: []
 updater:
   enabled: true
   channel: nightly
@@ -951,7 +781,7 @@ updater:
         // Existing installs without an `updater:` section in their config
         // must still load - auto-update is opt-in.
         let dir = TempDir::new().unwrap();
-        let p = write_config(&dir, "categories: []\ngames: []\n");
+        let p = write_config(&dir, "categories: []\n");
         let cfg = load_config(&p).unwrap();
         assert!(!cfg.updater.enabled);
         assert_eq!(cfg.updater.channel, UpdateChannel::Stable);
@@ -973,7 +803,6 @@ updater:
             &dir,
             r#"
 categories: []
-games: []
 autostart:
   enabled: true
   args: ["--log-level=info", "--foo"]
