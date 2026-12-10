@@ -164,6 +164,12 @@ The two automated layers are Rust (`cargo test`) and the Vitest frontend suite (
 
 ---
 
+## Commits
+
+Commit every piece of work once it is done, without waiting to be asked. The message is a single-line conventional commit (`feat: …`, `fix: …`, `chore: …`): no body, and no `Co-Authored-By` trailer or any other attribution line.
+
+---
+
 ## Testing - what to add when
 
 Every behaviour change should land with tests in the layer that exercises the actual code path. Pick whichever applies; in many cases a Rust unit + a frontend unit cover the same feature from both sides.
