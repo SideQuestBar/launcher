@@ -15,6 +15,7 @@ compile_error!(
 
 mod audio;
 mod autostart;
+mod browser;
 mod commands;
 // `config`, `playtime`, `proc`, and `steam` are exposed so integration tests
 // in `tests/` can drive them with real OS resources (spawned binaries,
@@ -765,7 +766,11 @@ pub fn run() {
                             .try_state::<AppState>()
                             .map(|s| s.game_process.is_running())
                             .unwrap_or(false);
-                        if !game_active {
+                        // A page opened with `cmd/open_url` stays in front
+                        // of the launcher until it is closed.
+                        if let Some(browser) = crate::browser::pid() {
+                            crate::window_utils::focus_process(browser);
+                        } else if !game_active {
                             crate::window_utils::focus_launcher(&fg_handle);
                         }
                     }

@@ -135,6 +135,7 @@ The two automated layers are Rust (`cargo test`) and the Vitest frontend suite (
 | `remote/screenshots.rs` | Runs `remote.player.screenshotCommand` (Spectacle by default) into a JPEG |
 | `share_button.rs` | Reads the xpadneo "<controller> Keyboard" evdev device (Share = `KEY_F12`) as the screenshot button; only with player sign-in on. Print Screen arrives as `--screenshot` through the single-instance plugin |
 | `toast.rs` | Short notifications over a running game (screenshot taken / sign in to take one, MQTT `cmd/notify`). Drawn by this same binary started with `--toast <json>` on X11 / XWayland as an override-redirect GTK popup: the only kind of window every WM stacks above a fullscreen game without focusing it. Its few strings are translated in the module (`ui.language`) |
+| `browser.rs` | A web page full screen over the launcher (MQTT `cmd/open_url` / `cmd/close_url`): Firefox in kiosk mode with its own profile (`--no-remote`, so it is a child process that can be ended). Locks the launcher while open and the foreground loop keeps the browser in front |
 | `window_utils.rs` | Window focus for the supported sessions: KDE Plasma (KWin scripting over `qdbus`) and X11 (`xdotool`). Other Wayland compositors are detected and logged as unsupported. |
 
 ### Config / docs

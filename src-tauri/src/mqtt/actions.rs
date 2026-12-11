@@ -165,6 +165,45 @@ pub(super) fn dispatch_action(
         "restart" | "reboot" | "shutdown" => {
             run_system_action(action, cfg.allow_system_actions, effects, &publish_result);
         }
+        "quit" => {
+            // Leave a clean desktop behind: no game, no page.
+            if cfg.allow_system_actions {
+                if game_process.is_running() {
+                    if let Err(e) = game_process.stop() {
+                        log::warn!("MQTT quit: cannot stop the running game: {e}");
+                    }
+                }
+                crate::browser::close(app_handle, shared);
+            }
+            run_system_action(action, cfg.allow_system_actions, effects, &publish_result);
+        }
+        "open_url" => {
+            use tauri::Manager;
+            let url = crate::browser::extract_url(raw_payload, parsed)
+                .ok_or_else(|| "open_url needs a url".to_string())
+                .and_then(|raw| crate::browser::validate_url(&raw));
+            let opened = url.and_then(|url| {
+                if game_process.is_running() {
+                    return Err("a game is running - close it first".to_string());
+                }
+                let dir = app_handle
+                    .try_state::<crate::AppState>()
+                    .map(|s| s.app_data_dir.clone())
+                    .ok_or("the launcher is still starting")?;
+                crate::browser::open(app_handle, shared, &dir, &url)
+            });
+            match opened {
+                Ok(()) => publish_result(true, "page opened"),
+                Err(e) => publish_result(false, &e),
+            }
+        }
+        "close_url" => {
+            if crate::browser::close(app_handle, shared) {
+                publish_result(true, "page closed");
+            } else {
+                publish_result(true, "no page was open");
+            }
+        }
         "sync" => {
             use tauri::Manager;
             let remote = app_handle
@@ -573,6 +612,10 @@ fn run_system_action(
             publish_result(true, "restarting launcher");
             effects.restart_launcher();
         }
+        "quit" => {
+            publish_result(true, "closing the launcher");
+            effects.quit_launcher();
+        }
         "reboot" => {
             effects.reboot_system();
             publish_result(true, "system reboot requested");
@@ -817,6 +860,7 @@ mod tests {
             fn restart_launcher(&self) {
                 self.0.lock().unwrap().push("effect");
             }
+            fn quit_launcher(&self) {}
             fn reboot_system(&self) {}
             fn shutdown_system(&self) {}
         }

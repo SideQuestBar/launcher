@@ -45,6 +45,8 @@ pub struct SharedLauncherState {
     /// last-launched id and the user can't re-trigger the same game by
     /// reselecting it.
     pub last_launch_request: Mutex<Option<String>>,
+    /// The web page shown over the launcher (`cmd/open_url`), if any.
+    pub browser_url: Mutex<Option<String>>,
     /// True while the idle screensaver / game slideshow is on screen.
     pub slideshow_active: Mutex<bool>,
     /// True while the in-game "still there?" auto-close prompt is visible.
@@ -65,6 +67,7 @@ impl SharedLauncherState {
             only_game_id: Mutex::new(None),
             locked_category_id: Mutex::new(None),
             last_launch_request: Mutex::new(None),
+            browser_url: Mutex::new(None),
             slideshow_active: Mutex::new(false),
             in_game_idle_prompt_active: Mutex::new(false),
             last_input_published_at: Mutex::new(None),

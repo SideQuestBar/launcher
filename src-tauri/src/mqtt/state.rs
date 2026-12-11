@@ -38,6 +38,8 @@ pub(super) struct MqttStatePayload {
     /// Implies a game is running (`state == "overlay"`) and the launcher is
     /// in the foreground waiting for the user to confirm or be auto-closed.
     pub in_game_idle_prompt_active: bool,
+    /// The web page shown full screen over the launcher (`cmd/open_url`).
+    pub browser: Option<String>,
 }
 
 /// Snapshot the shared cross-thread state into a payload ready to publish.
@@ -72,6 +74,7 @@ pub(super) fn build_state_payload(shared: &SharedLauncherState) -> MqttStatePayl
         last_launch,
         slideshow,
         in_game_idle_prompt_active,
+        browser: lock_or_recover(&shared.browser_url).clone(),
     }
 }
 
@@ -250,6 +253,7 @@ mod tests {
             "last_launch",
             "slideshow",
             "in_game_idle_prompt_active",
+            "browser",
         ] {
             assert!(
                 v.get(field).is_some(),

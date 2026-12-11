@@ -20,6 +20,10 @@ pub trait ActionEffects: Send + Sync {
     /// moment later - see [`RESTART_DELAY`].
     fn restart_launcher(&self);
 
+    /// Close the launcher, leaving the desktop (maintenance on the machine).
+    /// Like the restart, a moment later.
+    fn quit_launcher(&self);
+
     /// Ask `systemd` to reboot the machine.
     fn reboot_system(&self);
 
@@ -61,6 +65,19 @@ impl ActionEffects for RealActionEffects {
         }
     }
 
+    fn quit_launcher(&self) {
+        let app = self.app_handle.clone();
+        let delayed = std::thread::Builder::new()
+            .name("quit".into())
+            .spawn(move || {
+                std::thread::sleep(RESTART_DELAY);
+                app.exit(0);
+            });
+        if delayed.is_err() {
+            self.app_handle.exit(0);
+        }
+    }
+
     fn reboot_system(&self) {
         if let Err(e) = Command::new("systemctl").arg("reboot").spawn() {
             log::warn!("systemctl reboot spawn failed: {}", e);
@@ -98,6 +115,9 @@ impl RecordingEffects {
 impl ActionEffects for RecordingEffects {
     fn restart_launcher(&self) {
         self.calls.lock().unwrap().push("restart_launcher");
+    }
+    fn quit_launcher(&self) {
+        self.calls.lock().unwrap().push("quit_launcher");
     }
     fn reboot_system(&self) {
         self.calls.lock().unwrap().push("reboot_system");

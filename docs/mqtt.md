@@ -80,7 +80,8 @@ The launcher publishes its state to the state topic whenever it changes. Message
   "locked_category": null,
   "last_launch": null,
   "slideshow": false,
-  "in_game_idle_prompt_active": false
+  "in_game_idle_prompt_active": false,
+  "browser": null
 }
 ```
 
@@ -95,6 +96,7 @@ The launcher publishes its state to the state topic whenever it changes. Message
 | `last_launch` | string \| null | game `id` or `null` | The most recent `launch_game` request received via MQTT. Briefly set during dispatch and cleared right after, so HA's launch-game select widget snaps back to blank - without this the widget stays "stuck" on the last-launched id and re-selecting the same game doesn't trigger a new launch |
 | `slideshow` | boolean | - | True while the idle game slideshow is on screen. Implies `state == "idle"` |
 | `in_game_idle_prompt_active` | boolean | - | True while the in-game "Still there?" auto-close prompt is shown over a paused running game. Implies `state == "overlay"` and that the launcher window has been raised back to the foreground |
+| `browser` | string \| null | - | URL of the web page shown full screen over the launcher (`cmd/open_url`); `null` when none is |
 
 In addition to the JSON payload, the launcher publishes individual leaves under `<prefix>/<machine_id>/state/<field>` for naive subscribers that don't parse JSON. Booleans are published as `ON` / `OFF`. `null` values become an empty string.
 
@@ -145,6 +147,9 @@ Send the payload directly to a dedicated per-command topic:
 | `<prefix>/<machine_id>/cmd/easter_egg` | (ignored) | Ask the frontend to open the easter-egg overlay. The frontend may ignore it (see [Fire-and-forget commands](#fire-and-forget-commands)) |
 | `<prefix>/<machine_id>/cmd/slideshow` | (ignored) | Start the idle slideshow now. Alias: `start_slideshow`. Ignored while a game is launching/running, while locked, while `only_game` is set, with no games configured, or while the slideshow is already active |
 | `<prefix>/<machine_id>/cmd/sync` | (ignored) | Run a [remote management](configuration.md#remote) sync now (download and stage the platform's current deployment; it is applied on the next launcher start). Acks `ok=true` / `sync requested` once queued - the sync itself runs in the background, its result goes to the web platform. Acks `ok=false` / `remote disabled` when `remote.enabled` is false |
+| `<prefix>/<machine_id>/cmd/open_url` | `<url>` (plain string) or `{"url":"…"}` | Show a web page full screen over the launcher, in Firefox's kiosk mode (a profile of its own under the app data directory; `firefox` must be on `$PATH`). Only `http` / `https` URLs. The launcher is locked while the page is up (`locked` turns `ON`, and back `OFF` when the page closes unless it was locked before) so controllers can't drive the carousel behind it, and the page is kept in the foreground. A new URL replaces the page. Refused while a game is running |
+| `<prefix>/<machine_id>/cmd/close_url` | (ignored) | Close the page opened with `open_url` and bring the launcher back. Acks `ok=true` / `no page was open` when there is none |
+| `<prefix>/<machine_id>/cmd/quit` | (ignored) | Close the launcher and leave the desktop, for maintenance on the machine (gated by `allow_system_actions`). A running game and an open page are closed first. Nothing restarts the launcher afterwards - it comes back at the next login or reboot, or when somebody starts it - and it can't be reached over MQTT meanwhile |
 | `<prefix>/<machine_id>/cmd/restart` | (ignored) | Restart the launcher process (gated by `allow_system_actions`). Also how a staged remote deployment is applied without walking up to the cabinet |
 | `<prefix>/<machine_id>/cmd/reboot` | (ignored) | Reboot the machine (gated by `allow_system_actions`) |
 | `<prefix>/<machine_id>/cmd/shutdown` | (ignored) | Power off the machine (gated by `allow_system_actions`) |
