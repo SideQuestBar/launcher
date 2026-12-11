@@ -76,7 +76,7 @@ The two automated layers are Rust (`cargo test`) and the Vitest frontend suite (
 | `src/lib/launchTiles.ts` | The launch-options picker's tiles: one per option, a personal-save option expanded into the player's slots (one sign-in tile for guests, hidden without `personalSaves`) |
 | `src/hooks/usePlayer.ts` | Signed-in player: initial `get_player_state`, `player_changed` listener, inactivity sign-out timer, `toggleFavorite` / `signOutPlayer` / `showPlayerNotice` |
 | `src/lib/player.ts` | Pure player rules: `shouldSignOutForIdle`, sign-out notice keys, avatar initials |
-| `src/components/AccountPanel.tsx` | View-button panel: QR sign-in (start / poll / renew the login) or the signed-in player with sign-out |
+| `src/components/AccountPanel.tsx` | View-button panel, two columns: QR sign-in (start / poll / renew the login) next to what signing in is good for, or the signed-in player with sign-out next to their play stats (`PlayerStats` from `GET /player`) |
 | `src/lib/country.ts` | `resolveCountry` - country code → localised name + flag |
 | `src/lib/dispatchAction.ts` | Central controller-action router (where new button mappings are handled) |
 | `src/lib/eventBus.ts` | Tiny in-process pub/sub used by hooks to talk to components |

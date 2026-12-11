@@ -269,13 +269,32 @@ export interface PlayerSave {
   updatedAt: string | null;
 }
 
+/** A game in the player's statistics; `title` comes from the platform. */
+export interface PlayedGame {
+  game: string;
+  title: string;
+  endedAt: string | null;
+  playtimeSecs: number;
+}
+
+/** The signed-in player's all-time play on every station. */
+export interface PlayerStats {
+  playtimeSecs: number;
+  sessions: number;
+  games: number;
+  lastPlayed: PlayedGame | null;
+  mostPlayed: PlayedGame | null;
+}
+
 /** `player_changed` event payload. */
 export interface PlayerChangedPayload {
   player: PlayerInfo | null;
-  /** Game ids, most recently added first. */
+  /** Game ids: last played by the player first, then most recently added. */
   favorites: string[];
   /** Filled personal slots; a slot that isn't listed is empty. */
   saves: PlayerSave[];
+  /** Null for guests, before the first heartbeat, and from an older platform. */
+  stats: PlayerStats | null;
   /** Why the player was signed out (`user`, `idle`, `replaced`, …), else null. */
   reason: string | null;
 }
@@ -308,6 +327,7 @@ export interface PlayerUiState {
   info: PlayerInfo | null;
   favorites: string[];
   saves: PlayerSave[];
+  stats: PlayerStats | null;
   /** A short message about the player (signed out, favourite failed, …). */
   notice: string | null;
 }
@@ -319,6 +339,7 @@ export const DEFAULT_PLAYER_STATE: PlayerUiState = {
   info: null,
   favorites: [],
   saves: [],
+  stats: null,
   notice: null,
 };
 

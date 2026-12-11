@@ -169,8 +169,36 @@
       "declined": "The sign-in didn't go through - you may still be signed in on another station. Scan the new code to try again.",
       "unreachable": "Can't reach SideQuest right now - retrying…"
     },
+    "benefits": {
+      "title": "Why sign in?",
+      "saves": {
+        "title": "Keep your saves",
+        "text": "Your own memory cards follow you to every station."
+      },
+      "screenshots": {
+        "title": "Share screenshots",
+        "text": "Press Share during a game and the picture lands on your profile."
+      },
+      "playtime": {
+        "title": "Track your play time",
+        "text": "See how long you have played each game."
+      },
+      "favorites": {
+        "title": "Pin your favourites",
+        "text": "Your favourite games come first, on any station."
+      }
+    },
     "signedIn": {
       "explain": "Your playtime, screenshots and memory cards are saved to your profile while you are signed in. Press Share to take a screenshot during a game."
+    },
+    "stats": {
+      "title": "Your stats",
+      "playtime": "Play time",
+      "games": "Games played",
+      "favorites": "Favourites",
+      "lastPlayed": "Last played",
+      "mostPlayed": "Most played",
+      "empty": "Nothing played yet - start a game and it shows up here."
     },
     "signedOut": {
       "user": "You are signed out.",

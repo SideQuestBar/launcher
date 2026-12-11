@@ -163,6 +163,7 @@ pub async fn get_player_state(
                 player: None,
                 favorites: Vec::new(),
                 saves: Vec::new(),
+                stats: None,
                 reason: None,
             },
         },

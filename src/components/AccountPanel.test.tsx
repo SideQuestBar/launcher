@@ -97,6 +97,35 @@ describe('AccountPanel sign-in', () => {
     expect(screen.getByText('CODE-L2')).toBeInTheDocument();
   });
 
+  it('lists what signing in is good for next to the code', async () => {
+    platform([]);
+    const { container } = mount();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(screen.getByText('CODE-L1')).toBeInTheDocument();
+    expect(screen.getByText('Share screenshots')).toBeInTheDocument();
+    expect(screen.getByText('Track your play time')).toBeInTheDocument();
+    expect(screen.getByText('Pin your favourites')).toBeInTheDocument();
+    // Cloud saves are off here, so they aren't promised.
+    expect(container.querySelector('[data-benefit="saves"]')).toBeNull();
+    expect(screen.queryByTestId('account-stats')).toBeNull();
+  });
+
+  it('promises saved games only where personal saves work', async () => {
+    platform([]);
+    const { actions } = mount();
+    actions.setPlayer({ personalSaves: true });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(screen.getByText('Keep your saves')).toBeInTheDocument();
+  });
+
+  it('keeps the benefits visible while the platform is unreachable', async () => {
+    platform([], { startFails: 1 });
+    mount();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(screen.getByText(/Can't reach SideQuest/)).toBeInTheDocument();
+    expect(screen.getByTestId('account-benefits')).toBeInTheDocument();
+  });
+
   it('retries while the platform is unreachable', async () => {
     const p = platform([], { startFails: 1 });
     mount();
@@ -128,5 +157,59 @@ describe('AccountPanel signed in', () => {
     expect(screen.getByText('AL')).toBeInTheDocument();
     fireEvent.click(screen.getByText('Sign out'));
     expect(onSignOut).toHaveBeenCalledTimes(1);
+  });
+
+  const signIn = (actions: ReturnType<typeof mount>['actions']) =>
+    actions.setPlayer({ info: { id: 'u1', name: 'Ada Lovelace', image: null } });
+
+  it("shows the player's play time, last and most played game", async () => {
+    platform([]);
+    const { actions } = mount();
+    signIn(actions);
+    actions.setPlayer({
+      favorites: ['celeste', 'ico'],
+      stats: {
+        playtimeSecs: 5400,
+        sessions: 6,
+        games: 3,
+        lastPlayed: {
+          game: 'ico',
+          title: 'ICO',
+          endedAt: '2026-10-24T21:00:00.000Z',
+          playtimeSecs: 600,
+        },
+        mostPlayed: { game: 'celeste', title: 'Celeste', endedAt: null, playtimeSecs: 3600 },
+      },
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    const stats = screen.getByTestId('account-stats');
+    expect(stats).toHaveTextContent('Play time1h 30m');
+    expect(stats).toHaveTextContent('Games played3');
+    expect(stats).toHaveTextContent('Favourites2');
+    expect(stats).toHaveTextContent(/Last playedICO.*2026/);
+    expect(stats).toHaveTextContent('Most playedCeleste1h');
+    expect(screen.queryByTestId('account-benefits')).toBeNull();
+  });
+
+  it('says so when the player has not played yet', async () => {
+    platform([]);
+    const { actions } = mount();
+    signIn(actions);
+    actions.setPlayer({
+      stats: { playtimeSecs: 0, sessions: 0, games: 0, lastPlayed: null, mostPlayed: null },
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(screen.getByText(/Nothing played yet/)).toBeInTheDocument();
+    expect(screen.getByTestId('account-stats')).toHaveTextContent('Play time0Games played0');
+    expect(screen.queryByText('Last played')).toBeNull();
+  });
+
+  it('falls back to the explanation without stats (older platform)', async () => {
+    platform([]);
+    const { actions } = mount();
+    signIn(actions);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(screen.getByTestId('account-stats')).toHaveTextContent(/saved to your profile/);
+    expect(screen.queryByText('Play time')).toBeNull();
   });
 });

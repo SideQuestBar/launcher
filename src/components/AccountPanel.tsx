@@ -1,11 +1,22 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { QrCode } from '@ark-ui/solid/qr-code';
 import { invoke } from '@tauri-apps/api/core';
-import { createSignal, Match, onCleanup, onMount, Show, Switch } from 'solid-js';
-import { t } from '../i18n';
+import { Camera, Clock, Save, Star } from 'lucide-solid';
+import {
+  type Component,
+  createSignal,
+  For,
+  Match,
+  onCleanup,
+  onMount,
+  Show,
+  Switch,
+} from 'solid-js';
+import { locale, t } from '../i18n';
+import { formatDuration } from '../lib/formatDuration';
 import { logError } from '../lib/log';
 import { useLauncherStore } from '../store';
-import type { PlayerInfo, PlayerLogin, PlayerLoginStatus } from '../types';
+import type { PlayerInfo, PlayerLogin, PlayerLoginStatus, PlayerStats } from '../types';
 import s from './AccountPanel.module.css';
 import ControlHint from './ControlHint';
 import PlayerAvatar from './PlayerAvatar';
@@ -32,7 +43,7 @@ function linkPage(url: string): string {
  * The QR sign-in: asks the backend for a login, shows it, polls it until the
  * player approved it on their phone, and starts a new one when it expires.
  */
-function SignIn(props: { onSignedIn: () => void }) {
+function SignIn(props: { onSignedIn: () => void; personalSaves: boolean }) {
   const [phase, setPhase] = createSignal<Phase>({ kind: 'starting' });
   const waiting = () => {
     const p = phase();
@@ -89,50 +100,157 @@ function SignIn(props: { onSignedIn: () => void }) {
   });
 
   return (
-    <>
-      <h2 class={s.title}>{t('player.login.title')}</h2>
-      <Switch>
-        <Match when={phase().kind === 'starting'}>
-          <div class={s.qrPlaceholder} data-testid="login-starting" />
-        </Match>
-        <Match when={phase().kind === 'error'}>
-          <div class={s.qrPlaceholder} />
-          <p class={s.error}>{t('player.login.unreachable')}</p>
-        </Match>
-        <Match when={waiting()}>
-          {(w) => (
-            <>
-              <QrCode.Root value={w().login.url} class={s.qrCode}>
-                <QrCode.Frame>
-                  <QrCode.Pattern />
-                </QrCode.Frame>
-              </QrCode.Root>
-              <p class={s.text}>{t('player.login.scan')}</p>
-              <p class={s.manual}>
-                {t('player.login.manual', { page: linkPage(w().login.url) })}{' '}
-                <span class={s.code}>{w().login.code}</span>
-              </p>
-              <Show when={w().declined}>
-                <p class={s.error}>{t('player.login.declined')}</p>
-              </Show>
-            </>
-          )}
-        </Match>
-      </Switch>
-    </>
+    <div class={s.columns}>
+      <div class={s.column}>
+        <h2 class={s.title}>{t('player.login.title')}</h2>
+        <Switch>
+          <Match when={phase().kind === 'starting'}>
+            <div class={s.qrPlaceholder} data-testid="login-starting" />
+          </Match>
+          <Match when={phase().kind === 'error'}>
+            <div class={s.qrPlaceholder} />
+            <p class={s.error}>{t('player.login.unreachable')}</p>
+          </Match>
+          <Match when={waiting()}>
+            {(w) => (
+              <div class={s.login}>
+                <QrCode.Root value={w().login.url} class={s.qrCode}>
+                  <QrCode.Frame>
+                    <QrCode.Pattern />
+                  </QrCode.Frame>
+                </QrCode.Root>
+                <p class={s.text}>{t('player.login.scan')}</p>
+                <p class={s.manual}>
+                  {t('player.login.manual', { page: linkPage(w().login.url) })}{' '}
+                  <span class={s.code}>{w().login.code}</span>
+                </p>
+                <Show when={w().declined}>
+                  <p class={s.error}>{t('player.login.declined')}</p>
+                </Show>
+              </div>
+            )}
+          </Match>
+        </Switch>
+      </div>
+      <Benefits personalSaves={props.personalSaves} />
+    </div>
   );
 }
 
-function SignedIn(props: { player: PlayerInfo; onSignOut: () => void }) {
+type BenefitId = 'saves' | 'screenshots' | 'playtime' | 'favorites';
+
+const BENEFITS: { id: BenefitId; icon: Component<{ size?: number }> }[] = [
+  { id: 'saves', icon: Save },
+  { id: 'screenshots', icon: Camera },
+  { id: 'playtime', icon: Clock },
+  { id: 'favorites', icon: Star },
+];
+
+/** What signing in is good for. Cloud saves are only promised where they work. */
+function Benefits(props: { personalSaves: boolean }) {
+  const shown = () => BENEFITS.filter((b) => b.id !== 'saves' || props.personalSaves);
   return (
-    <>
-      <PlayerAvatar player={props.player} size="large" />
-      <h2 class={s.title}>{props.player.name}</h2>
-      <p class={s.text}>{t('player.signedIn.explain')}</p>
-      <button type="button" class={s.signOut} onClick={() => props.onSignOut()}>
-        <ControlHint controls="a" label={t('player.signOut')} />
-      </button>
-    </>
+    <div class={s.side} data-testid="account-benefits">
+      <h3 class={s.sideTitle}>{t('player.benefits.title')}</h3>
+      <ul class={s.benefits}>
+        <For each={shown()}>
+          {(b) => (
+            <li class={s.benefit} data-benefit={b.id}>
+              <span class={s.benefitIcon}>
+                <b.icon size={22} />
+              </span>
+              <span class={s.benefitBody}>
+                <span class={s.benefitTitle}>{t(`player.benefits.${b.id}.title`)}</span>
+                <span class={s.benefitText}>{t(`player.benefits.${b.id}.text`)}</span>
+              </span>
+            </li>
+          )}
+        </For>
+      </ul>
+    </div>
+  );
+}
+
+function playedOn(iso: string | null): string | null {
+  const date = iso ? new Date(iso) : null;
+  if (!date || Number.isNaN(date.getTime())) return null;
+  return date.toLocaleDateString(locale(), { day: 'numeric', month: 'short', year: 'numeric' });
+}
+
+function Stats(props: { stats: PlayerStats | null; favorites: number }) {
+  return (
+    <div class={s.side} data-testid="account-stats">
+      <h3 class={s.sideTitle}>{t('player.stats.title')}</h3>
+      <Show when={props.stats} fallback={<p class={s.sideText}>{t('player.signedIn.explain')}</p>}>
+        {(stats) => (
+          <div class={s.stats}>
+            <dl class={s.tiles}>
+              <div class={s.tile}>
+                <dt>{t('player.stats.playtime')}</dt>
+                <dd>{stats().sessions > 0 ? formatDuration(stats().playtimeSecs) : '0'}</dd>
+              </div>
+              <div class={s.tile}>
+                <dt>{t('player.stats.games')}</dt>
+                <dd>{stats().games}</dd>
+              </div>
+              <div class={s.tile}>
+                <dt>{t('player.stats.favorites')}</dt>
+                <dd>{props.favorites}</dd>
+              </div>
+            </dl>
+            <Show
+              when={stats().lastPlayed}
+              fallback={<p class={s.sideText}>{t('player.stats.empty')}</p>}
+            >
+              {(last) => (
+                <dl class={s.rows}>
+                  <div class={s.row}>
+                    <dt>{t('player.stats.lastPlayed')}</dt>
+                    <dd>
+                      <span class={s.rowGame}>{last().title}</span>
+                      <Show when={playedOn(last().endedAt)}>
+                        {(date) => <span class={s.rowDetail}>{date()}</span>}
+                      </Show>
+                    </dd>
+                  </div>
+                  <Show when={stats().mostPlayed}>
+                    {(most) => (
+                      <div class={s.row}>
+                        <dt>{t('player.stats.mostPlayed')}</dt>
+                        <dd>
+                          <span class={s.rowGame}>{most().title}</span>
+                          <span class={s.rowDetail}>{formatDuration(most().playtimeSecs)}</span>
+                        </dd>
+                      </div>
+                    )}
+                  </Show>
+                </dl>
+              )}
+            </Show>
+          </div>
+        )}
+      </Show>
+    </div>
+  );
+}
+
+function SignedIn(props: {
+  player: PlayerInfo;
+  stats: PlayerStats | null;
+  favorites: number;
+  onSignOut: () => void;
+}) {
+  return (
+    <div class={s.columns}>
+      <div class={s.column}>
+        <PlayerAvatar player={props.player} size="large" />
+        <h2 class={s.title}>{props.player.name}</h2>
+        <button type="button" class={s.signOut} onClick={() => props.onSignOut()}>
+          <ControlHint controls="a" label={t('player.signOut')} />
+        </button>
+      </div>
+      <Stats stats={props.stats} favorites={props.favorites} />
+    </div>
   );
 }
 
@@ -144,9 +262,21 @@ export default function AccountPanel(props: { onSignOut: () => void }) {
       <div class={s.panel}>
         <Show
           when={state.player.info}
-          fallback={<SignIn onSignedIn={() => actions.setView('main')} />}
+          fallback={
+            <SignIn
+              onSignedIn={() => actions.setView('main')}
+              personalSaves={state.player.personalSaves}
+            />
+          }
         >
-          {(player) => <SignedIn player={player()} onSignOut={props.onSignOut} />}
+          {(player) => (
+            <SignedIn
+              player={player()}
+              stats={state.player.stats}
+              favorites={state.player.favorites.length}
+              onSignOut={props.onSignOut}
+            />
+          )}
         </Show>
         <button type="button" class={s.back} onClick={() => actions.setView('main')}>
           <ControlHint controls={['b', 'view']} label={t('hints.back')} />

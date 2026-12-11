@@ -84,6 +84,31 @@ pub struct RemoteSave {
     pub files: Vec<SaveFile>,
 }
 
+/// A game in the player's statistics. `title` comes from the platform: the
+/// station may not have the game.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlayedGame {
+    pub game: String,
+    pub title: String,
+    #[serde(default)]
+    pub ended_at: Option<String>,
+    pub playtime_secs: u64,
+}
+
+/// The player's all-time play on every station, for the account panel.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlayerStats {
+    pub playtime_secs: u64,
+    pub sessions: u64,
+    pub games: u64,
+    #[serde(default)]
+    pub last_played: Option<PlayedGame>,
+    #[serde(default)]
+    pub most_played: Option<PlayedGame>,
+}
+
 /// `GET /player` response.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -94,6 +119,9 @@ pub struct PlayerState {
     pub favorites: Vec<String>,
     #[serde(default)]
     pub saves: Vec<RemoteSave>,
+    /// Absent from a platform that predates it.
+    #[serde(default)]
+    pub stats: Option<PlayerStats>,
 }
 
 /// `<appdata>/remote/player.json`.
@@ -136,6 +164,8 @@ pub struct PlayerEvent {
     pub favorites: Vec<String>,
     /// The player's filled personal slots (empty slots aren't listed).
     pub saves: Vec<SlotSummary>,
+    /// `None` until the first heartbeat answered, and for guests.
+    pub stats: Option<PlayerStats>,
     /// Why the player was signed out (`user`, `idle`, `replaced`, `web`,
     /// `expired`, …); `None` otherwise.
     pub reason: Option<String>,
@@ -145,6 +175,7 @@ struct Active {
     stored: StoredSession,
     favorites: Vec<String>,
     saves: Vec<SlotSummary>,
+    stats: Option<PlayerStats>,
 }
 
 enum Cmd {
@@ -234,6 +265,7 @@ impl Players {
                     stored,
                     favorites: Vec::new(),
                     saves: Vec::new(),
+                    stats: None,
                 });
             }
             Ok(None) => self.saves.set_player(None),
@@ -301,7 +333,9 @@ impl Players {
                             let saves_changed = a.saves != saves;
                             let changed = a.favorites != state.favorites
                                 || a.stored.player != state.player
+                                || a.stats != state.stats
                                 || saves_changed;
+                            a.stats = state.stats.clone();
                             a.favorites = state.favorites.clone();
                             a.stored.player = state.player.clone();
                             a.saves = saves;
@@ -361,6 +395,7 @@ impl Players {
                 .map(|a| a.favorites.clone())
                 .unwrap_or_default(),
             saves: active.as_ref().map(|a| a.saves.clone()).unwrap_or_default(),
+            stats: active.as_ref().and_then(|a| a.stats.clone()),
             reason: reason.map(String::from),
         }
     }
@@ -424,6 +459,7 @@ impl Players {
             stored,
             favorites: Vec::new(),
             saves: Vec::new(),
+            stats: None,
         });
         self.persist();
         (self.emit)(&self.snapshot_event(None));
@@ -624,15 +660,53 @@ mod tests {
                 "game": "ico", "slot": 1, "emulator": "pcsx2", "version": 4,
                 "updatedAt": "2026-10-24T21:00:00.000Z",
                 "files": [{ "name": "Mcd001.ps2", "sha256": "abc", "size": 8650752 }]
-              }]
+              }],
+              "stats": {
+                "playtimeSecs": 5400, "sessions": 6, "games": 3,
+                "lastPlayed": {
+                  "game": "ico", "title": "ICO",
+                  "endedAt": "2026-10-24T21:00:00.000Z", "playtimeSecs": 600
+                },
+                "mostPlayed": { "game": "celeste", "title": "Celeste", "playtimeSecs": 3600 }
+              }
             }"#,
         )
         .unwrap();
+        let stats = state.stats.expect("stats");
+        assert_eq!(
+            (stats.playtime_secs, stats.sessions, stats.games),
+            (5400, 6, 3)
+        );
+        let last = stats.last_played.expect("last played");
+        assert_eq!((last.title.as_str(), last.playtime_secs), ("ICO", 600));
+        assert_eq!(last.ended_at.as_deref(), Some("2026-10-24T21:00:00.000Z"));
+        assert_eq!(stats.most_played.expect("most played").ended_at, None);
         assert_eq!(state.favorites, ["celeste", "drunken-fc"]);
         assert_eq!(state.saves[0].slot, 1);
         assert_eq!(state.saves[0].version, 4);
         assert_eq!(state.saves[0].files[0].size, 8_650_752);
         assert_eq!(state.player.image.as_deref(), Some("https://x/a.png"));
+    }
+
+    #[test]
+    fn player_state_without_stats_is_an_older_platform() {
+        let state: PlayerState = serde_json::from_str(
+            r#"{ "sessionId": "0b5d", "player": { "id": "u1", "name": "Ada" } }"#,
+        )
+        .unwrap();
+        assert_eq!(state.stats, None);
+
+        let never_played: PlayerState = serde_json::from_str(
+            r#"{
+              "sessionId": "0b5d", "player": { "id": "u1", "name": "Ada" },
+              "stats": {
+                "playtimeSecs": 0, "sessions": 0, "games": 0,
+                "lastPlayed": null, "mostPlayed": null
+              }
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(never_played.stats.expect("stats").last_played, None);
     }
 
     #[test]

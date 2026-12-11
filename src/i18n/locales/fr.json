@@ -169,8 +169,36 @@
       "declined": "La connexion n'a pas abouti : tu es peut-être encore connecté sur une autre borne. Scanne le nouveau code pour réessayer.",
       "unreachable": "SideQuest est injoignable pour le moment - nouvelle tentative…"
     },
+    "benefits": {
+      "title": "Pourquoi se connecter ?",
+      "saves": {
+        "title": "Garde tes sauvegardes",
+        "text": "Tes propres cartes mémoire te suivent sur toutes les bornes."
+      },
+      "screenshots": {
+        "title": "Partage des captures d'écran",
+        "text": "Appuie sur Partager pendant une partie et l'image arrive sur ton profil."
+      },
+      "playtime": {
+        "title": "Suis ton temps de jeu",
+        "text": "Vois combien de temps tu as joué à chaque jeu."
+      },
+      "favorites": {
+        "title": "Épingle tes favoris",
+        "text": "Tes jeux favoris passent en premier, sur toutes les bornes."
+      }
+    },
     "signedIn": {
       "explain": "Tant que tu es connecté, ton temps de jeu, tes captures d'écran et tes cartes mémoire sont enregistrés sur ton profil. Appuie sur Partager pendant une partie pour faire une capture d'écran."
+    },
+    "stats": {
+      "title": "Tes statistiques",
+      "playtime": "Temps de jeu",
+      "games": "Jeux joués",
+      "favorites": "Favoris",
+      "lastPlayed": "Dernier jeu",
+      "mostPlayed": "Le plus joué",
+      "empty": "Rien de joué pour l'instant - lance un jeu et il apparaîtra ici."
     },
     "signedOut": {
       "user": "Tu es déconnecté.",

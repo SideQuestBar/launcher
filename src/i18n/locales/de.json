@@ -169,8 +169,36 @@
       "declined": "Die Anmeldung hat nicht geklappt - vielleicht bist du noch an einer anderen Station angemeldet. Scanne den neuen Code, um es erneut zu versuchen.",
       "unreachable": "SideQuest ist gerade nicht erreichbar - neuer Versuch…"
     },
+    "benefits": {
+      "title": "Warum anmelden?",
+      "saves": {
+        "title": "Spielstände behalten",
+        "text": "Deine eigenen Memory Cards begleiten dich an jede Station."
+      },
+      "screenshots": {
+        "title": "Screenshots teilen",
+        "text": "Drücke im Spiel Teilen, und das Bild landet in deinem Profil."
+      },
+      "playtime": {
+        "title": "Spielzeit verfolgen",
+        "text": "Sieh, wie lange du jedes Spiel gespielt hast."
+      },
+      "favorites": {
+        "title": "Favoriten merken",
+        "text": "Deine Lieblingsspiele stehen an jeder Station ganz vorne."
+      }
+    },
     "signedIn": {
       "explain": "Solange du angemeldet bist, werden Spielzeit, Screenshots und Memory Cards in deinem Profil gespeichert. Drücke im Spiel Teilen, um einen Screenshot zu machen."
+    },
+    "stats": {
+      "title": "Deine Statistik",
+      "playtime": "Spielzeit",
+      "games": "Gespielte Spiele",
+      "favorites": "Favoriten",
+      "lastPlayed": "Zuletzt gespielt",
+      "mostPlayed": "Am meisten gespielt",
+      "empty": "Noch nichts gespielt - starte ein Spiel, dann erscheint es hier."
     },
     "signedOut": {
       "user": "Du bist abgemeldet.",
