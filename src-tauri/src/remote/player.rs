@@ -518,6 +518,26 @@ impl Players {
         });
     }
 
+    /// Signs the player out on someone else's request (MQTT `cmd/sign_out`):
+    /// the station says "you were signed out" rather than "you are signed
+    /// out". `false` when nobody was signed in.
+    pub fn sign_out_remote(&self) -> bool {
+        let Some((token, session_id)) = self.token() else {
+            return false;
+        };
+        if !self.end_local(&session_id, "remote") {
+            return false;
+        }
+        let client = self.client.clone();
+        // The platform only knows the player's own reasons.
+        std::thread::spawn(move || {
+            if let Err(e) = client.logout(&token, "user") {
+                log::warn!("remote: sign-out not confirmed by the platform: {e}");
+            }
+        });
+        true
+    }
+
     /// Adds or removes `game` from the favourites; returns the new list.
     pub fn toggle_favorite(&self, game: &str) -> Result<Vec<String>, LauncherError> {
         let Some((token, session_id)) = self.token() else {

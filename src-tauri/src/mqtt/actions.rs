@@ -103,6 +103,17 @@ fn is_only_game_clear_sentinel(s: &str) -> bool {
     )
 }
 
+/// The ack of `cmd/sign_out`: `None` with player sign-in off, otherwise
+/// whether somebody was signed in.
+fn sign_out_result(signed_out: Option<bool>) -> (bool, &'static str) {
+    match signed_out {
+        None => (false, "player sign-in is off"),
+        Some(true) => (true, "player signed out"),
+        // Nobody to sign out is what the sender wanted anyway.
+        Some(false) => (true, "nobody was signed in"),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn dispatch_action(
     action: &str,
@@ -427,6 +438,12 @@ pub(super) fn dispatch_action(
             }
             Err(e) => publish_result(false, &e),
         },
+        "sign_out" | "player_sign_out" => {
+            let (ok, message) = sign_out_result(
+                crate::remote::players(app_handle).map(|players| players.sign_out_remote()),
+            );
+            publish_result(ok, message);
+        }
         "easter_egg" => {
             // `ok` means "event dispatched to the frontend", not "overlay
             // opened" - the frontend gates it (playing / locked / …).
@@ -639,6 +656,13 @@ mod tests {
     }
 
     // ── resolve_action / retained inbound (MQTT-35) ─────────────────────────
+
+    #[test]
+    fn sign_out_acks_say_what_happened() {
+        assert_eq!(sign_out_result(None), (false, "player sign-in is off"));
+        assert_eq!(sign_out_result(Some(true)), (true, "player signed out"));
+        assert_eq!(sign_out_result(Some(false)), (true, "nobody was signed in"));
+    }
 
     #[test]
     fn retained_inbound_messages_are_never_dispatched() {
