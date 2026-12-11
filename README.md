@@ -116,6 +116,8 @@ The production binary will be at `src-tauri/target/release/sidequest-launcher`.
 
 **Development** builds (`bun run tauri dev`) check `./config.yaml` in the project root first, then fall back to the same production path above.
 
+Pass `--config <PATH>` to load another file instead; game packages are then read from `games/` next to it.
+
 To set up your config:
 
 ```bash

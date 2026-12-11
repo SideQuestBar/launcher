@@ -14,6 +14,8 @@ cp config.yaml.example ~/.local/share/bar.side-quest.launcher/config.yaml
 
 In **development** builds the launcher also checks `./config.yaml` in the working directory first, which makes it easy to iterate without touching your production config.
 
+To load another file, start the launcher with `--config <PATH>` (or `--config=<PATH>`); a relative path is resolved against the working directory. It takes precedence over both locations above, in every build. The file is never created: if it is missing or invalid the launcher exits and writes `config.error.txt` to the app data directory. Game packages are then read from `games/` next to that file, while everything else (logs, playtime, memory cards, remote-management state) stays in the app data directory.
+
 `config.yaml` only holds launcher-wide settings. **Games are not listed in it**: every game is a package folder in `games/` next to the config file that was loaded (`~/.local/share/bar.side-quest.launcher/games/`, or `./games/` alongside a dev `./config.yaml`). The package format - `manifest.yaml`, images, `help.md` - is specified in [game-packages.md](game-packages.md). The config's [`categories`](#categories) decide which installed games appear in the carousel and in which tabs.
 
 ---

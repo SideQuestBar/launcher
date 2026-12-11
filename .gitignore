@@ -12,6 +12,7 @@ cli/dist
 
 # Game Data
 config.yaml
+config.*.yaml
 games
 
 graphify-out

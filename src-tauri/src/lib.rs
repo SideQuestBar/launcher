@@ -421,7 +421,9 @@ pub fn run() {
     // Same resolution order as `ensure_config` (dev builds prefer
     // ./config.yaml) so the early-boot settings come from the file the rest
     // of the launcher will actually load.
-    let early_config_path = config::resolve_config_path(&early_app_data_dir);
+    let config_override = cli_opts.config.clone();
+    let early_config_path =
+        config::resolve_config_path(&early_app_data_dir, config_override.as_deref());
 
     let peek = config::read_early_peek(&early_config_path);
     let pre_log_level = peek.log_level.unwrap_or_else(|| "info".to_string());
@@ -554,7 +556,7 @@ pub fn run() {
                 );
             }
 
-            let config_path = config::ensure_config(&app_data_dir);
+            let config_path = config::ensure_config(&app_data_dir, config_override.as_deref());
 
             log::info!("App data directory: {}", app_data_dir.display());
             log::info!("Loading config from {}", config_path.display());

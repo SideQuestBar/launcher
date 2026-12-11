@@ -45,16 +45,18 @@ macro_rules! early_warn {
     };
 }
 
-/// CLI options that affect logging. Anything not provided falls back to
+/// The launcher's CLI options. Anything not provided falls back to
 /// config / env / default.
 #[derive(Debug, Default, Clone)]
 pub struct CliOptions {
     pub log_level: Option<String>,
     pub log_file: Option<PathBuf>,
+    /// `--config`: the config file to load instead of the default lookup.
+    pub config: Option<PathBuf>,
 }
 
-/// Parse `--log-level <LEVEL>` / `--log-level=<LEVEL>` and
-/// `--log-file <PATH>` / `--log-file=<PATH>` from `std::env::args`.
+/// Parse `--log-level <LEVEL>`, `--log-file <PATH>` and `--config <PATH>`
+/// (each also as `--flag=<VALUE>`) from `std::env::args`.
 /// Unknown args are ignored so other tools (Tauri, gtk, …) keep working.
 pub fn parse_cli() -> CliOptions {
     parse_args(std::env::args().skip(1))
@@ -95,6 +97,14 @@ fn parse_args<I: IntoIterator<Item = String>>(args: I) -> CliOptions {
                 if let Some(v) = take_flag_value(&mut args, "--log-file") {
                     opts.log_file = Some(PathBuf::from(v));
                 }
+            }
+            "--config" => {
+                if let Some(v) = take_flag_value(&mut args, "--config") {
+                    opts.config = Some(PathBuf::from(v));
+                }
+            }
+            other if other.starts_with("--config=") => {
+                opts.config = Some(PathBuf::from(other.trim_start_matches("--config=")));
             }
             other if other.starts_with("--log-level=") => {
                 opts.log_level = Some(other.trim_start_matches("--log-level=").to_string());
@@ -401,6 +411,7 @@ mod tests {
         let cli = CliOptions {
             log_level: Some("verbose".into()),
             log_file: None,
+            ..Default::default()
         };
         assert_eq!(resolve_level(&cli, "warn"), LevelFilter::Trace);
         clear_env();
@@ -425,6 +436,7 @@ mod tests {
         let cli = CliOptions {
             log_level: Some("error".into()),
             log_file: None,
+            ..Default::default()
         };
         assert_eq!(resolve_level(&cli, "info"), LevelFilter::Error);
         clear_env();
@@ -445,6 +457,19 @@ mod tests {
         let o = args(&["--log-level=trace", "--log-file=/tmp/b.log"]);
         assert_eq!(o.log_level.as_deref(), Some("trace"));
         assert_eq!(o.log_file, Some(PathBuf::from("/tmp/b.log")));
+    }
+
+    #[test]
+    fn parse_args_reads_the_config_flag_in_both_forms() {
+        let o = args(&["--config", "/etc/launcher/a.yaml"]);
+        assert_eq!(o.config, Some(PathBuf::from("/etc/launcher/a.yaml")));
+
+        let o = args(&["--config=b.yaml", "--log-level", "debug"]);
+        assert_eq!(o.config, Some(PathBuf::from("b.yaml")));
+        assert_eq!(o.log_level.as_deref(), Some("debug"));
+
+        assert_eq!(args(&["--config"]).config, None);
+        assert_eq!(args(&["--log-level", "warn"]).config, None);
     }
 
     #[test]
@@ -478,6 +503,7 @@ mod tests {
         let cli = CliOptions {
             log_level: None,
             log_file: Some(PathBuf::from("/tmp/cli.log")),
+            ..Default::default()
         };
         let p = resolve_log_file(&cli, Some("~/config.log"), Path::new("/var/lib/app"));
         assert_eq!(p, PathBuf::from("/tmp/cli.log"));
@@ -501,6 +527,7 @@ mod tests {
         let cli = CliOptions {
             log_level: None,
             log_file: Some(PathBuf::from("foo.log")),
+            ..Default::default()
         };
         let p = resolve_log_file(&cli, None, Path::new("/var/lib/app"));
         let expected = std::env::current_dir().unwrap().join("foo.log");

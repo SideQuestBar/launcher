@@ -108,6 +108,9 @@ RUST_LOG=trace bun run tauri dev
 
 # Override the log file path
 bun run tauri dev -- --log-file /tmp/sidequest.log
+
+# Load another config file (games are read from games/ next to it)
+bun run tauri dev -- --config /tmp/station/config.yaml
 ```
 
 Levels resolve in this order: `--log-level` CLI flag → `SIDELAUNCHER_LOG_LEVEL`

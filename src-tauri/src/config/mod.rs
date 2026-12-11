@@ -221,7 +221,14 @@ categories: []
 /// used to disagree, so a developer's repo-root config was ignored for the
 /// early-boot settings (log level, log file, autostart args) while the rest
 /// of the launcher used it.
-pub fn resolve_config_path(app_data_dir: &Path) -> PathBuf {
+///
+/// `explicit` is the `--config` flag and wins over everything else. A
+/// relative path is anchored to the working directory once, here, because
+/// the games directory is derived from the config's parent.
+pub fn resolve_config_path(app_data_dir: &Path, explicit: Option<&Path>) -> PathBuf {
+    if let Some(path) = explicit {
+        return std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    }
     #[cfg(debug_assertions)]
     {
         let cwd_config = std::env::current_dir()
@@ -236,9 +243,14 @@ pub fn resolve_config_path(app_data_dir: &Path) -> PathBuf {
 }
 
 /// Returns the path to config.yaml, creating a default one if needed.
-/// See [`resolve_config_path`] for the lookup order.
-pub fn ensure_config(app_data_dir: &Path) -> PathBuf {
-    let config_path = resolve_config_path(app_data_dir);
+/// See [`resolve_config_path`] for the lookup order. A `--config` file is
+/// never created: a mistyped path must fail the load rather than boot the
+/// cabinet on defaults.
+pub fn ensure_config(app_data_dir: &Path, explicit: Option<&Path>) -> PathBuf {
+    let config_path = resolve_config_path(app_data_dir, explicit);
+    if explicit.is_some() {
+        return config_path;
+    }
     #[cfg(debug_assertions)]
     if config_path.parent() != Some(app_data_dir) {
         log::info!(
@@ -767,9 +779,32 @@ runners:
         let prev = std::env::current_dir().unwrap();
         // An empty temp dir as CWD: no ./config.yaml to prefer.
         std::env::set_current_dir(dir.path()).unwrap();
-        let resolved = resolve_config_path(Path::new("/var/lib/app"));
+        let resolved = resolve_config_path(Path::new("/var/lib/app"), None);
         std::env::set_current_dir(prev).unwrap();
         assert_eq!(resolved, PathBuf::from("/var/lib/app/config.yaml"));
+    }
+
+    #[test]
+    #[serial]
+    fn resolve_config_path_prefers_the_explicit_path() {
+        // A ./config.yaml in the CWD must not win over `--config`, in dev
+        // builds either.
+        let dir = TempDir::new().unwrap();
+        write_config(&dir, "categories: []\n");
+        let prev = std::env::current_dir().unwrap();
+        std::env::set_current_dir(dir.path()).unwrap();
+        let absolute = resolve_config_path(
+            Path::new("/var/lib/app"),
+            Some(Path::new("/etc/launcher/station.yaml")),
+        );
+        let relative = resolve_config_path(
+            Path::new("/var/lib/app"),
+            Some(Path::new("cfg/station.yaml")),
+        );
+        let expected = std::env::current_dir().unwrap().join("cfg/station.yaml");
+        std::env::set_current_dir(prev).unwrap();
+        assert_eq!(absolute, PathBuf::from("/etc/launcher/station.yaml"));
+        assert_eq!(relative, expected);
     }
 
     #[cfg(debug_assertions)]
@@ -782,7 +817,7 @@ runners:
         write_config(&dir, "categories: []\n");
         let prev = std::env::current_dir().unwrap();
         std::env::set_current_dir(dir.path()).unwrap();
-        let resolved = resolve_config_path(Path::new("/var/lib/app"));
+        let resolved = resolve_config_path(Path::new("/var/lib/app"), None);
         let expected = std::env::current_dir().unwrap().join("config.yaml");
         std::env::set_current_dir(prev).unwrap();
         assert_eq!(resolved, expected);

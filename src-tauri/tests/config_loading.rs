@@ -68,7 +68,7 @@ fn default_config_written_on_first_run_loads_cleanly() {
     // install would fail to boot.
     let appdata = TempDir::new().unwrap();
     let neutral_cwd = TempDir::new().unwrap();
-    let path = with_cwd(&neutral_cwd, || ensure_config(appdata.path()));
+    let path = with_cwd(&neutral_cwd, || ensure_config(appdata.path(), None));
     let cfg = load_config(&path).expect("default config loads");
     assert!(cfg.categories.is_empty());
     assert_eq!(cfg.ui.language, "en");
@@ -134,8 +134,8 @@ fn early_peek_reads_the_same_file_ensure_config_returns() {
     let neutral_cwd = TempDir::new().unwrap();
     let (ensured, early) = with_cwd(&neutral_cwd, || {
         (
-            ensure_config(appdata.path()),
-            resolve_config_path(appdata.path()),
+            ensure_config(appdata.path(), None),
+            resolve_config_path(appdata.path(), None),
         )
     });
 
@@ -168,11 +168,34 @@ fn dev_build_early_peek_follows_the_working_directory_config() {
     .unwrap();
 
     let peek = with_cwd(&cwd, || {
-        let path = resolve_config_path(appdata.path());
-        assert_eq!(path, ensure_config(appdata.path()));
+        let path = resolve_config_path(appdata.path(), None);
+        assert_eq!(path, ensure_config(appdata.path(), None));
         read_early_peek(&path)
     });
     assert_eq!(peek.log_level.as_deref(), Some("trace"));
+}
+
+#[test]
+fn explicit_config_is_used_as_is_and_never_created() {
+    // `--config`: the early peek and the real load agree on the file, its
+    // games directory sits next to it, and neither it nor the default
+    // config is created when it is missing.
+    let appdata = TempDir::new().unwrap();
+    let elsewhere = TempDir::new().unwrap();
+    let explicit = elsewhere.path().join("station.yaml");
+
+    let missing = ensure_config(appdata.path(), Some(&explicit));
+    assert_eq!(missing, explicit);
+    assert!(!explicit.exists());
+    assert!(!appdata.path().join("config.yaml").exists());
+    assert!(load_config(&missing).is_err());
+
+    std::fs::write(&explicit, "ui:\n  language: fr\nlogging:\n  level: trace\n").unwrap();
+    let path = ensure_config(appdata.path(), Some(&explicit));
+    assert_eq!(path, resolve_config_path(appdata.path(), Some(&explicit)));
+    assert_eq!(load_config(&path).unwrap().ui.language, "fr");
+    assert_eq!(read_early_peek(&path).log_level.as_deref(), Some("trace"));
+    assert_eq!(games_dir(&path), elsewhere.path().join("games"));
 }
 
 #[test]
