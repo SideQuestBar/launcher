@@ -165,6 +165,11 @@ impl RemotePaths {
     pub fn applied_json(&self) -> PathBuf {
         self.dir.join("applied.json")
     }
+    /// The platform config revision last written to `config.yaml`
+    /// ([`super::station_config`]).
+    pub fn config_json(&self) -> PathBuf {
+        self.dir.join("config.json")
+    }
     pub fn journal_json(&self) -> PathBuf {
         self.dir.join("apply-journal.json")
     }

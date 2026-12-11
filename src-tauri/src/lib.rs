@@ -597,7 +597,11 @@ pub fn run() {
             }
             // Remote management (opt-in): apply a staged deployment before the
             // library is scanned. `None` - and nothing touched - when disabled.
-            let remote_boot = remote::boot(&launcher_config.remote, &app_data_dir, &games_dir);
+            let mut remote_boot =
+                remote::boot(&launcher_config.remote, &app_data_dir, &games_dir);
+            if let Some(boot) = remote_boot.as_mut() {
+                boot.manage_config(&config_path, &launcher_config);
+            }
             let categories =
                 remote::effective_categories(remote_boot.as_ref(), &launcher_config.categories);
             let library = games::load_library(&games_dir, &categories);

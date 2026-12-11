@@ -123,6 +123,7 @@ The two automated layers are Rust (`cargo test`) and the Vitest frontend suite (
 | `remote/client.rs` | Blocking reqwest client for the station protocol (bearer token, timeouts, `caCert`, Range-resumed blob downloads) |
 | `remote/sync.rs` | Stages a deployment under `games/.remote-staging/` (reuse applied files, download, verify SHA-256) and writes `staged.json` |
 | `remote/apply.rs` | Boot-time journaled swap of staged packages into `games/`; never touches packages absent from `applied.json` |
+| `remote/station_config.rs` | `config.yaml` edited on the platform: every sync fetches `GET /config` and, on a new revision, merges it into the loaded config file (`merge`: whole sections `mqtt` / `runners` / `ui` / `logging` / `controller` / `updater` / `autostart`, plus `remote.*` except `enabled` / `url` / `token`; never `categories`; the local MQTT password stays unless the platform sets one), keeps `config.yaml.bak`, and reports the running config and revisions in the status report. Takes effect at the next launcher start |
 | `remote/sessions.rs` | Session tracker + durable JSONL outbox (`<appdata>/remote/sessions.jsonl`) |
 | `remote/model.rs` | Wire / on-disk types, path sanitising, atomic JSON writes |
 | `remote/outbox.rs` | `JsonlOutbox<T>` - durable fsynced JSONL queue (sessions, uploads); a record leaves only once the server accepted it |

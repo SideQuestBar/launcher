@@ -35,6 +35,7 @@ pub mod player;
 pub mod saves;
 pub mod screenshots;
 pub mod sessions;
+pub mod station_config;
 pub mod sync;
 pub mod uploads;
 
@@ -75,9 +76,20 @@ pub struct RemoteBoot {
     paths: RemotePaths,
     apply: apply::ApplyResult,
     booted_at: String,
+    config: Option<station_config::ConfigSync>,
 }
 
 impl RemoteBoot {
+    /// Lets the platform edit `config_path` ([`station_config`]). `loaded` is
+    /// the config this process runs with.
+    pub fn manage_config(&mut self, config_path: &Path, loaded: &crate::config::LauncherConfig) {
+        self.config = Some(station_config::ConfigSync::new(
+            config_path,
+            self.paths.config_json(),
+            loaded,
+        ));
+    }
+
     pub fn applied(&self) -> Option<&AppliedDeployment> {
         self.apply.applied.as_ref()
     }
@@ -111,6 +123,7 @@ pub fn boot(cfg: &RemoteConfig, app_data_dir: &Path, games_dir: &Path) -> Option
         paths,
         apply,
         booted_at,
+        config: None,
     })
 }
 
@@ -180,6 +193,9 @@ pub struct StatusReport {
     pub mqtt: Option<MqttIdentity>,
     pub steam_app_ids: Vec<u64>,
     pub games: Vec<GameStatus>,
+    /// The running config and the platform revision on disk.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub config: Option<station_config::ConfigStatus>,
     /// When the report was sent, by the station's clock: the platform compares
     /// it with its own to show clock drift.
     pub sent_at: Option<String>,
@@ -346,6 +362,7 @@ impl Remote {
             mqtt,
             steam_app_ids: Vec::new(),
             games: game_statuses(library_report, boot.applied()),
+            config: None,
             sent_at: None,
         };
 
@@ -389,6 +406,7 @@ impl Remote {
                     incident_outbox,
                     status_failing: false,
                     players: worker_players,
+                    config: boot.config,
                 }
                 .run(rx);
             });
@@ -504,6 +522,7 @@ struct Worker {
     /// Told when sessions reached the platform: the signed-in player's
     /// stats changed.
     players: Option<Arc<Players>>,
+    config: Option<station_config::ConfigSync>,
 }
 
 impl Worker {
@@ -604,6 +623,11 @@ impl Worker {
         add_rejected(&mut r.games, &rejected);
         r.staged_revision = staged.map(|s| s.deployment.revision);
         r.steam_app_ids = crate::steam::installed_app_ids();
+        r.config = self.config.as_ref().map(|c| {
+            let mut status = c.status().clone();
+            status.error = status.error.map(|e| truncate_chars(&e, MAX_ERROR_CHARS));
+            status
+        });
         r.sent_at = Some(model::now_iso());
         r
     }
@@ -669,8 +693,22 @@ impl Worker {
                 false
             }
         };
+        self.sync_config();
         self.post_status();
         ok
+    }
+
+    /// Fetches the config the platform keeps for this station and writes it
+    /// when it is new. Its own failures don't fail the sync: the packages are
+    /// staged either way.
+    fn sync_config(&mut self) {
+        let Some(config) = self.config.as_mut() else {
+            return;
+        };
+        match self.client.station_config() {
+            Ok(managed) => config.offer(managed.as_ref()),
+            Err(e) => log::warn!("remote: cannot fetch the station config: {e}"),
+        }
     }
 
     /// Uploads the outbox in batches until it is empty or a request fails.
@@ -1084,9 +1122,19 @@ mod tests {
                 }],
                 None,
             ),
+            config: Some(station_config::ConfigStatus {
+                running: serde_json::json!({ "ui": { "language": "en" } }),
+                revision: Some("c2".into()),
+                running_revision: None,
+                error: None,
+            }),
             sent_at: Some("2026-10-23T18:05:00.000Z".into()),
         };
         let v = serde_json::to_value(&report).unwrap();
+        assert_eq!(v["config"]["running"]["ui"]["language"], "en");
+        assert_eq!(v["config"]["revision"], "c2");
+        assert!(v["config"]["runningRevision"].is_null());
+        assert!(v["config"]["error"].is_null());
         assert_eq!(v["sync"]["state"], "idle");
         assert_eq!(v["mqtt"]["machineId"], "cab-01");
         assert_eq!(v["stagedRevision"], "r2");

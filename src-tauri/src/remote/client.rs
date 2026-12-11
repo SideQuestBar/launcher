@@ -433,6 +433,22 @@ impl StationClient {
         Ok(read_json::<Version>(check(resp)?)?.version)
     }
 
+    /// The config the platform keeps for this station. `None` when it keeps
+    /// none (`204`), or predates the feature (`404`).
+    pub fn station_config(&self) -> Result<Option<super::station_config::ManagedConfig>, ApiError> {
+        let resp = self
+            .http
+            .get(self.url("config"))
+            .bearer_auth(&self.token)
+            .send()
+            .map_err(network)?;
+        match resp.status().as_u16() {
+            204 | 404 => Ok(None),
+            200 => read_json(resp).map(Some),
+            _ => Err(error_status(resp)),
+        }
+    }
+
     pub fn post_status<T: Serialize>(&self, status: &T) -> Result<(), ApiError> {
         self.post("status", status).map(|_| ())
     }
