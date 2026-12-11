@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { Star } from 'lucide-solid';
 import { createMemo, createSelector, For, Show } from 'solid-js';
+import { useCarouselWindow } from '../hooks/useCarouselWindow';
 import { useLauncherStore } from '../store';
 import ControlHint from './ControlHint';
 import s from './GameCarousel.module.css';
@@ -14,11 +15,14 @@ export default function GameCarousel() {
   // Only the two tiles whose selection changed re-run, not the whole row.
   const isSelected = createSelector(() => state.selectedGameIndex);
 
-  // Every tile before the selected one has the unselected width, so the
-  // offset that parks the selected tile on the page margin is a plain multiple.
-  const translateX = createMemo(
-    () => `calc(${-state.selectedGameIndex} * (var(--tile) + var(--tile-gap)))`,
+  // The row only scrolls when the selection would leave the screen. Every
+  // tile left of the visible ones has the unselected width, so the offset is
+  // a plain multiple.
+  const row = useCarouselWindow(
+    () => state.selectedGameIndex,
+    () => filteredGames().length,
   );
+  const translateX = createMemo(() => `calc(${-row.first()} * (var(--tile) + var(--tile-gap)))`);
 
   // In only-game mode the launcher is locked to a single game and the
   // carousel + category strip add nothing useful, so the whole section is
@@ -61,7 +65,7 @@ export default function GameCarousel() {
           </div>
         </Show>
 
-        <div class={s.carouselViewport}>
+        <div class={s.carouselViewport} ref={row.ref}>
           <div class={s.carouselTrack} style={{ transform: `translateX(${translateX()})` }}>
             <For each={filteredGames()}>
               {(game, i) => (

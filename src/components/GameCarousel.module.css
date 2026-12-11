@@ -44,9 +44,9 @@
   opacity: 0.5;
 }
 
-/* The selected tile sits on the page margin; tiles before it slide out to
-   the left (a sliver of the previous one stays visible). The fixed height
-   and the top padding leave room for the selected tile and its ring. */
+/* The row starts on the page margin and fills the width; it only scrolls
+   when the selection would leave the screen (see lib/carouselWindow). The
+   fixed height leaves room for the selected tile and its ring. */
 .carouselViewport {
   display: flex;
   align-items: flex-end;

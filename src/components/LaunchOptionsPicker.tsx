@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { createMemo, For, Show } from 'solid-js';
+import { useCarouselWindow } from '../hooks/useCarouselWindow';
 import { locale, t } from '../i18n';
 import type { LaunchTile } from '../lib/launchTiles';
 import type { Game, LaunchOption } from '../types';
@@ -47,9 +48,11 @@ function slotStatus(tile: LaunchTile): string {
 export default function LaunchOptionsPicker(props: Props) {
   const focused = createMemo(() => props.tiles[props.selectedIndex]);
 
-  const translateX = createMemo(
-    () => `calc(${-props.selectedIndex} * (var(--tile) + var(--tile-gap)))`,
+  const row = useCarouselWindow(
+    () => props.selectedIndex,
+    () => props.tiles.length,
   );
+  const translateX = createMemo(() => `calc(${-row.first()} * (var(--tile) + var(--tile-gap)))`);
 
   return (
     <section class={s.picker} aria-label={t('launchOptions.title')}>
@@ -58,7 +61,7 @@ export default function LaunchOptionsPicker(props: Props) {
         <span class={s.gameTitle}>{props.game.title}</span>
       </header>
 
-      <div class={s.viewport}>
+      <div class={s.viewport} ref={row.ref}>
         <div class={s.track} style={{ transform: `translateX(${translateX()})` }}>
           <For each={props.tiles}>
             {(tile, i) => (
