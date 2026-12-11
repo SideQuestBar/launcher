@@ -16,7 +16,8 @@ use tauri::AppHandle;
 /// world stays on `AppHandle` directly.
 pub trait ActionEffects: Send + Sync {
     /// Restart the launcher binary in-process (Tauri's
-    /// [`AppHandle::restart`]). Returns never on the production impl.
+    /// [`AppHandle::restart`]). The production impl returns and restarts a
+    /// moment later - see [`RESTART_DELAY`].
     fn restart_launcher(&self);
 
     /// Ask `systemd` to reboot the machine.
@@ -25,6 +26,10 @@ pub trait ActionEffects: Send + Sync {
     /// Ask `systemd` to power off the machine.
     fn shutdown_system(&self);
 }
+
+/// How long a restart waits for what was just queued (the MQTT ack of the
+/// command that asked for it) to go out.
+const RESTART_DELAY: std::time::Duration = std::time::Duration::from_millis(500);
 
 /// Production impl: shells out to `systemctl` and calls
 /// [`AppHandle::restart`] for the in-process restart.
@@ -40,8 +45,20 @@ impl RealActionEffects {
 
 impl ActionEffects for RealActionEffects {
     fn restart_launcher(&self) {
-        // `AppHandle::restart` returns `!` on Tauri 2; the call never returns.
-        self.app_handle.restart();
+        // `AppHandle::restart` never returns, and an MQTT `cmd/restart` is
+        // handled on the thread that drives the broker connection: restarting
+        // right here would end the process with the command's ack still in
+        // the outgoing queue, so the sender never hears back.
+        let app = self.app_handle.clone();
+        let delayed = std::thread::Builder::new()
+            .name("restart".into())
+            .spawn(move || {
+                std::thread::sleep(RESTART_DELAY);
+                app.restart();
+            });
+        if delayed.is_err() {
+            self.app_handle.restart();
+        }
     }
 
     fn reboot_system(&self) {

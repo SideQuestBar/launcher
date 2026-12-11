@@ -554,9 +554,9 @@ fn extract_category_id(payload: &[u8], parsed: &Option<Value>) -> Option<String>
 /// `dispatch_action` (which needs an `AppHandle` and a live MQTT client) so
 /// the verb table is unit-testable with a `RecordingEffects` fake.
 ///
-/// Ordering matters for `restart`: the ack must be published *before*
-/// calling [`ActionEffects::restart_launcher`], because the production impl
-/// never returns.
+/// Ordering matters for `restart`: the ack is queued *before* calling
+/// [`ActionEffects::restart_launcher`], and the production impl restarts a
+/// moment later so the connection thread - the caller - can still send it.
 fn run_system_action(
     action: &str,
     allowed: bool,
