@@ -394,9 +394,12 @@ mod tests {
 
     #[test]
     fn a_notify_command_takes_json_or_plain_text() {
-        let t = parse(r#"{"title":"Closing soon","message":"Last games!","durationSecs":20}"#)
-            .unwrap();
-        assert_eq!((t.title.as_str(), t.body.as_str()), ("Closing soon", "Last games!"));
+        let t =
+            parse(r#"{"title":"Closing soon","message":"Last games!","durationSecs":20}"#).unwrap();
+        assert_eq!(
+            (t.title.as_str(), t.body.as_str()),
+            ("Closing soon", "Last games!")
+        );
         assert_eq!(t.secs, 20);
 
         let t = parse("Tournament starts in 5 minutes").unwrap();
@@ -424,7 +427,10 @@ mod tests {
         assert_eq!(t.body.chars().count(), MAX_BODY_CHARS);
         assert!(t.body.ends_with('…'));
         assert_eq!(t.secs, MAX_SECS);
-        assert_eq!(parse(r#"{"message":"m","durationSecs":0}"#).unwrap().secs, 2);
+        assert_eq!(
+            parse(r#"{"message":"m","durationSecs":0}"#).unwrap().secs,
+            2
+        );
 
         // A long message without a title is shown whole, as the body.
         let t = parse(&json!({ "message": "y".repeat(120) }).to_string()).unwrap();
