@@ -696,8 +696,15 @@ pub fn run() {
                 feedback_pulse,
             );
 
-            if share_button_enabled && app_state.remote.as_ref().is_some_and(|r| r.players().is_some()) {
+            let players_on = app_state.remote.as_ref().is_some_and(|r| r.players().is_some());
+            if share_button_enabled && players_on {
                 share_button::spawn(app_handle.clone(), Arc::clone(&shutdown));
+            } else {
+                log::info!(
+                    "share button: not read (player sign-in {}, remote.player.shareButton {})",
+                    if players_on { "on" } else { "off" },
+                    share_button_enabled
+                );
             }
 
             if let Some(mqtt_cfg) = mqtt_config {

@@ -895,11 +895,11 @@ pub fn request_screenshot(app: &tauri::AppHandle) {
     use player::ScreenshotOutcome;
     with_remote(app, |state, remote| {
         let Some(players) = remote.players() else {
-            log::debug!("remote: screenshot ignored - player sign-in is off");
+            log::info!("remote: screenshot ignored - player sign-in is off");
             return;
         };
         if !state.game_process.is_running() {
-            log::debug!("remote: screenshot ignored - no game is running");
+            log::info!("remote: screenshot ignored - no game is running");
             return;
         }
         let Some(game) = state.game_process.current_game_id_snapshot() else {

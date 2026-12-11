@@ -19,6 +19,7 @@ import { dispatchSettingsInput } from '../settingsEvents';
 import type { LauncherActions, LauncherState } from '../store';
 import type { ControllerAction, Game, PlayerUiState, PlayingPhase, PlayingSubView } from '../types';
 import { launchTiles } from './launchTiles';
+import { log } from './log';
 
 /**
  * Where the action originated.
@@ -409,7 +410,12 @@ export function dispatchAction(
       if (state.view === 'main' && state.player.enabled) actions.setView('account');
       break;
     case 'rt':
-      if (state.view === 'main' && state.player.info) {
+      if (state.view !== 'main') break;
+      if (!state.player.info) {
+        log.info('favourite: trigger ignored - nobody is signed in');
+        break;
+      }
+      {
         const game = ctx.currentGame();
         if (game) ctx.toggleFavorite(game);
       }

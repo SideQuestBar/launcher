@@ -295,6 +295,7 @@ pub fn spawn_controller_thread(
 
         // Track axis state per (gamepad, axis) to debounce direction changes
         let mut axis_triggered: HashMap<(usize, &'static str), Option<String>> = HashMap::new();
+        let mut trigger_axes: HashMap<usize, TriggerAxis> = HashMap::new();
 
         // (gamepad_id, action) -> (first_pressed, last_emitted) for auto-repeat
         let mut held_actions: HashMap<(usize, String), (Instant, Instant)> = HashMap::new();
@@ -416,6 +417,7 @@ pub fn spawn_controller_thread(
                             &mut rumble_effects,
                         );
                         pulse_effects.remove(&gamepad_id);
+                        trigger_axes.remove(&gamepad_id);
                         if let Some(state) = app_handle.try_state::<AppState>() {
                             state
                                 .controller_count
@@ -491,6 +493,23 @@ pub fn spawn_controller_thread(
                     EventType::ButtonReleased(btn, _) => {
                         if let Some(action) = map_button(btn) {
                             held_actions.remove(&(gamepad_id, action.to_string()));
+                        }
+                    }
+
+                    EventType::AxisChanged(Axis::RightZ, value, _) => {
+                        if !right_z_is_trigger(&gilrs.gamepad(event.id)) {
+                            continue;
+                        }
+                        if trigger_axes.entry(gamepad_id).or_default().update(value) {
+                            log::debug!("Controller input: {gamepad_id} -> rt (trigger axis)");
+                            let _ = app_handle.emit(
+                                "controller_input",
+                                ControllerInputPayload {
+                                    action: "rt".to_string(),
+                                    gamepad_id,
+                                },
+                            );
+                            shared.bump_last_input();
                         }
                     }
 
@@ -581,6 +600,47 @@ pub fn spawn_controller_thread(
     })
 }
 
+/// An analog trigger that arrives as an axis instead of a button.
+///
+/// gilrs only turns the right trigger into `Button::RightTrigger2` for pads
+/// its mapping database knows. Any other pad (an Xbox controller whose
+/// xpadneo version isn't listed, for one) reports it as `Axis::RightZ`, and
+/// the trigger did nothing at all. The range isn't known up front (0..1 or
+/// -1..1 with -1 at rest), so the lowest value seen counts as released.
+#[derive(Debug, Default)]
+struct TriggerAxis {
+    rest: f32,
+    pressed: bool,
+}
+
+impl TriggerAxis {
+    const PRESS: f32 = 0.75;
+    const RELEASE: f32 = 0.5;
+
+    /// Feeds an axis value; true when the trigger just went down.
+    fn update(&mut self, value: f32) -> bool {
+        self.rest = self.rest.min(value);
+        let travel = (value - self.rest) / (1.0 - self.rest).max(f32::EPSILON);
+        if !self.pressed && travel >= Self::PRESS {
+            self.pressed = true;
+            return true;
+        }
+        if self.pressed && travel <= Self::RELEASE {
+            self.pressed = false;
+        }
+        false
+    }
+}
+
+/// Whether `Axis::RightZ` of this pad is a trigger. On unmapped generic pads
+/// the same kernel axis can be the right stick; those have no separate right
+/// stick axis, which is how the two are told apart.
+fn right_z_is_trigger(gamepad: &gilrs::Gamepad<'_>) -> bool {
+    gamepad
+        .axis_code(Axis::RightStickY)
+        .is_some_and(|code| gamepad.deadzone(code).is_some())
+}
+
 fn map_button(btn: Button) -> Option<&'static str> {
     match btn {
         Button::South => Some("a"),
@@ -657,6 +717,33 @@ mod tests {
         assert_eq!(map_button(Button::East), Some("b"));
         assert_eq!(map_button(Button::West), Some("y"));
         assert_eq!(map_button(Button::North), Some("x"));
+    }
+
+    #[test]
+    fn a_trigger_axis_resting_at_minus_one_presses_once_per_pull() {
+        let mut t = TriggerAxis::default();
+        // First movement off the rest position.
+        assert!(!t.update(-0.98));
+        assert!(!t.update(0.0));
+        // 75 % of the way from -0.98 to 1.
+        assert!(t.update(0.6));
+        // Held and pulled further: no repeat.
+        assert!(!t.update(1.0));
+        assert!(!t.update(0.7));
+        // Released, then pulled again.
+        assert!(!t.update(-1.0));
+        assert!(t.update(0.9));
+    }
+
+    #[test]
+    fn a_trigger_axis_resting_at_zero_presses_at_three_quarters() {
+        let mut t = TriggerAxis::default();
+        assert!(!t.update(0.3));
+        assert!(!t.update(0.7));
+        assert!(t.update(0.8));
+        assert!(!t.update(0.6));
+        assert!(!t.update(0.4));
+        assert!(t.update(0.76));
     }
 
     #[test]

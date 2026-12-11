@@ -64,6 +64,9 @@ pub fn spawn(app: tauri::AppHandle, shutdown: Arc<AtomicBool>) {
     let spawned = std::thread::Builder::new()
         .name("share-button".into())
         .spawn(move || {
+            log::info!(
+                "share button: watching for a \"… Controller Keyboard\" input device (xpadneo)"
+            );
             let mut denied: HashSet<PathBuf> = HashSet::new();
             while !shutdown.load(Ordering::Relaxed) {
                 for dev in share_devices(Path::new("/sys/class/input")) {
@@ -108,6 +111,7 @@ fn read_device(
             let mut buf = vec![0u8; std::mem::size_of::<libc::input_event>()];
             while file.read_exact(&mut buf).is_ok() {
                 if parse_event(&buf).is_some_and(is_share_press) {
+                    log::info!("share button: pressed on {}", dev.display());
                     crate::remote::request_screenshot(&app);
                 }
             }
