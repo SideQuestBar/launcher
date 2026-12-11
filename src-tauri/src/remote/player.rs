@@ -518,18 +518,25 @@ impl Players {
         });
     }
 
-    /// Signs the player out on someone else's request (MQTT `cmd/sign_out`):
-    /// the station says "you were signed out" rather than "you are signed
-    /// out". `false` when nobody was signed in.
-    pub fn sign_out_remote(&self) -> bool {
+    /// Signs the player out on someone else's request (MQTT `cmd/sign_out`).
+    /// With `session` - the platform naming the session the player ended on
+    /// the website - only that session is ended, and the station says so;
+    /// without, whoever is signed in is ("you were signed out"). `false` when
+    /// there was nobody to sign out.
+    pub fn sign_out_remote(&self, session: Option<&str>) -> bool {
         let Some((token, session_id)) = self.token() else {
             return false;
         };
-        if !self.end_local(&session_id, "remote") {
+        if session.is_some_and(|wanted| wanted != session_id) {
+            return false;
+        }
+        let reason = if session.is_some() { "web" } else { "remote" };
+        if !self.end_local(&session_id, reason) {
             return false;
         }
         let client = self.client.clone();
-        // The platform only knows the player's own reasons.
+        // The platform only knows the player's own reasons (and has already
+        // ended a session it named: the call is idempotent).
         std::thread::spawn(move || {
             if let Err(e) = client.logout(&token, "user") {
                 log::warn!("remote: sign-out not confirmed by the platform: {e}");

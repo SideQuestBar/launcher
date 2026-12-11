@@ -103,6 +103,18 @@ fn is_only_game_clear_sentinel(s: &str) -> bool {
     )
 }
 
+/// Optional `"sessionId"` of a `sign_out` JSON payload: the one player
+/// session to end (see `Players::sign_out_remote`).
+fn extract_session_id(parsed: &Option<Value>) -> Option<String> {
+    parsed
+        .as_ref()
+        .and_then(|v| v.get("sessionId"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+}
+
 /// The ack of `cmd/sign_out`: `None` with player sign-in off, otherwise
 /// whether somebody was signed in.
 fn sign_out_result(signed_out: Option<bool>) -> (bool, &'static str) {
@@ -440,7 +452,8 @@ pub(super) fn dispatch_action(
         },
         "sign_out" | "player_sign_out" => {
             let (ok, message) = sign_out_result(
-                crate::remote::players(app_handle).map(|players| players.sign_out_remote()),
+                crate::remote::players(app_handle)
+                    .map(|players| players.sign_out_remote(extract_session_id(parsed).as_deref())),
             );
             publish_result(ok, message);
         }
@@ -656,6 +669,19 @@ mod tests {
     }
 
     // ── resolve_action / retained inbound (MQTT-35) ─────────────────────────
+
+    #[test]
+    fn sign_out_may_name_the_session_to_end() {
+        let parsed = |s: &str| serde_json::from_str::<Value>(s).ok();
+        assert_eq!(
+            extract_session_id(&parsed(r#"{"sessionId":"0b5d","requestId":"r"}"#)).as_deref(),
+            Some("0b5d")
+        );
+        assert_eq!(extract_session_id(&parsed(r#"{"requestId":"r"}"#)), None);
+        assert_eq!(extract_session_id(&parsed(r#"{"sessionId":" "}"#)), None);
+        assert_eq!(extract_session_id(&parsed(r#"{"sessionId":7}"#)), None);
+        assert_eq!(extract_session_id(&None), None);
+    }
 
     #[test]
     fn sign_out_acks_say_what_happened() {
