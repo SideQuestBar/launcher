@@ -61,6 +61,10 @@
   transition: transform 380ms var(--ease-out);
 }
 
+/* Selecting a tile must not cost a layout: every tile keeps the unselected
+   box, and only transforms and opacities animate (the compositor's job).
+   The picture is laid out at the selected size and scaled down, so the
+   selected one is drawn 1:1 instead of being a blown-up small raster. */
 .carouselItem {
   position: relative;
   flex: 0 0 auto;
@@ -68,33 +72,70 @@
   height: var(--tile);
   padding: 0;
   border: none;
-  border-radius: var(--radius-lg);
-  overflow: hidden;
-  background: var(--surface);
-  outline: 0.18rem solid transparent;
-  outline-offset: 0.22rem;
-  filter: brightness(0.62) saturate(0.85);
-  transition:
-    width 380ms var(--ease-out),
-    height 380ms var(--ease-out),
-    filter 300ms ease,
-    outline-color 300ms ease,
-    box-shadow 300ms ease;
+  background: none;
+  transition: transform 380ms var(--ease-out);
 }
 
-.carouselItem.selected {
+/* The tiles after the selected one make room for its extra width. */
+.carouselItem.after {
+  transform: translateX(calc(var(--tile-selected) - var(--tile)));
+}
+
+.tile {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  display: block;
   width: var(--tile-selected);
   height: var(--tile-selected);
-  outline-color: #fff;
-  filter: none;
-  box-shadow: 0 1.25rem 3rem rgba(0, 0, 0, 0.6);
+  transform-origin: left bottom;
+  transform: scale(var(--tile-scale));
+  transition: transform 380ms var(--ease-out);
 }
 
-.carouselItem img {
+.carouselItem.selected .tile {
+  transform: none;
+}
+
+.tile img {
+  display: block;
   width: 100%;
   height: 100%;
   object-fit: cover;
-  display: block;
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+}
+
+/* Dims the unselected tiles (instead of a `filter`, which repaints). */
+.tile::before,
+.tile::after {
+  content: "";
+  position: absolute;
+  pointer-events: none;
+  transition: opacity 300ms ease;
+}
+
+.tile::before {
+  inset: 0;
+  border-radius: var(--radius-lg);
+  background: rgba(var(--bg-rgb), 0.4);
+}
+
+/* The selection ring and the drop shadow, faded in as one layer. */
+.tile::after {
+  inset: -0.4rem;
+  border: 0.18rem solid #fff;
+  border-radius: calc(var(--radius-lg) + 0.4rem);
+  box-shadow: 0 1.25rem 3rem rgba(0, 0, 0, 0.6);
+  opacity: 0;
+}
+
+.carouselItem.selected .tile::before {
+  opacity: 0;
+}
+
+.carouselItem.selected .tile::after {
+  opacity: 1;
 }
 
 .favorite {

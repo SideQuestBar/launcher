@@ -34,8 +34,14 @@ export default function CenterPanel() {
   const [state, actions] = useLauncherStore();
   const currentGame = actions.currentGame;
   let scrollRef: HTMLDivElement | undefined;
+  // Whether the description left the top. Assigning `scrollTop` makes the
+  // engine lay the page out on the spot, so it is only done when needed
+  // instead of on every step through the carousel.
+  let scrolled = false;
   const setScrollRef = (el: HTMLDivElement) => {
     scrollRef = el;
+    scrolled = false;
+    el.addEventListener('scroll', () => (scrolled = true), { passive: true });
     registerPanelScroller(el);
   };
   onCleanup(() => registerPanelScroller(null));
@@ -47,7 +53,9 @@ export default function CenterPanel() {
     on(
       () => currentGame()?.id,
       () => {
-        if (scrollRef) scrollRef.scrollTop = 0;
+        if (!scrollRef || !scrolled) return;
+        scrollRef.scrollTop = 0;
+        scrolled = false;
       },
     ),
   );

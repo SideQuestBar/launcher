@@ -420,6 +420,13 @@ pub(super) fn dispatch_action(
                 ),
             );
         }
+        "notify" => match crate::toast::Toast::from_command(raw_payload, parsed) {
+            Ok(toast) => {
+                crate::toast::show(&toast);
+                publish_result(true, "notification shown");
+            }
+            Err(e) => publish_result(false, &e),
+        },
         "easter_egg" => {
             // `ok` means "event dispatched to the frontend", not "overlay
             // opened" - the frontend gates it (playing / locked / …).

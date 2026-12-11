@@ -291,6 +291,14 @@ impl Players {
         }
     }
 
+    /// Reloads the signed-in player's state (favourites, stats) now rather
+    /// than at the next heartbeat.
+    pub fn refresh(&self) {
+        if self.signed_in() {
+            self.send(Cmd::Refresh(false));
+        }
+    }
+
     fn send(&self, cmd: Cmd) {
         if let Some(tx) = lock_or_recover(&self.tx).as_ref() {
             let _ = tx.send(cmd);
@@ -576,13 +584,14 @@ impl Players {
         self.saves.finish(game);
     }
 
-    /// Takes a screenshot of `game` in the background when a player is signed
-    /// in; `on_saved` runs once it is queued (feedback for the player).
-    pub fn screenshot(self: &Arc<Self>, game: &str, on_saved: Box<dyn FnOnce() + Send>) {
-        let Some(session_id) = self.session_id() else {
-            log::debug!("remote: screenshot ignored - nobody is signed in");
-            return;
-        };
+    /// The screenshot button was pressed during `game`. With a player signed
+    /// in, takes the screenshot in the background and queues it for their
+    /// profile; `done` is told how it went (feedback for the player).
+    pub fn screenshot(
+        self: &Arc<Self>,
+        game: &str,
+        done: Box<dyn FnOnce(ScreenshotOutcome) + Send>,
+    ) {
         {
             let mut last = lock_or_recover(&self.last_screenshot);
             if last.is_some_and(|t| t.elapsed() < SCREENSHOT_DEBOUNCE) {
@@ -590,9 +599,19 @@ impl Players {
             }
             *last = Some(Instant::now());
         }
+        // A screenshot belongs to a profile: without one nothing is captured.
+        let Some(session_id) = self.session_id() else {
+            log::info!("remote: screenshot not taken - nobody is signed in");
+            done(ScreenshotOutcome::SignInNeeded);
+            return;
+        };
         let me = Arc::clone(self);
         let game = game.to_string();
         std::thread::spawn(move || {
+            // The toast of the previous screenshot must not be in this one.
+            if crate::toast::dismiss() {
+                std::thread::sleep(crate::toast::DISMISS_SETTLE);
+            }
             let taken_at = now_iso();
             let file = match super::screenshots::capture(
                 &me.cfg.screenshot_command,
@@ -601,25 +620,41 @@ impl Players {
                 Ok(f) => f,
                 Err(e) => {
                     log::warn!("remote: screenshot failed: {e}");
+                    done(ScreenshotOutcome::Failed);
                     return;
                 }
             };
+            // The capture moves into the upload queue: keep a copy to show.
+            let preview = crate::toast::preview_path();
+            let preview = std::fs::copy(&file, &preview).is_ok().then_some(preview);
             match me
                 .uploads
                 .enqueue_screenshot(&file, &session_id, &game, taken_at)
             {
                 Ok(()) => {
                     log::info!("remote: screenshot of '{game}' taken");
-                    on_saved();
+                    done(ScreenshotOutcome::Saved(preview));
                 }
                 Err(e) => {
                     log::warn!("remote: {e}");
                     // Not queued: nothing else would ever remove it.
                     let _ = std::fs::remove_file(&file);
+                    done(ScreenshotOutcome::Failed);
                 }
             }
         });
     }
+}
+
+/// How a press of the screenshot button ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ScreenshotOutcome {
+    /// Queued for the player's profile; a copy of the picture, to show.
+    Saved(Option<std::path::PathBuf>),
+    /// Nobody is signed in: nothing was captured.
+    SignInNeeded,
+    /// The capture command failed, or the upload queue is full.
+    Failed,
 }
 
 #[cfg(test)]

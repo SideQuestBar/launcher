@@ -40,6 +40,7 @@
      --tile to --tile-selected. */
   --tile: 9.5rem;
   --tile-selected: 12.5rem;
+  --tile-scale: 0.76; /* --tile / --tile-selected */
   --tile-gap: 0.9rem;
 
   /* User-tunable UI scale (ui.uiScale in config.yaml). 1.0 = default; bumped

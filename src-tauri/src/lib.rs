@@ -35,6 +35,7 @@ pub mod proc;
 pub mod remote;
 mod share_button;
 pub mod steam;
+mod toast;
 mod types;
 mod updater;
 mod util;
@@ -401,6 +402,11 @@ pub struct AppState {
 }
 
 pub fn run() {
+    // Started as the toast helper (toast.rs): draw it and leave.
+    if let Some(code) = toast::run_from_args(std::env::args().skip(1)) {
+        std::process::exit(code);
+    }
+
     #[cfg(target_os = "linux")]
     unsafe {
         std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");

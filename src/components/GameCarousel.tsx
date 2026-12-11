@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { Star } from 'lucide-solid';
-import { createMemo, For, Show } from 'solid-js';
+import { createMemo, createSelector, For, Show } from 'solid-js';
 import { useLauncherStore } from '../store';
 import ControlHint from './ControlHint';
 import s from './GameCarousel.module.css';
@@ -10,6 +10,9 @@ export default function GameCarousel() {
   const filteredGames = actions.filteredGames;
   const isFavorite = (id: string) =>
     state.player.info !== null && state.player.favorites.includes(id);
+
+  // Only the two tiles whose selection changed re-run, not the whole row.
+  const isSelected = createSelector(() => state.selectedGameIndex);
 
   // Every tile before the selected one has the unselected width, so the
   // offset that parks the selected tile on the page margin is a plain multiple.
@@ -65,20 +68,26 @@ export default function GameCarousel() {
                 <button
                   type="button"
                   class={s.carouselItem}
-                  classList={{ [s.selected]: i() === state.selectedGameIndex }}
+                  classList={{
+                    [s.selected]: isSelected(i()),
+                    [s.after]: i() > state.selectedGameIndex,
+                  }}
                   onClick={() => actions.setSelectedGameIndex(i())}
                   aria-label={game.title}
                 >
-                  <img
-                    src={game.coverUrl ?? '/default-cover.png'}
-                    alt={game.title}
-                    loading="lazy"
-                  />
-                  <Show when={isFavorite(game.id)}>
-                    <span class={s.favorite} data-testid="carousel-favorite">
-                      <Star size={16} fill="currentColor" />
-                    </span>
-                  </Show>
+                  <span class={s.tile}>
+                    <img
+                      src={game.coverUrl ?? '/default-cover.png'}
+                      alt={game.title}
+                      loading="lazy"
+                      decoding="async"
+                    />
+                    <Show when={isFavorite(game.id)}>
+                      <span class={s.favorite} data-testid="carousel-favorite">
+                        <Star size={16} fill="currentColor" />
+                      </span>
+                    </Show>
+                  </span>
                 </button>
               )}
             </For>

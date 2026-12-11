@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { createEffect, createSignal, onCleanup, untrack } from 'solid-js';
+import { createEffect, createSignal, on, onCleanup, untrack } from 'solid-js';
 import s from './Background.module.css';
 
 interface Props {
@@ -18,32 +18,69 @@ function cssUrl(url: string): string {
   return `url("${escaped}")`;
 }
 
+/**
+ * How long the selection has to rest before its picture is loaded. Scrolling
+ * through the carousel changes the url on every step; decoding a full-screen
+ * image for each one is what makes the scroll stutter.
+ */
+export const SETTLE_MS = 120;
+
+/** Resolves once `url` is decoded (or failed to), off the main thread where the engine can. */
+function decoded(url: string): { image: HTMLImageElement | null; ready: Promise<unknown> } {
+  if (!url) return { image: null, ready: Promise.resolve() };
+  const image = new Image();
+  image.src = url;
+  const ready =
+    typeof image.decode === 'function' ? image.decode().catch(() => undefined) : Promise.resolve();
+  return { image, ready };
+}
+
 export default function Background(props: Props) {
   const [layerA, setLayerA] = createSignal(props.url);
   const [layerB, setLayerB] = createSignal('');
   const [activeLayer, setActiveLayer] = createSignal<'a' | 'b'>('a');
 
+  let settleTimer: ReturnType<typeof setTimeout> | undefined;
   let pendingRaf: number | null = null;
-  createEffect(() => {
-    const newUrl = props.url;
-    if (pendingRaf !== null) cancelAnimationFrame(pendingRaf);
-    if (untrack(activeLayer) === 'a') {
-      setLayerB(newUrl);
-      pendingRaf = requestAnimationFrame(() => {
+  let request = 0;
+  // Keeps the shown picture's decoded pixels alive: the fade starts from a
+  // bitmap that is ready instead of decoding it on the first painted frame.
+  const shown: { image: HTMLImageElement | null } = { image: null };
+
+  const show = (url: string, image: HTMLImageElement | null) => {
+    shown.image = image;
+    const next = untrack(activeLayer) === 'a' ? 'b' : 'a';
+    (next === 'a' ? setLayerA : setLayerB)(url);
+    pendingRaf = requestAnimationFrame(() => {
+      pendingRaf = null;
+      setActiveLayer(next);
+    });
+  };
+
+  createEffect(
+    on(
+      () => props.url,
+      (url) => {
+        const mine = ++request;
+        clearTimeout(settleTimer);
+        if (pendingRaf !== null) cancelAnimationFrame(pendingRaf);
         pendingRaf = null;
-        setActiveLayer('b');
-      });
-    } else {
-      setLayerA(newUrl);
-      pendingRaf = requestAnimationFrame(() => {
-        pendingRaf = null;
-        setActiveLayer('a');
-      });
-    }
-  });
+        settleTimer = setTimeout(() => {
+          const { image, ready } = decoded(url);
+          void ready.then(() => {
+            if (mine === request) show(url, image);
+          });
+        }, SETTLE_MS);
+      },
+      { defer: true },
+    ),
+  );
 
   onCleanup(() => {
+    request++;
+    clearTimeout(settleTimer);
     if (pendingRaf !== null) cancelAnimationFrame(pendingRaf);
+    shown.image = null;
   });
 
   return (

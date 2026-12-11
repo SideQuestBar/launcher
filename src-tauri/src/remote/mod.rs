@@ -312,12 +312,14 @@ impl Remote {
             }),
         ));
         incidents::install(&incidents);
+        let players = start_players(&boot, player_hooks);
+        let worker_players = players.clone();
         let remote = Arc::new(Remote {
             tx: Mutex::new(tx),
             tracker: SessionTracker::new(applied_revision.clone()),
             outbox: Arc::clone(&outbox),
             incidents,
-            players: start_players(&boot, player_hooks),
+            players,
         });
 
         let interval = match boot.cfg.sync_interval_mins {
@@ -386,6 +388,7 @@ impl Remote {
                     outbox,
                     incident_outbox,
                     status_failing: false,
+                    players: worker_players,
                 }
                 .run(rx);
             });
@@ -498,6 +501,9 @@ struct Worker {
     outbox: Arc<Outbox>,
     incident_outbox: Arc<incidents::Outbox>,
     status_failing: bool,
+    /// Told when sessions reached the platform: the signed-in player's
+    /// stats changed.
+    players: Option<Arc<Players>>,
 }
 
 impl Worker {
@@ -669,14 +675,21 @@ impl Worker {
 
     /// Uploads the outbox in batches until it is empty or a request fails.
     fn flush_sessions(&mut self) -> Result<(), String> {
+        let mut uploaded = false;
         loop {
             let batch = self
                 .outbox
                 .pending(MAX_BATCH)
                 .map_err(|e| format!("cannot read the outbox: {e}"))?;
             if batch.is_empty() {
+                // The account panel shows the game just played without
+                // waiting for the next heartbeat.
+                if let (true, Some(players)) = (uploaded, &self.players) {
+                    players.refresh();
+                }
                 return Ok(());
             }
+            uploaded = true;
             let batch: Vec<SessionRecord> = batch.into_iter().map(clamp_session).collect();
             match self.client.post_sessions(&batch) {
                 Ok(_) => self.ack(&batch)?,
@@ -836,11 +849,15 @@ pub fn players(app: &tauri::AppHandle) -> Option<Arc<Players>> {
     out
 }
 
-/// The screenshot button (controller Share, Print key): only acts while a
-/// player is signed in and a game is running.
+/// The screenshot button (controller Share, Print key) while a game is
+/// running: a signed-in player gets the screenshot on their profile, anyone
+/// else is told to sign in. Either way a toast over the game says so. Does
+/// nothing with player sign-in off.
 pub fn request_screenshot(app: &tauri::AppHandle) {
+    use player::ScreenshotOutcome;
     with_remote(app, |state, remote| {
         let Some(players) = remote.players() else {
+            log::debug!("remote: screenshot ignored - player sign-in is off");
             return;
         };
         if !state.game_process.is_running() {
@@ -851,9 +868,22 @@ pub fn request_screenshot(app: &tauri::AppHandle) {
             return;
         };
         let pulse = Arc::clone(&state.feedback_pulse);
+        let language = state.ui_config.language.clone();
         players.screenshot(
             &game,
-            Box::new(move || pulse.store(true, Ordering::Relaxed)),
+            Box::new(move |outcome| {
+                use crate::toast::{Message, Toast};
+                let (message, image) = match outcome {
+                    ScreenshotOutcome::Saved(preview) => {
+                        pulse.store(true, Ordering::Relaxed);
+                        (Message::ScreenshotSaved, preview)
+                    }
+                    ScreenshotOutcome::SignInNeeded => (Message::ScreenshotSignIn, None),
+                    ScreenshotOutcome::Failed => (Message::ScreenshotFailed, None),
+                };
+                let (title, body) = crate::toast::text(message, &language);
+                crate::toast::show(&Toast::new(title, body).with_image(image));
+            }),
         );
     });
 }
