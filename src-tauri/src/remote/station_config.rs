@@ -446,6 +446,136 @@ remote:
         assert_eq!(sync.status().error, None);
     }
 
+    /// A config exactly as the platform's Config tab saves it (every section,
+    /// its key names): the launcher must be able to load the merge.
+    const FROM_PLATFORM: &str = r#"{
+  "revision": "ccc542f275b5be47",
+  "config": {
+    "mqtt": {
+      "host": "10.0.0.2",
+      "port": 1883,
+      "password": "hunter2",
+      "machine_id": "cab-verify",
+      "topic_prefix": "gamestation",
+      "qos": 1,
+      "discovery": false,
+      "discovery_prefix": "homeassistant",
+      "allow_system_actions": true
+    },
+    "runners": {
+      "proton": {
+        "steamRoot": "~/.steam/root",
+        "version": "Proton - Experimental",
+        "prefixRoot": "~/.proton"
+      },
+      "pcsx2": {
+        "appImage": "pcsx2-qt",
+        "defaultArgs": [
+          "-bigpicture",
+          "-fullscreen"
+        ],
+        "settingsIni": "~/.config/PCSX2/inis/PCSX2.ini"
+      },
+      "duckstation": {
+        "appImage": "duckstation-qt",
+        "defaultArgs": [
+          "-batch",
+          "-fullscreen"
+        ],
+        "settingsIni": "~/.local/share/duckstation/settings.ini"
+      }
+    },
+    "ui": {
+      "language": "fr",
+      "allowVolumeControl": true,
+      "allowRestart": true,
+      "allowRestartLauncher": true,
+      "allowShutdown": true,
+      "enableProfiles": false,
+      "showClock": true,
+      "timeFormat": "24h",
+      "uiScale": 1,
+      "launchDelaySecs": 5,
+      "enablePlaytimeTracking": false,
+      "idleMode": {
+        "idleTimeoutSecs": 0,
+        "startDelaySecs": 0,
+        "slideDurationSecs": 30,
+        "bottomLabel": "",
+        "autoCloseCountdownSecs": 120,
+        "postLaunchGraceSecs": 300
+      },
+      "inGameMenu": {
+        "showSettings": true,
+        "showHelp": true,
+        "showAboutGame": true
+      },
+      "notch": {
+        "text": "SideQuest"
+      }
+    },
+    "logging": {
+      "level": "info",
+      "retentionDays": 7
+    },
+    "controller": {
+      "deadzone": 0.2,
+      "vibration": true
+    },
+    "updater": {
+      "enabled": false,
+      "channel": "stable",
+      "checkDelaySecs": 30
+    },
+    "autostart": {
+      "enabled": false,
+      "args": []
+    },
+    "remote": {
+      "syncIntervalMins": 15,
+      "metricsIntervalSecs": 30,
+      "player": {
+        "enabled": true,
+        "idleSignOutSecs": 300,
+        "screenshotCommand": [
+          "spectacle",
+          "--background",
+          "--nonotify",
+          "--fullscreen",
+          "--output",
+          "{file}"
+        ],
+        "shareButton": true,
+        "cloudSaves": true
+      }
+    }
+  }
+}"#;
+
+    #[test]
+    fn a_config_saved_on_the_platform_loads() {
+        let managed: ManagedConfig = serde_json::from_str(FROM_PLATFORM).unwrap();
+        let root = merge(serde_norway::from_str(LOCAL).unwrap(), &managed.config).unwrap();
+        let cfg: LauncherConfig = serde_norway::from_value(Yaml::Mapping(root)).unwrap();
+        assert_eq!(cfg.ui.language, "fr");
+        assert_eq!(
+            cfg.ui.notch.and_then(|n| n.text).as_deref(),
+            Some("SideQuest")
+        );
+        let mqtt = cfg.mqtt.expect("mqtt");
+        assert_eq!(mqtt.machine_id.as_deref(), Some("cab-verify"));
+        assert!(mqtt.allow_system_actions);
+        assert_eq!(mqtt.password.as_deref(), Some("hunter2"));
+        assert_eq!(
+            cfg.runners.pcsx2.default_args,
+            ["-bigpicture", "-fullscreen"]
+        );
+        assert!(cfg.remote.player.enabled);
+        assert_eq!(cfg.remote.player.screenshot_command[0], "spectacle");
+        assert_eq!(cfg.remote.token, "sls_secret");
+        assert_eq!(cfg.categories.len(), 1);
+    }
+
     #[test]
     fn managed_config_parses_the_protocol_example() {
         let managed: ManagedConfig = serde_json::from_str(
