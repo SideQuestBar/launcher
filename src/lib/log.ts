@@ -45,11 +45,29 @@ export const log = {
 };
 
 /**
+ * What a rejection says. Tauri commands reject with a `LauncherError`
+ * (`{ kind, message? }`), not an `Error`: `String()` of it is "[object Object]".
+ */
+function describe(err: unknown): string {
+  if (err instanceof Error) return err.message;
+  if (typeof err === 'object' && err !== null) {
+    const { kind, message } = err as { kind?: unknown; message?: unknown };
+    const parts = [kind, message].filter((p) => typeof p === 'string' && p);
+    if (parts.length) return parts.join(': ');
+    try {
+      return JSON.stringify(err);
+    } catch {
+      // Circular: fall through.
+    }
+  }
+  return String(err);
+}
+
+/**
  * Convenience for the `.catch(err => log.error('… failed:', err))` idiom
- * that's repeated across the codebase. Logs `prefix` along with the error's
- * message, falling back to `String(err)` when it isn't an Error instance.
+ * that's repeated across the codebase. Logs `prefix` along with what the
+ * error says (see `describe`).
  */
 export function logError(prefix: string, err: unknown): void {
-  const detail = err instanceof Error ? `${err.message}` : String(err);
-  log.error(`${prefix}: ${detail}`);
+  log.error(`${prefix}: ${describe(err)}`);
 }

@@ -48,12 +48,19 @@ describe('frontend log facade', () => {
     expect(errorSpy).toHaveBeenCalledWith('boom: out of cheese');
   });
 
-  it('logError stringifies non-Error rejections', async () => {
+  it('logError names the kind and message of a command error', async () => {
+    const { logError } = await import('./log');
+    logError('launch_game failed', { kind: 'gameNotFound', message: 'celeste' });
+    logError('launch_game failed', { kind: 'alreadyRunning' });
+    expect(errorSpy).toHaveBeenNthCalledWith(1, 'launch_game failed: gameNotFound: celeste');
+    expect(errorSpy).toHaveBeenNthCalledWith(2, 'launch_game failed: alreadyRunning');
+  });
+
+  it('logError never logs "[object Object]"', async () => {
     const { logError } = await import('./log');
     logError('boom', { code: 42 });
-    // Object → "[object Object]" via String() - we just want to ensure
-    // the prefix and a SOME-detail are present, not the exact object shape.
-    expect(errorSpy).toHaveBeenCalledTimes(1);
-    expect((errorSpy.mock.calls[0]?.[0] ?? '') as string).toMatch(/^boom: /);
+    logError('boom', 'plain');
+    expect(errorSpy).toHaveBeenNthCalledWith(1, 'boom: {"code":42}');
+    expect(errorSpy).toHaveBeenNthCalledWith(2, 'boom: plain');
   });
 });
