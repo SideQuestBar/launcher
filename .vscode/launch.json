@@ -15,7 +15,6 @@
       "args": [],
       "cwd": "${workspaceFolder}",
       "env": {
-        "WEBKIT_DISABLE_DMABUF_RENDERER": "1",
         "RUST_LOG": "info"
       },
       "preLaunchTask": "ui-dev-server"

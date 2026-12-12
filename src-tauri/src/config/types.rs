@@ -311,6 +311,12 @@ pub struct UiConfig {
     /// Show per-game playtime totals in the info panel. Persistence always happens; this only toggles the UI. Default: false.
     #[serde(default = "default_false")]
     pub enable_playtime_tracking: bool,
+    /// Draw the launcher on the CPU instead of the GPU
+    /// (`WEBKIT_DISABLE_DMABUF_RENDERER=1`). Only for a machine whose GPU
+    /// driver leaves the launcher window blank: animations stutter in this
+    /// mode. Read before the webview exists (`read_early_peek`). Default: false.
+    #[serde(default = "default_false")]
+    pub software_rendering: bool,
     /// Optional kiosk-style idle game slideshow. See `IdleModeConfig`.
     #[serde(default)]
     pub idle_mode: IdleModeConfig,
@@ -337,6 +343,7 @@ impl Default for UiConfig {
             ui_scale: default_ui_scale(),
             launch_delay_secs: default_launch_delay_secs(),
             enable_playtime_tracking: false,
+            software_rendering: false,
             idle_mode: IdleModeConfig::default(),
             notch: None,
         }

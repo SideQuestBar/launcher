@@ -153,6 +153,8 @@ runners:
 #   uiScale: 1.0                   # global UI scale multiplier (clamped 0.5–2.0). Lower = smaller; default 1.0
 #   launchDelaySecs: 5             # countdown before launch in seconds (0 to disable)
 #   enablePlaytimeTracking: false  # show per-game total playtime in the info panel
+#   softwareRendering: false       # draw the UI on the CPU instead of the GPU. Only if the launcher window stays blank
+#                                  # with your GPU driver: animations stutter in this mode. Applied at the next start
 #   inGameMenu:                    # per-section toggles for the in-game (Guide-button) menu
 #     showSettings: true             # show the "Settings" entry (default true)
 #     showHelp: true                 # show the "Help" entry (default true)

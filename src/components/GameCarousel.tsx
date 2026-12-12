@@ -2,6 +2,7 @@
 import { Star } from 'lucide-solid';
 import { createMemo, createSelector, For, Show } from 'solid-js';
 import { useCarouselWindow } from '../hooks/useCarouselWindow';
+import { tileImageUrl } from '../lib/media';
 import { useLauncherStore } from '../store';
 import ControlHint from './ControlHint';
 import s from './GameCarousel.module.css';
@@ -81,7 +82,7 @@ export default function GameCarousel() {
                 >
                   <span class={s.tile}>
                     <img
-                      src={game.coverUrl ?? '/default-cover.png'}
+                      src={game.coverUrl ? tileImageUrl(game.coverUrl) : '/default-cover.png'}
                       alt={game.title}
                       loading="lazy"
                       decoding="async"

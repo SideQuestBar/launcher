@@ -9,6 +9,8 @@ import {
   resolveAssetUrl,
   resolveGameAssetUrls,
   resolveUiConfigAssetUrls,
+  TILE_THUMBNAIL_PX,
+  tileImageUrl,
 } from './media';
 
 describe('classifyMedia', () => {
@@ -141,5 +143,27 @@ describe('resolveUiConfigAssetUrls', () => {
     const cfg = { ...DEFAULT_UI_CONFIG, notch: { image: 'app-asset://logo.png' } };
     expect(resolveUiConfigAssetUrls(cfg, false)).toBe(cfg);
     expect(resolveUiConfigAssetUrls(DEFAULT_UI_CONFIG, true)).toBe(DEFAULT_UI_CONFIG);
+  });
+});
+
+describe('tileImageUrl', () => {
+  it('asks the game-asset handler for a tile-sized copy', () => {
+    expect(tileImageUrl('game-asset://games/celeste/cover.jpg')).toBe(
+      `game-asset://games/celeste/cover.jpg?thumb=${TILE_THUMBNAIL_PX}`,
+    );
+    expect(tileImageUrl('GAME-ASSET://games/celeste/launch/1.png?v=2')).toBe(
+      `GAME-ASSET://games/celeste/launch/1.png?v=2&thumb=${TILE_THUMBNAIL_PX}`,
+    );
+  });
+
+  it('leaves every other URL alone: nothing else can scale it', () => {
+    for (const url of [
+      '/__app-data/games/celeste/cover.jpg',
+      'https://example.com/cover.jpg',
+      'app-asset://logo.png',
+      '/default-cover.png',
+    ]) {
+      expect(tileImageUrl(url)).toBe(url);
+    }
   });
 });

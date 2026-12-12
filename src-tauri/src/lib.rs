@@ -36,6 +36,7 @@ pub mod proc;
 pub mod remote;
 mod share_button;
 pub mod steam;
+mod thumbnails;
 mod toast;
 mod types;
 mod updater;
@@ -129,10 +130,16 @@ fn serve_app_data_file(
         return empty(403);
     }
 
+    // Only package images have thumbnails (the carousel and launch tiles).
+    let mut thumbnail: Option<(PathBuf, u32)> = None;
     let (base, file_path) = match root {
         AssetRoot::Games => {
             let games_dir = match app.try_state::<AppState>() {
-                Some(state) => state.games_dir.clone(),
+                Some(state) => {
+                    thumbnail = thumbnails::requested_size(uri.query())
+                        .map(|size| (thumbnails::cache_dir(&state.app_data_dir), size));
+                    state.games_dir.clone()
+                }
                 None => {
                     log::warn!("asset scheme: request before the launcher finished booting");
                     return empty(503);
@@ -204,7 +211,7 @@ fn serve_app_data_file(
         return empty(403);
     }
 
-    match file.metadata() {
+    let metadata = match file.metadata() {
         Ok(m) if m.is_dir() => {
             log::warn!(
                 "asset scheme: refusing to serve directory {:?} (request URI: {})",
@@ -213,12 +220,12 @@ fn serve_app_data_file(
             );
             return empty(404);
         }
-        Ok(_) => {}
+        Ok(m) => m,
         Err(e) => {
             log::warn!("asset scheme: failed to stat {:?}: {}", canon_path, e);
             return empty(500);
         }
-    }
+    };
 
     // Media-extension allowlist doubling as the mime map. Defence in depth:
     // the appdata root also holds config.yaml (potentially with MQTT
@@ -242,6 +249,12 @@ fn serve_app_data_file(
         log::warn!("asset scheme: failed to read {:?}: {}", canon_path, e);
         return empty(404);
     }
+    let (mime_type, content) = match thumbnail
+        .and_then(|(dir, size)| thumbnails::get(&dir, &canon_path, &metadata, &content, size))
+    {
+        Some(thumbnail) => (thumbnail.mime, thumbnail.bytes),
+        None => (mime_type, content),
+    };
     tauri::http::Response::builder()
         .header("Content-Type", mime_type)
         // SVG is in the allowlist, and an SVG can carry <script>. It can't
@@ -408,11 +421,6 @@ pub fn run() {
         std::process::exit(code);
     }
 
-    #[cfg(target_os = "linux")]
-    unsafe {
-        std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
-    }
-
     // CLI args are parsed up-front so `--log-level` is honoured even if
     // anything that follows panics. The full logger plugin is wired into the
     // Tauri builder a few lines below; we peek the level/file from config
@@ -433,6 +441,16 @@ pub fn run() {
         config::resolve_config_path(&early_app_data_dir, config_override.as_deref());
 
     let peek = config::read_early_peek(&early_config_path);
+    // Without its DMA-BUF renderer WebKitGTK draws and composites the whole
+    // page on the CPU, which cannot hold 60 fps: opt-in only, for machines
+    // whose GPU driver leaves the window blank. Set before the webview (and
+    // any thread) exists.
+    #[cfg(target_os = "linux")]
+    if peek.software_rendering {
+        unsafe {
+            std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
+        }
+    }
     let pre_log_level = peek.log_level.unwrap_or_else(|| "info".to_string());
     let pre_log_file = peek.log_file;
     let pre_log_retention = peek.log_retention_days;
@@ -484,10 +502,23 @@ pub fn run() {
             )
             .build(),
         )
-        .register_uri_scheme_protocol("game-asset", |ctx, request| {
+        .register_asynchronous_uri_scheme_protocol("game-asset", |ctx, request, responder| {
             // Resolves under the games directory. Used for per-game
-            // assets (covers, logos, screenshots, …).
-            serve_app_data_file(ctx.app_handle(), request, AssetRoot::Games)
+            // assets (covers, logos, screenshots, …). A thumbnail may have
+            // to be made first (decode + scale a large image), which must
+            // not hold up the main thread the window is drawn on.
+            if thumbnails::requested_size(request.uri().query()).is_some() {
+                let app = ctx.app_handle().clone();
+                std::thread::spawn(move || {
+                    responder.respond(serve_app_data_file(&app, request, AssetRoot::Games));
+                });
+            } else {
+                responder.respond(serve_app_data_file(
+                    ctx.app_handle(),
+                    request,
+                    AssetRoot::Games,
+                ));
+            }
         })
         .register_uri_scheme_protocol("app-asset", |ctx, request| {
             // Resolves under <appDataDir>/<path>. Used for launcher-wide

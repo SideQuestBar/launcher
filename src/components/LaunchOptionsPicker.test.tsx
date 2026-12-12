@@ -69,13 +69,13 @@ describe('LaunchOptionsPicker', () => {
     ).toBeInTheDocument();
   });
 
-  it('uses the launch image, falling back to the cover', () => {
+  it('uses a tile-sized copy of the launch image, falling back to the cover', () => {
     const { container } = render(() => <Picker game={game()} />);
     const srcs = [...container.querySelectorAll('img')].map((i) => i.getAttribute('src'));
     expect(srcs).toEqual([
-      'game-asset://games/tf/launch/1.jpg',
-      'game-asset://games/tf/cover.jpg',
-      'game-asset://games/tf/cover.jpg',
+      'game-asset://games/tf/launch/1.jpg?thumb=512',
+      'game-asset://games/tf/cover.jpg?thumb=512',
+      'game-asset://games/tf/cover.jpg?thumb=512',
     ]);
   });
 

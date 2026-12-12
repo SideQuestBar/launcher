@@ -3,6 +3,7 @@ import { createMemo, For, Show } from 'solid-js';
 import { useCarouselWindow } from '../hooks/useCarouselWindow';
 import { locale, t } from '../i18n';
 import type { LaunchTile } from '../lib/launchTiles';
+import { tileImageUrl } from '../lib/media';
 import type { Game, LaunchOption } from '../types';
 import s from './LaunchOptionsPicker.module.css';
 
@@ -80,7 +81,7 @@ export default function LaunchOptionsPicker(props: Props) {
                     </span>
                   }
                 >
-                  {(src) => <img src={src()} alt="" loading="lazy" />}
+                  {(src) => <img src={tileImageUrl(src())} alt="" loading="lazy" />}
                 </Show>
                 <span class={s.tileLabel}>
                   {launchTileLabel(tile)}

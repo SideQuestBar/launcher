@@ -313,6 +313,7 @@ ui:
   uiScale: 1.0                  # global UI scale multiplier (clamped 0.5–2.0)
   launchDelaySecs: 5            # countdown seconds before launch (0 to disable)
   enablePlaytimeTracking: false # display per-game playtime totals
+  softwareRendering: false      # draw the UI on the CPU (only if the window stays blank)
   inGameMenu:                   # per-entry toggles for the in-game (Guide) menu
     showSettings: true
     showHelp: true
@@ -342,6 +343,7 @@ ui:
 | `uiScale` | number | `1.0` | Global UI scale multiplier, clamped to `0.5`–`2.0`. Lower = smaller. |
 | `launchDelaySecs` | integer | `5` | Seconds to count down before launching. Set to `0` to launch immediately. |
 | `enablePlaytimeTracking` | boolean | `false` | Show the per-game total playtime in the **carousel info panel**. The in-game menu always shows the live playtime regardless of this flag - it is the user's single trustworthy "how long have I been playing?" surface. Persistence is unconditional; this only toggles the carousel display. |
+| `softwareRendering` | boolean | `false` | Draw the launcher on the CPU instead of the GPU (sets `WEBKIT_DISABLE_DMABUF_RENDERER=1` for the webview). Only turn it on if the launcher window stays blank with your GPU driver: the UI cannot hold 60 fps in this mode. Applied at the next launcher start. |
 | `inGameMenu` | object | all `true` | Per-entry visibility flags for the in-game menu. See [In-game menu](#in-game-menu) below. |
 | `notch` | object | _absent_ | Branding pill at the top of the screen. See [Top notch](#top-notch) below. |
 | `idleMode` | object | _disabled_ | Idle-mode game slideshow config. See [Idle mode](#idle-mode) below. |

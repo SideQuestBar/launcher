@@ -187,6 +187,8 @@ export interface UiConfig {
   uiScale: number;
   launchDelaySecs: number;
   enablePlaytimeTracking: boolean;
+  /** Backend-only: draw on the CPU (read before the webview exists). */
+  softwareRendering: boolean;
   idleMode: IdleModeConfig;
   inGameMenu: InGameMenuConfig;
   notch: NotchConfig | null;
@@ -209,6 +211,7 @@ export const DEFAULT_UI_CONFIG: UiConfig = {
   uiScale: 1,
   launchDelaySecs: 5,
   enablePlaytimeTracking: false,
+  softwareRendering: false,
   idleMode: {
     idleTimeoutSecs: 0,
     startDelaySecs: 0,

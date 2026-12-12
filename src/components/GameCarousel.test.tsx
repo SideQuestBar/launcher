@@ -95,6 +95,21 @@ describe('GameCarousel', () => {
     expect(getAllByRole('button')).toHaveLength(4);
   });
 
+  // Full-size covers decoded while a tile scrolls in drop frames.
+  it('shows a tile-sized copy of a package cover', () => {
+    const withCover = games().map((g) =>
+      g.id === 'celeste' ? { ...g, coverUrl: 'game-asset://games/celeste/cover.jpg' } : g,
+    );
+    const { getByRole } = renderWithStore(
+      () => <GameCarousel />,
+      (a) => a.setData(withCover, categories()),
+    );
+    const src = (name: string) =>
+      getByRole('button', { name }).querySelector('img')?.getAttribute('src');
+    expect(src('Celeste')).toBe('game-asset://games/celeste/cover.jpg?thumb=512');
+    expect(src('Pico Park')).toBe('/default-cover.png');
+  });
+
   it('marks the selected category tab as pressed', () => {
     const { getByRole } = renderWithStore(
       () => <GameCarousel />,

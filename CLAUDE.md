@@ -134,6 +134,7 @@ The two automated layers are Rust (`cargo test`) and the Vitest frontend suite (
 | `remote/incidents.rs` | What went wrong, for the platform (`POST /incidents`, durable `incidents.jsonl`): failed launches (`on_launch_failed`), game exits that look like failures (`on_game_exit` → `classify_exit`: signal, non-zero code, closed within 10 s; never a launcher-requested stop) with the game's last output (`OutputTail`), and every `log::error!` / panic of the launcher (`log_target`, rate-limited). Code on that path must not log at error level |
 | `remote/screenshots.rs` | Runs `remote.player.screenshotCommand` (Spectacle by default) into a JPEG |
 | `share_button.rs` | Reads the xpadneo "<controller> Keyboard" evdev device (Share = `KEY_F12`) as the screenshot button; only with player sign-in on. Print Screen arrives as `--screenshot` through the single-instance plugin |
+| `thumbnails.rs` | Tile-sized copies of package images for `game-asset://…?thumb=<px>` (the carousel and launch tiles): made once with gdk-pixbuf, cached in `<appdata>/cache/thumbnails/`. Full-size covers decoded while a tile scrolls in drop frames |
 | `toast.rs` | Short notifications over a running game (screenshot taken / sign in to take one, MQTT `cmd/notify`). Drawn by this same binary started with `--toast <json>` on X11 / XWayland as an override-redirect GTK popup: the only kind of window every WM stacks above a fullscreen game without focusing it. Its few strings are translated in the module (`ui.language`) |
 | `browser.rs` | A web page full screen over the launcher (MQTT `cmd/open_url` / `cmd/close_url`): Firefox in kiosk mode with its own profile (`--no-remote`, so it is a child process that can be ended). Locks the launcher while open and the foreground loop keeps the browser in front |
 | `window_utils.rs` | Window focus for the supported sessions: KDE Plasma (KWin scripting over `qdbus`) and X11 (`xdotool`). Other Wayland compositors are detected and logged as unsupported. |
@@ -216,7 +217,7 @@ When making any change, check whether the following also need updating:
 
 ## Known quirks
 
-- **`WEBKIT_DISABLE_DMABUF_RENDERER=1`** - set automatically by the npm/bun scripts. Required on some Mesa/WebKit combinations to avoid a blank window.
+- **GPU rendering** - the UI needs WebKitGTK's DMA-BUF renderer to stay at 60 fps. `WEBKIT_DISABLE_DMABUF_RENDERER=1` (CPU rendering, ~10 fps in the carousel) is only set when `ui.softwareRendering: true`, for a machine whose driver leaves the window blank. Never set it in scripts or by default.
 - **Guide button (Xbox logo)** - only reported by the kernel if `xpadneo` is installed. `Button::Start` (≡ Menu) is the reliable fallback and is mapped to the same `"home"` action.
 - **KDE Plasma FSP** - Focus Stealing Prevention must be set to None or Low for the in-game menu to work. See [docs/window-management.md](docs/window-management.md).
 - **Bun, not npm** - running `npm install` in this repo will work (Bun is npm-compatible) but `bun install` is faster and produces a `bun.lock` file. Always commit `bun.lock`.

@@ -43,7 +43,7 @@ import { t } from './i18n';
 import { type DispatchContext, dispatchAction } from './lib/dispatchAction';
 import { log, logError } from './lib/log';
 import { renderMarkdown } from './lib/markdown';
-import { resolveGameAssetUrls, resolveUiConfigAssetUrls } from './lib/media';
+import { resolveGameAssetUrls, resolveUiConfigAssetUrls, tileImageUrl } from './lib/media';
 import { isPanelScrolledToBottom } from './panelEvents';
 import { setSettingsInitialSubView } from './settingsEvents';
 import { LauncherStoreProvider, slideshowGames, useLauncherStore } from './store';
@@ -91,17 +91,23 @@ const FORCE_CLOSE_TIMEOUT_MS = 30_000;
 const PRELOAD_TIMEOUT_MS = 10_000;
 
 export function preloadImages(games: Game[], timeoutMs = PRELOAD_TIMEOUT_MS): Promise<unknown> {
-  const urls = games.flatMap((g) =>
-    [
-      g.coverUrl,
-      g.logoUrl,
-      g.backgroundUrl,
-      ...g.screenshotUrls,
-      ...g.launchOptions.map((o) => o.imageUrl),
-    ].filter((u): u is string => !!u),
+  // Tiles show a scaled copy of the cover and of the launch-option images
+  // (`tileImageUrl`); asking for them here has the backend make the copies
+  // behind the loading screen instead of on the first scroll.
+  const urls = new Set(
+    games.flatMap((g) =>
+      [
+        g.coverUrl,
+        g.coverUrl && tileImageUrl(g.coverUrl),
+        g.logoUrl,
+        g.backgroundUrl,
+        ...g.screenshotUrls,
+        ...g.launchOptions.map((o) => o.imageUrl && tileImageUrl(o.imageUrl)),
+      ].filter((u): u is string => !!u),
+    ),
   );
   const all = Promise.all(
-    urls.map(
+    [...urls].map(
       (url) =>
         new Promise<undefined>((resolve) => {
           const img = new Image();

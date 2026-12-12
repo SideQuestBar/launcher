@@ -331,7 +331,7 @@ KB each is plenty for a 1080p screen.
 
 | File | Shape | Recommended size | How it's shown |
 |---|---|---|---|
-| `cover.jpg` | **square (1:1)** | 600 × 600 or larger | Carousel tile, a square with rounded corners: about 12.5 rem while selected, 9.5 rem otherwise. It is also shown on the launch countdown. Non-square images are cropped to fill (centred), so keep the important part in the middle and avoid small text near the edges. |
+| `cover.jpg` | **square (1:1)** | 600 × 600 or larger | Carousel tile, a square with rounded corners: about 12.5 rem while selected, 9.5 rem otherwise. It is also shown on the launch countdown. The launcher makes its own tile-sized copy for the carousel, so a larger cover costs nothing while scrolling. Non-square images are cropped to fill (centred), so keep the important part in the middle and avoid small text near the edges. |
 | `background.jpg` | 16:9 | 1920 × 1080 | Full-screen while your game is selected. The left third (title and description) and the bottom third (carousel) are darkened so text stays readable; the upper right is shown almost untouched, so that is where the subject of the picture should be. Choose a calm image; it doesn't need your title. |
 | `logo.png` | wide, transparent | ~600 × 200 (PNG with alpha) | Replaces the text title above the game's description and in the in-game overlay. Light artwork works best on the dark UI. Omit it and the title is shown as text. |
 | `screenshots/<n>.jpg` | 16:9 | 1920 × 1080 | Screenshot viewer and attract-mode slideshow (shown full-screen with a slow pan/zoom). 3-8 images. |

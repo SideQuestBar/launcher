@@ -39,6 +39,25 @@ export function resolveAssetUrl(url: string, dev: boolean = import.meta.env.DEV)
   return url;
 }
 
+/**
+ * Short side, in pixels, of the copy the backend makes of a tile's picture.
+ * A tile is at most 12.5 rem wide (250 px on a 4K screen, more with
+ * `ui.uiScale`), while covers come at 2000 × 2000 and more: the webview
+ * decodes those at full size whenever a tile scrolls into view, which
+ * drops frames in the middle of the selection animation.
+ */
+export const TILE_THUMBNAIL_PX = 512;
+
+/**
+ * The URL of a tile-sized copy of a package image (`thumbnails.rs`). Only
+ * the `game-asset://` handler makes those: any other URL (remote, or the
+ * dev server's same-origin route) is returned as it is.
+ */
+export function tileImageUrl(url: string): string {
+  if (!/^game-asset:\/\//i.test(url)) return url;
+  return `${url}${url.includes('?') ? '&' : '?'}thumb=${TILE_THUMBNAIL_PX}`;
+}
+
 const resolveOptional = (url: string | null | undefined, dev: boolean) =>
   url ? resolveAssetUrl(url, dev) : url;
 

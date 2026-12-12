@@ -84,9 +84,9 @@ The dev build runs windowed with developer tools enabled. The production build r
 
 A local AppImage built this way will still **try** to auto-check for updates on launch if your `config.yaml` has `updater.enabled: true` - the binary doesn't know it wasn't signed. For pure local testing, set `updater.enabled: false` (or omit the `updater` section entirely) before running.
 
-### Environment quirk
+### Rendering quirk
 
-Both `tauri` and `tauri:build` scripts in `package.json` set `WEBKIT_DISABLE_DMABUF_RENDERER=1`. This works around a WebKit/Mesa issue on certain Linux driver configurations that causes a blank window. It is set automatically when using `bunx tauri`; you do not need to set it manually.
+The launcher's animations rely on WebKitGTK's GPU (DMA-BUF) renderer. Do not set `WEBKIT_DISABLE_DMABUF_RENDERER=1` out of habit: on current WebKitGTK it switches the whole page to CPU rendering and compositing, and the carousel drops to roughly 10 fps. If a driver leaves the window blank, set `ui.softwareRendering: true` in `config.yaml` for that machine (the launcher then sets the variable itself); `webkit://gpu` in a WebKitGTK browser shows which renderer is in use.
 
 ### Logging
 
@@ -182,7 +182,6 @@ What happens under the hood:
 
 - VSCode starts the Vite dev server in the background (via the `ui-dev-server` task in `.vscode/tasks.json`) and waits for it to report a local URL.
 - CodeLLDB then compiles the Rust backend in debug mode and launches the binary, attaching the debugger automatically.
-- `WEBKIT_DISABLE_DMABUF_RENDERER=1` is set for you, matching the behaviour of `bunx tauri dev`.
 
 Once the app is running you can set breakpoints in any `.rs` file in `src-tauri/src/` and they will be hit normally. Variable inspection, call stacks, and step-through all work via the LLDB debugger. The frontend WebView still has its own developer tools accessible from the Tauri window as usual.
 

@@ -374,6 +374,8 @@ pub struct EarlyPeek {
     pub log_retention_days: Option<u32>,
     /// `autostart.args` baked into the XDG autostart `Exec=` line.
     pub autostart_args: Vec<String>,
+    /// `ui.softwareRendering`: must be known before the webview is created.
+    pub software_rendering: bool,
 }
 
 pub fn read_early_peek(path: &Path) -> EarlyPeek {
@@ -408,6 +410,11 @@ pub fn read_early_peek(path: &Path) -> EarlyPeek {
                     .collect()
             })
             .unwrap_or_default(),
+        software_rendering: value
+            .get("ui")
+            .and_then(|u| u.get("softwareRendering"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false),
     }
 }
 
@@ -843,6 +850,18 @@ logging:
         assert_eq!(peek.log_file, Some("~/sidequest.log".into()));
         assert_eq!(peek.log_retention_days, Some(14));
         assert!(peek.autostart_args.is_empty());
+    }
+
+    #[test]
+    fn read_early_peek_software_rendering_is_opt_in() {
+        let dir = TempDir::new().unwrap();
+        let p = write_config(&dir, "categories: []\nui:\n  softwareRendering: true\n");
+        assert!(read_early_peek(&p).software_rendering);
+        assert!(load_config(&p).unwrap().ui.software_rendering);
+
+        let p = write_config(&dir, "categories: []\nui:\n  uiScale: 1.2\n");
+        assert!(!read_early_peek(&p).software_rendering);
+        assert!(!load_config(&p).unwrap().ui.software_rendering);
     }
 
     #[test]
