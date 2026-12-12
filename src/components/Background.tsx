@@ -19,11 +19,12 @@ function cssUrl(url: string): string {
 }
 
 /**
- * How long the selection has to rest before its picture is loaded. Scrolling
- * through the carousel changes the url on every step; decoding a full-screen
- * image for each one is what makes the scroll stutter.
+ * How long the selection has to rest before its picture is loaded. Loading
+ * and decoding a full-screen image stalls the page for a few frames, which
+ * only shows while something moves: so not on every step of a scroll, and
+ * not before the carousel's 380 ms selection animation is over.
  */
-export const SETTLE_MS = 120;
+export const SETTLE_MS = 420;
 
 /** Resolves once `url` is decoded (or failed to), off the main thread where the engine can. */
 function decoded(url: string): { image: HTMLImageElement | null; ready: Promise<unknown> } {

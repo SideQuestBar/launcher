@@ -59,12 +59,17 @@
   align-items: flex-end;
   gap: var(--tile-gap);
   transition: transform 380ms var(--ease-out);
+  will-change: transform;
 }
 
 /* Selecting a tile must not cost a layout: every tile keeps the unselected
    box, and only transforms and opacities animate (the compositor's job).
    The picture is laid out at the selected size and scaled down, so the
-   selected one is drawn 1:1 instead of being a blown-up small raster. */
+   selected one is drawn 1:1 instead of being a blown-up small raster.
+   `will-change` keeps the track, the items and the tiles on layers of their
+   own for good: WebKit otherwise creates them when a transition starts and
+   merges them back when it ends, repainting the row both times (frames of
+   30-100 ms at each end of every step). */
 .carouselItem {
   position: relative;
   flex: 0 0 auto;
@@ -74,6 +79,7 @@
   border: none;
   background: none;
   transition: transform 380ms var(--ease-out);
+  will-change: transform;
 }
 
 /* The tiles after the selected one make room for its extra width. */
@@ -91,6 +97,7 @@
   transform-origin: left bottom;
   transform: scale(var(--tile-scale));
   transition: transform 380ms var(--ease-out);
+  will-change: transform;
 }
 
 .carouselItem.selected .tile {
