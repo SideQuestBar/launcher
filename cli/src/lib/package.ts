@@ -13,6 +13,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import countries from '../../../src/i18n/countries-en';
 import { HELP_IMAGE_EXTENSIONS, packageImagePath } from '../../../src/lib/packagePath';
+import { saveFolderProblem, saveRulesProblems } from './saveRules';
 import { paint } from './ui';
 
 export const MANIFEST_FILE = 'manifest.yaml';
@@ -65,6 +66,7 @@ export const MANIFEST_KEYS = [
   'launchers',
   'launcher',
   'controllerLayout',
+  'saves',
 ] as const;
 
 export const LAUNCHER_TYPES = ['executable', 'steam', 'pcsx2', 'duckstation', 'proton'] as const;
@@ -215,6 +217,8 @@ export interface PackageInventory {
   launchOptions: { label?: string; type: string }[];
   helpMd: boolean;
   controllerKeys: string[];
+  /** Where the game keeps players' progress (`saves.folder`). */
+  saveFolder?: string;
 }
 
 export interface PackageReport {
@@ -361,6 +365,9 @@ export function validatePackage(dir: string, id: string = path.basename(dir)): P
     }
     validatePersonalSave(launchers, errors, warnings);
   }
+
+  // ---- saved progress ----------------------------------------------------
+  validateSaves(manifest.saves, launchers, report);
 
   // ---- controller layout -------------------------------------------------
   const layout = manifest.controllerLayout;
@@ -577,6 +584,36 @@ function hasMemoryCards(folder: string): boolean {
   }
 }
 
+/**
+ * Mirrors `save_rules` in games.rs: whatever is wrong with `saves`, the game
+ * still loads, but keeps nobody's progress.
+ */
+function validateSaves(saves: unknown, launchers: unknown, report: PackageReport) {
+  if (saves === undefined || saves === null) return;
+  const problems: string[] = [];
+  if (!isPlainObject(saves) || typeof saves.folder !== 'string') {
+    problems.push("needs a 'folder' and a list of 'files'");
+  } else {
+    const folder = saveFolderProblem(saves.folder);
+    if (folder) problems.push(`folder '${saves.folder}' ${folder}`);
+    const files = typeof saves.files === 'string' ? saves.files.split('\n') : saves.files;
+    if (!isStringList(files)) problems.push("'files' must be a list of rules");
+    else problems.push(...saveRulesProblems(files));
+    const options = Array.isArray(launchers) ? launchers.filter(isPlainObject) : [];
+    if (options.some((o) => o.type === PERSONAL_SAVE_TYPE))
+      problems.push(`can't be combined with a '${PERSONAL_SAVE_TYPE}' launch option`);
+    const only = saves.folder.startsWith('{memoryCards}')
+      ? ['pcsx2', 'duckstation']
+      : saves.folder.startsWith('{prefix}')
+        ? ['proton', 'steam']
+        : null;
+    if (only && !options.some((o) => only.includes(String(o.type))))
+      problems.push(`'${saves.folder}' needs a ${only.join(' or ')} launch option`);
+  }
+  for (const p of problems) report.warnings.push(`saves: ${p} - players' progress is not kept`);
+  if (!problems.length && isPlainObject(saves)) report.inventory.saveFolder = String(saves.folder);
+}
+
 /** Mirrors the personal-save resolution in games.rs `load_game`. */
 function validatePersonalSave(launchers: unknown[], errors: string[], warnings: string[]) {
   const typeOf = (o: unknown) => (isPlainObject(o) ? o.type : undefined);
@@ -621,6 +658,7 @@ export function formatReport(report: PackageReport): string {
   lines.push(
     `  controls:     ${inv.controllerKeys.length > 0 ? inv.controllerKeys.join(', ') : '-'}`,
   );
+  lines.push(`  saves:        ${inv.saveFolder ?? '-'}`);
   for (const e of report.errors) lines.push(`  ${paint('error:', 'red')}   ${e}`);
   for (const w of report.warnings) lines.push(`  ${paint('warning:', 'yellow')} ${w}`);
   return lines.join('\n');

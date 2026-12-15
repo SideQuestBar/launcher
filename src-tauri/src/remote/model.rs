@@ -221,6 +221,11 @@ impl RemotePaths {
     pub fn mounted_save(&self) -> PathBuf {
         self.dir.join("mounted-save.json")
     }
+    /// The station's own save files, set aside while a player's are in
+    /// place ([`super::saves`]).
+    pub fn guest_saves_dir(&self) -> PathBuf {
+        self.dir.join("guest-saves")
+    }
 }
 
 /// Validates a package-relative file path from the deployment and turns it

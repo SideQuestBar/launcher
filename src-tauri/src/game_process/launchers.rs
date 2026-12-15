@@ -898,18 +898,7 @@ impl GameProcessManager {
         );
 
         let exe_expanded = expand_tilde(exe);
-        let game_name = std::path::Path::new(&exe_expanded)
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("game");
-
-        let prefix_path = match prefix {
-            Some(p) => expand_tilde(p),
-            None => {
-                let prefix_root = expand_tilde(&runners.proton.prefix_root);
-                format!("{}/{}", prefix_root, game_name)
-            }
-        };
+        let prefix_path = crate::save_files::proton_prefix(prefix, exe, runners);
 
         std::fs::create_dir_all(&prefix_path).map_err(|e| {
             LauncherError::Io(format!(

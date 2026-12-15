@@ -102,7 +102,8 @@
     "developedByPublished": "Developed by {{ developer }}, published by {{ publisher }}",
     "playtimeMinutesShort": "<1m played",
     "playtimeMinutes": "{{ minutes }}m played",
-    "playtimeHoursMinutes": "{{ hours }}h {{ minutes }}m played"
+    "playtimeHoursMinutes": "{{ hours }}h {{ minutes }}m played",
+    "savedProgress": "Saved progression"
   },
   "loading": {
     "title": "SideQuest"
@@ -160,7 +161,7 @@
   "player": {
     "favorite": "Favourite",
     "favoriteFailed": "Couldn't update your favourites - try again.",
-    "savesUnavailable": "The memory card couldn't be loaded, so the game wasn't started. Check the connection and try again, or choose another way to play.",
+    "savesUnavailable": "Your saved progress couldn't be loaded, so the game wasn't started. Check the connection and try again, or sign out to play as a guest.",
     "signOut": "Sign out",
     "login": {
       "title": "Sign in with your SideQuest account",
@@ -173,7 +174,7 @@
       "title": "Why sign in?",
       "saves": {
         "title": "Keep your saves",
-        "text": "Your own memory cards follow you to every station."
+        "text": "Your progress in games with saved progression follows you to every station."
       },
       "screenshots": {
         "title": "Share screenshots",
@@ -189,7 +190,7 @@
       }
     },
     "signedIn": {
-      "explain": "Your playtime, screenshots and memory cards are saved to your profile while you are signed in. Press Share to take a screenshot during a game."
+      "explain": "Your playtime, screenshots and game progress are saved to your profile while you are signed in. Press Share to take a screenshot during a game."
     },
     "stats": {
       "title": "Your stats",

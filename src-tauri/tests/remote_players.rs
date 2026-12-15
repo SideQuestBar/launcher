@@ -8,7 +8,9 @@ use sidequest_launcher_lib::memory_cards::{Emulator, MemoryCards};
 use sidequest_launcher_lib::remote::client::StationClient;
 use sidequest_launcher_lib::remote::model::RemotePaths;
 use sidequest_launcher_lib::remote::player::{PlayerEvent, Players};
-use sidequest_launcher_lib::LauncherError;
+use sidequest_launcher_lib::remote::saves::{FileTarget, SaveKind};
+use sidequest_launcher_lib::save_files::OffLimits;
+use sidequest_launcher_lib::{Launcher, LauncherError};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -37,6 +39,8 @@ struct Platform {
     favorites: Vec<String>,
     /// The player's slot 1 of `ico`: (version, card content).
     save: Option<(u64, Vec<u8>)>,
+    /// The player's save files of `neon`: (version, path → content).
+    files: Option<(u64, Vec<(&'static str, &'static str)>)>,
     uploads: HashMap<String, Vec<u8>>,
     saves_put: Vec<serde_json::Value>,
     logouts: Vec<String>,
@@ -85,16 +89,32 @@ fn respond(stream: &mut TcpStream, status: &str, body: &[u8]) {
 }
 
 fn player_state(p: &Platform) -> String {
-    let saves = match &p.save {
+    let mut saves = match &p.save {
         Some((version, data)) => format!(
-            r#"[{{"game":"ico","slot":1,"emulator":"pcsx2","version":{version},"updatedAt":"t","files":[{{"name":"Mcd001.ps2","sha256":"{}","size":{}}}]}}]"#,
+            r#"{{"game":"ico","slot":1,"emulator":"pcsx2","version":{version},"updatedAt":"t","files":[{{"name":"Mcd001.ps2","sha256":"{}","size":{}}}]}}"#,
             sha(data),
             data.len()
         ),
-        None => "[]".into(),
+        None => String::new(),
     };
+    if let Some((version, files)) = &p.files {
+        let files: Vec<_> = files
+            .iter()
+            .map(|(name, data)| {
+                serde_json::json!({ "name": name, "sha256": sha(data.as_bytes()), "size": data.len() })
+            })
+            .collect();
+        let save = serde_json::json!({
+            "game": "neon", "slot": 1, "emulator": "files", "version": version, "files": files,
+        });
+        saves = [saves, save.to_string()]
+            .into_iter()
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(",");
+    }
     format!(
-        r#"{{"sessionId":"S1","player":{{"id":"u1","name":"Ada","image":null}},"favorites":{},"saves":{saves}}}"#,
+        r#"{{"sessionId":"S1","player":{{"id":"u1","name":"Ada","image":null}},"favorites":{},"saves":[{saves}]}}"#,
         serde_json::to_string(&p.favorites).unwrap()
     )
 }
@@ -157,6 +177,12 @@ fn handle(stream: &mut TcpStream, st: &Arc<Mutex<Platform>>) {
             let hash = &r["player/blobs/".len()..];
             p.blob_requests += 1;
             let delay = p.blob_delay;
+            let file = p.files.iter().flat_map(|(_, files)| files).find_map(|(_, data)| {
+                (sha(data.as_bytes()) == hash).then(|| data.as_bytes().to_vec())
+            });
+            if let Some(data) = file {
+                return respond(stream, "200 OK", &data);
+            }
             match p.save.clone() {
                 Some((_, data)) if sha(&data) == hash => {
                     drop(p);
@@ -176,7 +202,7 @@ fn handle(stream: &mut TcpStream, st: &Arc<Mutex<Platform>>) {
             p.uploads.insert(hash, body);
             respond(stream, "201 Created", b"{}")
         }
-        ("PUT", "saves/ico") => {
+        ("PUT", "saves/ico" | "saves/neon") => {
             let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
             p.saves_put.push(v);
             respond(stream, "200 OK", br#"{"version":4}"#)
@@ -251,7 +277,10 @@ fn station_after(url: &str, before: impl FnOnce(&Path, &MemoryCards)) -> Station
         RemotePaths::new(&appdata, &appdata.join("games")),
         StationClient::new(&cfg).unwrap(),
         Arc::clone(&cards),
-        HashMap::from([("ico".to_string(), Emulator::Pcsx2)]),
+        HashMap::from([
+            ("ico".to_string(), SaveKind::Cards(Emulator::Pcsx2)),
+            ("neon".to_string(), SaveKind::Files),
+        ]),
         Box::new(move |e: &PlayerEvent| sink.lock().unwrap().push(e.clone())),
     );
     players.start();
@@ -687,4 +716,236 @@ fn cards_an_older_launcher_left_are_kept_in_the_history_before_a_newer_save_load
     assert_eq!(p.saves_put[0]["archive"], true);
     assert_eq!(p.saves_put[0]["files"][0]["sha256"], sha(b"maybe progress"));
     assert!(p.uploads.contains_key(&sha(b"maybe progress")));
+}
+
+// ── Save files (`saves` in the manifest) ────────────────────────────────────
+
+/// The game's save folder on the station, with a guest's progress in it.
+fn game_folder(dir: &Path) -> std::path::PathBuf {
+    let root = dir.join("home/Neon");
+    write_tree(
+        &root,
+        &[
+            ("settings.ini", "station settings"),
+            ("Saves/slot1.sav", "guest slot 1"),
+            ("Saves/deep/world.dat", "guest world"),
+        ],
+    );
+    root
+}
+
+fn write_tree(root: &Path, files: &[(&str, &str)]) {
+    for (rel, data) in files {
+        let p = root.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, data).unwrap();
+    }
+}
+
+fn tree(root: &Path) -> Vec<(String, String)> {
+    sidequest_launcher_lib::save_files::list_tree(root)
+        .unwrap()
+        .into_iter()
+        .map(|rel| {
+            let data = std::fs::read_to_string(root.join(&rel)).unwrap();
+            (rel, data)
+        })
+        .collect()
+}
+
+fn pairs(files: &[(&str, &str)]) -> Vec<(String, String)> {
+    files
+        .iter()
+        .map(|(a, b)| (a.to_string(), b.to_string()))
+        .collect()
+}
+
+fn neon_target(appdata: &Path, root: &Path) -> FileTarget {
+    FileTarget {
+        root: root.to_path_buf(),
+        rules: vec!["Saves/".into(), "!*.log".into()],
+        off_limits: OffLimits::new(
+            appdata,
+            &appdata.join("games/neon"),
+            &Launcher::Steam { app_id: 1 },
+        ),
+    }
+}
+
+const GUEST: &[(&str, &str)] = &[
+    ("Saves/deep/world.dat", "guest world"),
+    ("Saves/slot1.sav", "guest slot 1"),
+    ("settings.ini", "station settings"),
+];
+
+fn cloud_files() -> Platform {
+    Platform {
+        files: Some((
+            3,
+            vec![
+                ("Saves/slot1.sav", "ada 1"),
+                ("Saves/deep/a/b.dat", "ada b"),
+            ],
+        )),
+        ..Platform::default()
+    }
+}
+
+#[test]
+fn save_files_are_exchanged_for_a_launch_and_uploaded_afterwards() {
+    let (url, platform) = start_platform(cloud_files());
+    let s = station(&url);
+    let root = game_folder(&s.appdata.join(".."));
+    // A guest plays on the station's files, untouched.
+    s.players
+        .prepare_files("neon", neon_target(&s.appdata, &root))
+        .unwrap();
+    s.players.session_ended("neon");
+    assert_eq!(tree(&root), pairs(GUEST));
+
+    sign_in(&s);
+    s.players
+        .prepare_files("neon", neon_target(&s.appdata, &root))
+        .unwrap();
+    assert_eq!(
+        tree(&root),
+        pairs(&[
+            ("Saves/deep/a/b.dat", "ada b"),
+            ("Saves/slot1.sav", "ada 1"),
+            ("settings.ini", "station settings"),
+        ])
+    );
+
+    // The game changes one save, adds one, removes one - and writes a log.
+    write_tree(
+        &root,
+        &[
+            ("Saves/slot1.sav", "ada 1, further"),
+            ("Saves/slot2.sav", "ada 2"),
+            ("Saves/today.log", "noise"),
+        ],
+    );
+    std::fs::remove_file(root.join("Saves/deep/a/b.dat")).unwrap();
+    s.players.session_ended("neon");
+
+    let mut after = GUEST.to_vec();
+    after.insert(2, ("Saves/today.log", "noise"));
+    assert_eq!(tree(&root), pairs(&after), "the station's files are back");
+    wait_for("the upload", || {
+        platform.lock().unwrap().saves_put.len() == 1
+    });
+    let p = platform.lock().unwrap();
+    let put = &p.saves_put[0];
+    assert_eq!(
+        (&put["emulator"], &put["slot"]),
+        (&"files".into(), &1.into())
+    );
+    assert_eq!(put["baseVersion"], 3);
+    let names: Vec<_> = put["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["Saves/slot1.sav", "Saves/slot2.sav"]);
+    assert_eq!(p.uploads[&sha(b"ada 1, further")], b"ada 1, further");
+    assert!(!s.appdata.join("remote/guest-saves").exists());
+    assert!(!s.appdata.join("remote/mounted-save.json").exists());
+}
+
+#[test]
+fn a_first_save_starts_empty_and_an_unchanged_one_is_not_uploaded() {
+    let (url, platform) = start_platform(Platform::default());
+    let s = station(&url);
+    let root = game_folder(&s.appdata.join(".."));
+    sign_in(&s);
+    let target = || neon_target(&s.appdata, &root);
+    s.players.prepare_files("neon", target()).unwrap();
+    assert_eq!(tree(&root), pairs(&[("settings.ini", "station settings")]));
+    s.players.session_ended("neon");
+    assert_eq!(tree(&root), pairs(GUEST));
+
+    // The launch itself failed.
+    s.players.prepare_files("neon", target()).unwrap();
+    s.players.launch_failed();
+    assert_eq!(tree(&root), pairs(GUEST));
+
+    s.players.prepare_files("neon", target()).unwrap();
+    write_tree(&root, &[("Saves/new.sav", "first")]);
+    s.players.session_ended("neon");
+    wait_for("the upload", || {
+        !platform.lock().unwrap().saves_put.is_empty()
+    });
+    let p = platform.lock().unwrap();
+    assert_eq!(p.saves_put.len(), 1);
+    assert_eq!(p.saves_put[0]["files"][0]["name"], "Saves/new.sav");
+}
+
+#[test]
+fn a_launch_without_knowing_the_players_save_is_refused() {
+    let (url, platform) = start_platform(cloud_files());
+    platform.lock().unwrap().player_down = true;
+    let s = station(&url);
+    let root = game_folder(&s.appdata.join(".."));
+    sign_in(&s);
+    assert!(s
+        .players
+        .prepare_files("neon", neon_target(&s.appdata, &root))
+        .is_err());
+    assert_eq!(tree(&root), pairs(GUEST));
+}
+
+#[test]
+fn an_interrupted_exchange_is_taken_back_at_the_next_start() {
+    // (phase on disk, what is in the save folder, what is in the stash, uploads)
+    let ada: &[(&str, &str)] = &[("Saves/slot1.sav", "ada further")];
+    let both: &[(&str, &str)] = &[
+        ("Saves/deep/world.dat", "guest world"),
+        ("Saves/slot1.sav", "guest slot 1"),
+    ];
+    type Case = (
+        &'static str,
+        Vec<(&'static str, &'static str)>,
+        Vec<(&'static str, &'static str)>,
+        usize,
+    );
+    let cases: Vec<Case> = vec![
+        ("stashing", vec![both[0]], vec![both[1]], 0),
+        ("filling", ada.to_vec(), both.to_vec(), 0),
+        ("mounted", ada.to_vec(), both.to_vec(), 1),
+        ("clearing", ada.to_vec(), both.to_vec(), 0),
+        ("returning", vec![both[0]], vec![both[1]], 0),
+    ];
+    for (phase, live, stash, uploads) in cases {
+        let (url, platform) = start_platform(cloud_files());
+        let mut root = std::path::PathBuf::new();
+        let s = station_after(&url, |appdata, _| {
+            root = appdata.parent().unwrap().join("home/Neon");
+            write_tree(&root, &[("settings.ini", "station settings")]);
+            write_tree(&root, &live);
+            write_tree(&appdata.join("remote/guest-saves"), &stash);
+            let target = neon_target(appdata, &root);
+            write_json(
+                &appdata.join("remote/mounted-save.json"),
+                serde_json::json!({
+                    "playerId": "u1", "sessionId": "S1", "game": "neon", "slot": 1,
+                    "emulator": "files", "baseline": {},
+                    "files": {
+                        "root": root.canonicalize().unwrap(), "rules": target.rules,
+                        "offLimits": target.off_limits, "phase": phase,
+                    },
+                }),
+            );
+        });
+        assert_eq!(tree(&root), pairs(GUEST), "{phase}");
+        assert!(!s.appdata.join("remote/mounted-save.json").exists());
+        if uploads > 0 {
+            wait_for("the upload", || {
+                platform.lock().unwrap().saves_put.len() == uploads
+            });
+        } else {
+            std::thread::sleep(Duration::from_millis(150));
+        }
+        assert_eq!(platform.lock().unwrap().saves_put.len(), uploads, "{phase}");
+    }
 }

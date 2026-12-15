@@ -235,6 +235,38 @@ describe('validatePackage', () => {
     );
   });
 
+  it('checks the save rules like the launcher', () => {
+    const iso = { type: 'pcsx2', isoPath: 'x.iso' };
+    const saves = (value: unknown, launchers: unknown[] = [iso]) =>
+      check(
+        makePackage(root, `s${Math.random().toString(36).slice(2)}`, {
+          ...MINIMAL,
+          launchers,
+          saves: value,
+        }),
+      );
+    const ok = saves({ folder: '{memoryCards}', files: ['Game.ps2', '!*.bak', '# note'] });
+    expect(ok.warnings.filter((w) => w.startsWith('saves:'))).toEqual([]);
+    expect(ok.inventory.saveFolder).toBe('{memoryCards}');
+    for (const bad of [
+      'yes',
+      { folder: '../x', files: ['*'] },
+      { folder: '/', files: ['*'] },
+      { folder: '{cards}', files: ['*'] },
+      { folder: '{prefix}/drive_c', files: ['*'] },
+      { folder: '~/x', files: ['!a'] },
+      { folder: '~/x', files: ['a\\\\b'] },
+      { folder: '~/x', files: ['a/../b'] },
+    ]) {
+      const r = saves(bad);
+      expect(r.errors).toEqual([]);
+      expect(r.warnings.some((w) => w.startsWith('saves:'))).toBe(true);
+      expect(r.inventory.saveFolder).toBeUndefined();
+    }
+    const both = saves({ folder: 'x', files: ['*'] }, [iso, { type: 'personal-save' }]);
+    expect(both.warnings.some((w) => w.includes("'personal-save' launch option"))).toBe(true);
+  });
+
   it('resolves personal-save like the launcher', () => {
     const personal = { type: 'personal-save', label: 'My saves', description: 'Yours.' };
     const ok = check(

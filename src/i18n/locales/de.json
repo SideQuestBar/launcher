@@ -102,7 +102,8 @@
     "developedByPublished": "Entwickelt von {{ developer }}, veröffentlicht von {{ publisher }}",
     "playtimeMinutesShort": "unter 1 Min. gespielt",
     "playtimeMinutes": "{{ minutes }} Min. gespielt",
-    "playtimeHoursMinutes": "{{ hours }} Std. {{ minutes }} Min. gespielt"
+    "playtimeHoursMinutes": "{{ hours }} Std. {{ minutes }} Min. gespielt",
+    "savedProgress": "Gespeicherter Fortschritt"
   },
   "loading": {
     "title": "SideQuest"
@@ -160,7 +161,7 @@
   "player": {
     "favorite": "Favorit",
     "favoriteFailed": "Favoriten konnten nicht aktualisiert werden - bitte erneut versuchen.",
-    "savesUnavailable": "Die Memory Card konnte nicht geladen werden, daher wurde das Spiel nicht gestartet. Prüfe die Verbindung und versuche es erneut, oder wähle eine andere Spielweise.",
+    "savesUnavailable": "Dein Spielstand konnte nicht geladen werden, daher wurde das Spiel nicht gestartet. Prüfe die Verbindung und versuche es erneut, oder melde dich ab, um als Gast zu spielen.",
     "signOut": "Abmelden",
     "login": {
       "title": "Mit deinem SideQuest-Konto anmelden",
@@ -173,7 +174,7 @@
       "title": "Warum anmelden?",
       "saves": {
         "title": "Spielstände behalten",
-        "text": "Deine eigenen Memory Cards begleiten dich an jede Station."
+        "text": "In Spielen mit gespeichertem Fortschritt spielst du an jeder Station dort weiter, wo du aufgehört hast."
       },
       "screenshots": {
         "title": "Screenshots teilen",
@@ -189,7 +190,7 @@
       }
     },
     "signedIn": {
-      "explain": "Solange du angemeldet bist, werden Spielzeit, Screenshots und Memory Cards in deinem Profil gespeichert. Drücke im Spiel Teilen, um einen Screenshot zu machen."
+      "explain": "Solange du angemeldet bist, werden Spielzeit, Screenshots und Spielstände in deinem Profil gespeichert. Drücke im Spiel Teilen, um einen Screenshot zu machen."
     },
     "stats": {
       "title": "Deine Statistik",

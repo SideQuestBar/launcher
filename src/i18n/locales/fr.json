@@ -102,7 +102,8 @@
     "developedByPublished": "Développé par {{ developer }}, publié par {{ publisher }}",
     "playtimeMinutesShort": "Moins d’1 min jouée",
     "playtimeMinutes": "{{ minutes }} min jouées",
-    "playtimeHoursMinutes": "{{ hours }} h {{ minutes }} min jouées"
+    "playtimeHoursMinutes": "{{ hours }} h {{ minutes }} min jouées",
+    "savedProgress": "Progression sauvegardée"
   },
   "loading": {
     "title": "SideQuest"
@@ -160,7 +161,7 @@
   "player": {
     "favorite": "Favori",
     "favoriteFailed": "Impossible de mettre à jour tes favoris - réessaie.",
-    "savesUnavailable": "La carte mémoire n'a pas pu être chargée, le jeu n'a donc pas été lancé. Vérifie la connexion et réessaie, ou choisis une autre façon de jouer.",
+    "savesUnavailable": "Ta progression n'a pas pu être chargée, le jeu n'a donc pas été lancé. Vérifie la connexion et réessaie, ou déconnecte-toi pour jouer en invité.",
     "signOut": "Se déconnecter",
     "login": {
       "title": "Connecte-toi avec ton compte SideQuest",
@@ -173,7 +174,7 @@
       "title": "Pourquoi se connecter ?",
       "saves": {
         "title": "Garde tes sauvegardes",
-        "text": "Tes propres cartes mémoire te suivent sur toutes les bornes."
+        "text": "Dans les jeux avec progression sauvegardée, tu reprends ta partie sur toutes les bornes."
       },
       "screenshots": {
         "title": "Partage des captures d'écran",
@@ -189,7 +190,7 @@
       }
     },
     "signedIn": {
-      "explain": "Tant que tu es connecté, ton temps de jeu, tes captures d'écran et tes cartes mémoire sont enregistrés sur ton profil. Appuie sur Partager pendant une partie pour faire une capture d'écran."
+      "explain": "Tant que tu es connecté, ton temps de jeu, tes captures d'écran et ta progression sont enregistrés sur ton profil. Appuie sur Partager pendant une partie pour faire une capture d'écran."
     },
     "stats": {
       "title": "Tes statistiques",

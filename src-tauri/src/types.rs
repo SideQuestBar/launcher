@@ -205,6 +205,12 @@ pub struct Game {
     /// Help; the general launcher help is used as a fallback when this is
     /// absent and the game has no controller layout either.
     pub help_md: Option<String>,
+    /// Players keep their progress in this game (`saves`, or a
+    /// personal-save option), where player sign-in is on.
+    pub saved_progress: bool,
+    /// The files that are a player's progress.
+    #[serde(skip)]
+    pub saves: Option<crate::save_files::SaveRules>,
 }
 
 impl Game {
@@ -282,6 +288,8 @@ pub(crate) fn sample_game(id: &str, launchers: Vec<Launcher>) -> Game {
             .collect(),
         controller_layout: BTreeMap::new(),
         help_md: None,
+        saved_progress: false,
+        saves: None,
     }
 }
 

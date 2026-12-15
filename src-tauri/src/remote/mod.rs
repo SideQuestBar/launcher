@@ -275,8 +275,8 @@ pub struct Remote {
 
 /// What the player features need from the launcher at start.
 pub struct PlayerHooks {
-    /// Installed games with a personal-save launch option.
-    pub personal_games: std::collections::HashMap<String, crate::memory_cards::Emulator>,
+    /// Installed games that keep a player's progress.
+    pub personal_games: std::collections::HashMap<String, saves::SaveKind>,
     pub memory_cards: Arc<crate::memory_cards::MemoryCards>,
     /// Delivers `player_changed` to the frontend.
     pub emit: Box<dyn Fn(&PlayerEvent) + Send + Sync>,

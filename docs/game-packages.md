@@ -17,6 +17,7 @@ with the launcher's own rules and zips it.
 - [`manifest.yaml` reference](#manifestyaml-reference)
 - [Launch options (`launchers`)](#launch-options-launchers)
   - [Memory cards](#memory-cards)
+- [Saved progression (`saves`)](#saved-progression-saves)
 - [Images](#images)
 - [`help.md`](#helpmd)
 - [Controller layout (`controllerLayout`)](#controller-layout-controllerlayout)
@@ -157,6 +158,7 @@ launchers:
 | `qrLabel` | text | no | Caption above the QR code, e.g. `"Wishlist on Steam"`. |
 | `launchers` | list | **yes** | One or more launch options, at least one. See [Launch options](#launch-options-launchers). `launcher` is accepted as an alias - use one or the other, not both. |
 | `controllerLayout` | mapping | no | What each controller button does in your game. See [Controller layout](#controller-layout-controllerlayout). |
+| `saves` | mapping | no | Which files are a player's progress, so it follows them from cabinet to cabinet. See [Saved progression](#saved-progression-saves). |
 
 Unknown keys are ignored (with a warning), so a typo such as `relaseDate` will not make
 the game disappear - but the field won't be shown either. Run the
@@ -260,7 +262,7 @@ Every `pcsx2` / `duckstation` option runs on one of three kinds of memory cards:
 
 | Launch option | Memory cards |
 |---|---|
-| `pcsx2` / `duckstation` (default) | The cabinet's **shared** cards: everyone who picks this option plays and saves on the same cards. |
+| `pcsx2` / `duckstation` (default) | The cabinet's **shared** cards: everyone who picks this option plays and saves on the same cards. Nothing of it reaches a player's profile - unless the game has [`saves`](#saved-progression-saves), which swaps a signed-in player's own card in. |
 | `pcsx2` / `duckstation` with `memoryCards: <folder>` | A **preset** shipped in the package, e.g. a save with everything unlocked. It is copied fresh before every launch and whatever the game saves is thrown away when it exits, so every player starts from the same point. |
 | `personal-save` | One of the signed-in player's **three personal slots** for this game, kept on the SideQuest platform so they can continue on any cabinet. The picker shows "My save 1", "My save 2" and "My save 3"; a player who isn't signed in is asked to sign in first. Only on cabinets with player sign-in - elsewhere the option is hidden. |
 
@@ -319,6 +321,78 @@ not a package path - leave it out.
 
 For packaged executables the default working directory is the executable's own folder,
 so games that load data relative to "the current directory" work out of the box.
+
+---
+
+## Saved progression (`saves`)
+
+Tells the launcher which files are a player's progress. It works for **every kind of game** -
+Steam, native, Proton, PlayStation. A player who is signed in on the cabinet then gets their own
+save: it is put in place right before the game starts, collected when it ends, and kept on their
+SideQuest profile, so they continue on any cabinet. Games with it show "Saved progression".
+
+```yaml
+saves:
+  folder: ~/.local/share/NeonDerby      # where the game saves
+  files:                                # what belongs to the save
+    - "Saves/"                          # this folder and everything in it
+    - "profile-*.dat"                   # wildcards
+    - "!*.log"                          # but not these
+```
+
+**`folder`** - one folder; every rule counts from here:
+
+| You write | Meaning |
+|---|---|
+| `~/.config/MyGame` | Below the home folder of the cabinet's user. |
+| `/mnt/data/MyGame` | An absolute path. |
+| `data/saves` (or `.`) | Inside your package, for games that save next to the program. |
+| `{memoryCards}` | The emulator's own memory-card folder (`pcsx2` / `duckstation` options). |
+| `{prefix}/drive_c/users/steamuser/AppData/LocalLow/Studio/Game` | The Windows environment of a `proton` option, or of a Steam game that runs through Proton. |
+
+**`files`** - a list of rules written like a `.gitignore`, but the other way round: a rule
+*includes* files, `!` takes them out again. The **last** rule that fits a file decides.
+
+| Rule | Includes |
+|---|---|
+| `*.sav` | Every `.sav` file, at any depth (a name without `/`). |
+| `/*.sav` | Only those directly in the folder. |
+| `Saves/` | Every folder `Saves` with everything in it. |
+| `data/slot?.bin` | `data/slot1.bin`, … - a rule with a `/` inside counts from the folder. `?` is one character, `[1-3]` one of several. |
+| `data/**/*.bin` | `.bin` files at any depth below `data/`. |
+| `!settings.ini` | Leaves `settings.ini` out again. |
+| `# note` | A comment. |
+
+Names are case-sensitive, always with `/` between folders. A list with a single rule can be
+written as text (`files: "*.sav"`).
+
+**One memory card per game** (PCSX2, DuckStation): point at that card.
+
+```yaml
+saves:
+  folder: "{memoryCards}"
+  files: ["Burnout 3 - Takedown.ps2"]   # a folder-format card works too
+```
+
+Good to know:
+
+- Include only progress. Leave out graphics settings, key bindings, caches and logs: they belong
+  to the cabinet, not to the player.
+- A player's first session starts **without** a save, like a fresh install. Guests (nobody signed
+  in) keep playing on the cabinet's own files, which are set aside while a player plays and are
+  never uploaded.
+- Changes are uploaded when the game has ended. If the cabinet can't find out which save a player
+  has (no connection), it doesn't start the game for them rather than risk their progress; after
+  signing out they can play as a guest.
+- At most 256 files and 256 MB per save, 64 MB per file.
+- **Steam Cloud** must be switched off for the game on the cabinet, or Steam overwrites one
+  player's files with another's.
+- A launch option with a preset (`memoryCards`) keeps its preset. `saves` can't be combined with a
+  `personal-save` option - it replaces it.
+- Symbolic links are not followed, and the launcher's own data, SSH / GPG keys and autostart
+  folders are out of reach whatever the rules say.
+- A mistake in `saves` doesn't stop the game: it is logged, and nobody's progress is kept.
+  `side-launcher-cli check` reports it.
 
 ---
 
@@ -447,6 +521,7 @@ The launcher is forgiving: a problem in one package never stops the cabinet.
 
 - No `cover.jpg`.
 - Unknown keys in `manifest.yaml` or in `controllerLayout`.
+- `saves` that can't be used (the game runs, but progress isn't kept).
 - A `launch/<n>.jpg` that doesn't match any launch option.
 - An unreadable `help.md`.
 

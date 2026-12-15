@@ -34,6 +34,7 @@ mod mqtt_state;
 pub mod playtime;
 pub mod proc;
 pub mod remote;
+pub mod save_files;
 mod share_button;
 pub mod steam;
 mod thumbnails;
@@ -647,9 +648,12 @@ pub fn run() {
                         .games
                         .iter()
                         .filter_map(|g| {
+                            if g.saves.is_some() {
+                                return Some((g.id.clone(), remote::saves::SaveKind::Files));
+                            }
                             let option = g.launch_options.iter().find(|o| o.personal_save)?;
                             let emulator = memory_cards::Emulator::of(&option.launcher)?;
-                            Some((g.id.clone(), emulator))
+                            Some((g.id.clone(), remote::saves::SaveKind::Cards(emulator)))
                         })
                         .collect(),
                     memory_cards: Arc::clone(&memory_cards),

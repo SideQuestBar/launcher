@@ -148,6 +148,26 @@ impl MemoryCards {
         }
     }
 
+    /// The memory-card folder `emulator` uses right now: its setting, or
+    /// `memcards` by default, relative to the emulator's data folder.
+    pub fn card_folder(&self, emulator: Emulator) -> Result<PathBuf, String> {
+        let path = self.ini_path(emulator);
+        let text = match std::fs::read_to_string(path) {
+            Ok(t) => t,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(e) => return Err(format!("cannot read {}: {e}", path.display())),
+        };
+        let (section, key) = emulator.setting();
+        let value = ini::get_value(&text, section, key).filter(|v| !v.is_empty());
+        let settings = path.parent().unwrap_or(Path::new("/"));
+        // PCSX2 keeps its settings in `inis/` below the data folder.
+        let data = match emulator {
+            Emulator::Pcsx2 if settings.ends_with("inis") => settings.parent().unwrap_or(settings),
+            _ => settings,
+        };
+        Ok(data.join(value.as_deref().unwrap_or("memcards")))
+    }
+
     fn preset_dir(&self) -> PathBuf {
         self.dir.join("preset")
     }
@@ -286,7 +306,82 @@ pub fn prepare_launch(
     option: &LaunchOption,
     slot: Option<u8>,
 ) -> Result<(), LauncherError> {
-    let Some((emulator, cards)) = cards_of(option) else {
+    let players = crate::remote::players(app);
+    if let Some(players) = &players {
+        players.settle_saves()?;
+    }
+    let cards = cards_of(option);
+    prepare_cards(app, game_id, cards, slot)?;
+    if let (Some(players), None | Some((_, Cards::Shared))) = (players, cards) {
+        prepare_save_files(app, &players, game_id, option)?;
+    }
+    Ok(())
+}
+
+/// Puts the signed-in player's save files in place (`saves` in the
+/// manifest). After [`prepare_cards`]: `{memoryCards}` is the emulator's own
+/// folder then. Not for a preset or personal-save option, which runs on
+/// cards of its own.
+fn prepare_save_files(
+    app: &tauri::AppHandle,
+    players: &crate::remote::player::Players,
+    game_id: &str,
+    option: &LaunchOption,
+) -> Result<(), LauncherError> {
+    use crate::save_files::{resolve_folder, OffLimits};
+    use tauri::Manager;
+    let Some(state) = app.try_state::<crate::AppState>() else {
+        return Ok(());
+    };
+    let Some(rules) = state
+        .games
+        .iter()
+        .find(|g| g.id == game_id)
+        .and_then(|g| g.saves.as_ref())
+    else {
+        return Ok(());
+    };
+    if !players.signed_in() {
+        return Ok(());
+    }
+    let package = state.games_dir.join(game_id);
+    let cards = Emulator::of(&option.launcher)
+        .map(|e| state.memory_cards.card_folder(e))
+        .transpose()
+        .map_err(LauncherError::SavesUnavailable)?;
+    let root = resolve_folder(
+        rules,
+        &package,
+        &option.launcher,
+        &state.runners,
+        cards.as_deref(),
+    )
+    .map_err(LauncherError::SavesUnavailable)?;
+    let Some(root) = root else {
+        log::warn!(
+            "'{game_id}': the save folder '{}' doesn't exist for this launch option - the \
+             player's progress is not kept",
+            rules.folder
+        );
+        return Ok(());
+    };
+    players.prepare_files(
+        game_id,
+        crate::remote::saves::FileTarget {
+            root,
+            rules: rules.files.clone(),
+            off_limits: OffLimits::new(&state.app_data_dir, &package, &option.launcher),
+        },
+    )
+}
+
+fn prepare_cards(
+    app: &tauri::AppHandle,
+    game_id: &str,
+    cards: Option<(Emulator, Cards<'_>)>,
+    slot: Option<u8>,
+) -> Result<(), LauncherError> {
+    let Some((emulator, cards)) = cards else {
         return Ok(());
     };
     let Some(mc) = memory_cards(app) else {
@@ -447,6 +542,33 @@ mod tests {
         let mut runners = RunnersConfig::default();
         runners.pcsx2.settings_ini = app_data.join("PCSX2.ini").to_string_lossy().into_owned();
         MemoryCards::new(app_data, &runners)
+    }
+
+    #[test]
+    fn the_emulators_card_folder_is_found_from_its_settings() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let inis = dir.path().join("PCSX2/inis");
+        std::fs::create_dir_all(&inis).unwrap();
+        let mut runners = RunnersConfig::default();
+        runners.pcsx2.settings_ini = inis.join("PCSX2.ini").to_string_lossy().into_owned();
+        runners.duckstation.settings_ini = dir
+            .path()
+            .join("duck/settings.ini")
+            .to_string_lossy()
+            .into_owned();
+        let mc = MemoryCards::new(dir.path(), &runners);
+        let folder = |e| mc.card_folder(e).unwrap();
+        assert_eq!(folder(Emulator::Pcsx2), dir.path().join("PCSX2/memcards"));
+        assert_eq!(
+            folder(Emulator::DuckStation),
+            dir.path().join("duck/memcards")
+        );
+        std::fs::write(
+            inis.join("PCSX2.ini"),
+            "[Folders]\nMemoryCards = /mnt/cards\n",
+        )
+        .unwrap();
+        assert_eq!(folder(Emulator::Pcsx2), Path::new("/mnt/cards"));
     }
 
     #[test]

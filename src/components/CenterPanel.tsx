@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { QrCode } from '@ark-ui/solid/qr-code';
-import { CalendarCheck, Clock, Earth, Star, UsersRound } from 'lucide-solid';
+import { CalendarCheck, Clock, Earth, Save, Star, UsersRound } from 'lucide-solid';
 import { createEffect, createMemo, For, on, onCleanup, onMount, Show } from 'solid-js';
 import { t } from '../i18n';
 import { formatCountries } from '../lib/country';
@@ -126,6 +126,14 @@ export default function CenterPanel() {
                       {label()}
                     </span>
                   )}
+                </Show>
+                <Show
+                  when={game().savedProgress && state.player.enabled && state.player.personalSaves}
+                >
+                  <span class={s.metaChunk} data-testid="saved-progress">
+                    <Save size={14} />
+                    {t('game.savedProgress')}
+                  </span>
                 </Show>
                 <Show when={state.player.info && state.player.favorites.includes(game().id)}>
                   <span class={`${s.metaChunk} ${s.favorite}`} data-testid="favorite-marker">

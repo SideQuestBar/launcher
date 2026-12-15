@@ -22,6 +22,7 @@
 //! the rules enforced here.
 
 use crate::config::CategoryConfig;
+use crate::save_files::SaveRules;
 use crate::types::{Category, Game, LaunchOption, Launcher};
 use serde::{Deserialize, Deserializer};
 use std::collections::{BTreeMap, HashSet};
@@ -82,6 +83,7 @@ const MANIFEST_KEYS: &[&str] = &[
     "launchers",
     "launcher",
     "controllerLayout",
+    "saves",
 ];
 
 /// Folder names that can't be game ids. Restricting ids to a URL- and
@@ -119,6 +121,9 @@ struct GameManifest {
     launchers: Vec<LaunchOptionManifest>,
     #[serde(default)]
     controller_layout: BTreeMap<String, String>,
+    /// Read on its own ([`save_rules`]): a mistake in it must not cost the game.
+    #[serde(default)]
+    saves: Option<serde_norway::Value>,
 }
 
 /// `type: personal-save` - not a [`Launcher`] of its own: it borrows the
@@ -349,7 +354,14 @@ pub fn load_game(dir: &Path) -> Result<LoadedGame, String> {
         warnings.push("no cover image (cover.jpg) - the carousel will show a placeholder".into());
     }
 
+    let saves = save_rules(manifest.saves, &launch_options).unwrap_or_else(|e| {
+        warnings.push(format!("{e} - players' progress is not kept"));
+        None
+    });
+
     let game = Game {
+        saved_progress: saves.is_some() || launch_options.iter().any(|o| o.personal_save),
+        saves,
         title: manifest.title,
         developer: manifest.developer,
         publisher: non_blank(manifest.publisher),
@@ -373,6 +385,27 @@ pub fn load_game(dir: &Path) -> Result<LoadedGame, String> {
         id,
     };
     Ok(LoadedGame { game, warnings })
+}
+
+/// The manifest's `saves`, checked.
+fn save_rules(
+    raw: Option<serde_norway::Value>,
+    options: &[LaunchOption],
+) -> Result<Option<SaveRules>, String> {
+    let Some(raw) = raw.filter(|v| !v.is_null()) else {
+        return Ok(None);
+    };
+    let rules: SaveRules =
+        serde_norway::from_value(raw).map_err(|e| format!("invalid `saves`: {e}"))?;
+    if let Some(problem) = rules.problem() {
+        return Err(problem);
+    }
+    if options.iter().any(|o| o.personal_save) {
+        return Err(format!(
+            "`saves` can't be combined with a `{PERSONAL_SAVE_TYPE}` launch option"
+        ));
+    }
+    Ok(Some(rules))
 }
 
 fn non_blank(s: Option<String>) -> Option<String> {
@@ -1282,6 +1315,51 @@ launchers:
             let err = load_game(&dir).unwrap_err();
             assert!(err.contains("not the package folder itself"), "{err}");
         }
+    }
+
+    #[test]
+    fn save_rules_are_read_and_a_mistake_only_costs_the_saves() {
+        let root = TempDir::new().unwrap();
+        let load = |id: &str, extra: &str| {
+            let dir = package(
+                &root,
+                id,
+                &format!("{PS2}  - type: pcsx2\n    isoPath: ico.iso\n{extra}"),
+            );
+            load_game(&dir).unwrap()
+        };
+        let ok = load(
+            "a",
+            "saves:\n  folder: '{memoryCards}'\n  files: [ICO.ps2, '!*.bak']\n",
+        );
+        assert!(ok.game.saved_progress);
+        assert_eq!(ok.game.saves.unwrap().files, ["ICO.ps2", "!*.bak"]);
+        // One rule, or a block with one rule per line.
+        let block = load(
+            "b",
+            "saves:\n  folder: saves\n  files: |\n    *.sav\n    !x.sav\n",
+        );
+        assert_eq!(block.game.saves.unwrap().files, ["*.sav", "!x.sav"]);
+        assert!(!load("c", "").game.saved_progress);
+
+        for (id, bad) in [
+            ("d", "saves: yes\n"),
+            ("e", "saves:\n  folder: ../x\n  files: ['*']\n"),
+            ("f", "saves:\n  folder: x\n  files: ['!a']\n"),
+        ] {
+            let loaded = load(id, bad);
+            assert!(loaded.game.saves.is_none() && !loaded.game.saved_progress);
+            assert!(
+                loaded.warnings.iter().any(|w| w.contains("not kept")),
+                "{bad}"
+            );
+        }
+        let both = load(
+            "g",
+            "  - type: personal-save\nsaves:\n  folder: x\n  files: ['*']\n",
+        );
+        assert!(both.game.saves.is_none() && both.game.saved_progress);
+        assert!(both.warnings.iter().any(|w| w.contains("personal-save")));
     }
 
     #[test]

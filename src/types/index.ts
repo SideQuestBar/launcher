@@ -91,6 +91,8 @@ export interface Game {
    * the game has neither.
    */
   helpMd?: string | null;
+  /** Keeps the signed-in player's progress (`saves`, or a personal-save option). */
+  savedProgress?: boolean;
 }
 
 export interface Category {

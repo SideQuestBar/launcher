@@ -84,6 +84,27 @@ describe('CenterPanel', () => {
     ).toBeInTheDocument();
   });
 
+  it('marks a game with saved progression only where players can sign in', () => {
+    const render = (savedProgress: boolean, personalSaves: boolean) =>
+      renderWithStore(
+        () => <CenterPanel />,
+        (a) => {
+          a.setData([game({ savedProgress })], cats);
+          a.setPlayer({ enabled: true, personalSaves });
+        },
+      );
+    expect(render(true, true).getByTestId('saved-progress')).toHaveTextContent(
+      t('game.savedProgress'),
+    );
+    for (const [saved, cloud] of [
+      [false, true],
+      [true, false],
+    ] as const) {
+      const { container } = render(saved, cloud);
+      expect(container.querySelector('[data-testid="saved-progress"]')).toBeNull();
+    }
+  });
+
   it('renders tags when present', () => {
     const { getByText } = renderWithStore(
       () => <CenterPanel />,
