@@ -132,7 +132,14 @@
     "emptySlot": "Leer",
     "savedSlot": "Gespeichert",
     "savedOn": "Gespeichert am {{ date }}",
-    "signInForSaves": "Melde dich an, um auf deinen eigenen Memory Cards zu spielen. Drücke A zum Anmelden."
+    "signInForSaves": "Melde dich an, um dein eigenes Spiel fortzusetzen. Drücke A zum Anmelden.",
+    "own": "Mein Spiel fortsetzen",
+    "new": "Neues Spiel",
+    "shared": "Gemeinsames Spiel",
+    "newHint": "Beginnt von vorne und wird dein Spielstand. Der bisherige bleibt im Verlauf in deinem Profil.",
+    "newGuestHint": "Beginnt von vorne. Der Fortschritt bleibt nur erhalten, wenn du angemeldet bist.",
+    "sharedHint": "Spiel dort weiter, wo die letzte Person aufgehört hat. Alle spielen auf diesem Spielstand.",
+    "presetHint": "Startet jedes Mal mit einem vorbereiteten Spielstand. Der Fortschritt bleibt nicht erhalten."
   },
   "controllerLayout": {
     "leftStick": "Linker Stick",

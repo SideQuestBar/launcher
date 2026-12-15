@@ -11,9 +11,9 @@ export interface LaunchTile {
   option: LaunchOption;
   /** 1-3 for one of the signed-in player's personal slots, else null. */
   slot: number | null;
-  /** A personal-save option while nobody is signed in: A opens the sign-in panel. */
+  /** A personal-save or `save: own` option while nobody is signed in: A opens the sign-in panel. */
   signIn: boolean;
-  /** The slot holds a save. */
+  /** The slot (or the player's own save) holds something. */
   filled: boolean;
   /** When the slot was last saved, if known. */
   savedAt: string | null;
@@ -31,6 +31,23 @@ export function launchTiles(
 ): LaunchTile[] {
   return game.launchOptions.flatMap<LaunchTile>((option, optionIndex) => {
     if (option.personalSave && !player.personalSaves) return [];
+    if (option.save === 'own') {
+      // Without player saves here it would be the shared game: only worth a
+      // tile when it is all the game has.
+      const others = game.launchOptions.some((o) => !o.personalSave && o.save !== 'own');
+      if (!player.personalSaves && others) return [];
+      const save = player.saves.find((s) => s.game === game.id && s.slot === 1);
+      return [
+        {
+          optionIndex,
+          option,
+          slot: null,
+          signIn: player.personalSaves && !player.info,
+          filled: !!player.info && save !== undefined,
+          savedAt: (player.info && save?.updatedAt) || null,
+        },
+      ];
+    }
     if (!option.personalSave) {
       return [{ optionIndex, option, slot: null, signIn: false, filled: false, savedAt: null }];
     }

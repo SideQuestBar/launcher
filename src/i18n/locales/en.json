@@ -132,7 +132,14 @@
     "emptySlot": "Empty",
     "savedSlot": "Saved",
     "savedOn": "Saved {{ date }}",
-    "signInForSaves": "Sign in to play on your own memory cards. Press A to sign in."
+    "signInForSaves": "Sign in to continue your own game. Press A to sign in.",
+    "own": "Continue my game",
+    "new": "New game",
+    "shared": "Shared game",
+    "newHint": "Starts from the beginning and becomes your saved game. Your earlier one stays in the history on your profile.",
+    "newGuestHint": "Starts from the beginning. Progress is only kept when you are signed in.",
+    "sharedHint": "Pick up where the last player stopped. Everybody plays on this one.",
+    "presetHint": "Starts from a prepared save every time. Progress isn't kept."
   },
   "controllerLayout": {
     "leftStick": "Left stick",

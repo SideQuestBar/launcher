@@ -181,7 +181,7 @@ fn finish_session(
     // local append only - never waits on the network.
     crate::remote::on_session_end(app_handle, &gid, elapsed_secs);
     // After the remote hook, which reads a player's cards for upload.
-    crate::memory_cards::on_session_end(app_handle);
+    crate::memory_cards::on_session_end(app_handle, &gid);
 
     shared.set_status_and_game(LauncherStatus::Menu, None);
     let _ = app_handle.emit(

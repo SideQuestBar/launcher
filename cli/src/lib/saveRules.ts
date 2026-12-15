@@ -56,3 +56,87 @@ export function saveRulesProblems(lines: string[]): string[] {
   if (rules.every((r) => r.startsWith('!'))) problems.push('the rules include nothing');
   return problems;
 }
+
+interface Rule {
+  exclude: boolean;
+  anchored: boolean;
+  folder: boolean;
+  segments: string[];
+}
+
+function parseRule(raw: string): Rule | undefined {
+  const line = raw.trim();
+  if (!line || line.startsWith('#') || saveRuleProblem(line)) return undefined;
+  const exclude = line.startsWith('!');
+  const body = (exclude ? line.slice(1).trimStart() : line).replace(/^\.\//, '');
+  const inner = body.replace(/\/+$/, '');
+  return {
+    exclude,
+    anchored: inner.includes('/'),
+    folder: body.endsWith('/'),
+    segments: inner.replace(/^\//, '').split('/'),
+  };
+}
+
+/** One name against `*`, `?` and `[a-z]` / `[!a-z]`, as a regular expression. */
+function nameMatches(pattern: string, name: string): boolean {
+  const literal = (s: string) => s.replace(/[\\^$.*+?()[\]{}|/]/g, '\\$&');
+  let source = '';
+  for (let i = 0; i < pattern.length; i++) {
+    const c = pattern[i] as string;
+    if (c === '*') source += '[^]*';
+    else if (c === '?') source += '[^]';
+    else if (c === '[') {
+      const negated = pattern[i + 1] === '!' || pattern[i + 1] === '^';
+      const first = i + 1 + (negated ? 1 : 0);
+      const close = pattern.indexOf(']', first + 1);
+      if (close < 0) {
+        source += '\\[';
+        continue;
+      }
+      const set = pattern.slice(first, close).replace(/[\\\]^[]/g, '\\$&');
+      source += `[${negated ? '^' : ''}${set}]`;
+      i = close;
+    } else source += literal(c);
+  }
+  try {
+    return new RegExp(`^${source}$`, 'u').test(name);
+  } catch {
+    // A range the wrong way round ([z-a]) matches nothing.
+    return false;
+  }
+}
+
+function segmentsMatch(pattern: string[], path: string[]): boolean {
+  const [head, ...rest] = pattern;
+  if (head === undefined) return path.length === 0;
+  if (head === '**') {
+    if (rest.length === 0) return path.length > 0;
+    return Array.from({ length: path.length + 1 }, (_, skip) => skip).some((skip) =>
+      segmentsMatch(rest, path.slice(skip)),
+    );
+  }
+  const name = path[0];
+  return name !== undefined && nameMatches(head, name) && segmentsMatch(rest, path.slice(1));
+}
+
+/**
+ * Whether the file `path` (relative to the save folder) is part of the save:
+ * the last rule that names it, or a folder it is in, decides. The launcher's
+ * `Matcher::matches`.
+ */
+export function saveRulesMatch(lines: string[], path: string): boolean {
+  const segments = path.split('/');
+  const hits = (rule: Rule) =>
+    segments.some((name, i) => {
+      if (rule.folder && i === segments.length - 1) return false;
+      return rule.anchored
+        ? segmentsMatch(rule.segments, segments.slice(0, i + 1))
+        : nameMatches(rule.segments[0] ?? '', name);
+    });
+  const last = lines
+    .map(parseRule)
+    .filter((r) => r !== undefined)
+    .findLast(hits);
+  return last !== undefined && !last.exclude;
+}

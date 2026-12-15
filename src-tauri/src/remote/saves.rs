@@ -335,6 +335,9 @@ struct FileMount {
 }
 
 /// Where a game keeps its save files on this station, for one launch.
+///
+/// With [`FileSource::New`] and [`FileSource::Preset`] also used without a
+/// player, and without remote management at all.
 pub struct FileTarget {
     pub root: PathBuf,
     pub rules: Vec<String>,
@@ -380,6 +383,18 @@ pub struct Saves {
 
 fn is_valid_slot(slot: u8) -> bool {
     (1..=PERSONAL_SLOTS).contains(&slot)
+}
+
+/// What the save folder holds when the game starts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileSource<'a> {
+    /// The owner's save.
+    Own,
+    /// Nothing. What comes of it is the owner's newest save, if there is an
+    /// owner; their earlier one stays in the platform's history.
+    New,
+    /// This folder's files. Never kept.
+    Preset(&'a Path),
 }
 
 impl Saves {
@@ -759,26 +774,41 @@ impl Saves {
         Ok(())
     }
 
-    /// Called right before a game with save files is spawned for the
-    /// signed-in player: exchanges the station's files in `target` for the
-    /// player's. Refused when the player's save isn't known, so that nobody
+    /// Called right before a game with save files is spawned: exchanges the
+    /// station's files in `target` for those of `source`. `owner` is the
+    /// player whose save it is (or becomes); without one, progress is thrown
+    /// away. Refused when the owner's save isn't known, so that nobody
     /// starts over by accident and then replaces their progress.
     pub fn prepare_files(
         &self,
-        client: &StationClient,
-        owner: SaveOwner<'_>,
+        owner: Option<(&StationClient, SaveOwner<'_>)>,
         game: &str,
         target: FileTarget,
+        source: FileSource<'_>,
     ) -> Result<(), String> {
-        if !is_valid_player_id(owner.player_id) || !crate::games::is_valid_game_id(game) {
-            return Err("invalid player or game".into());
+        if !crate::games::is_valid_game_id(game) {
+            return Err("invalid game".into());
         }
         let slot = 1;
-        self.ensure_known(client, &owner, game, slot)?;
+        let owner = owner.filter(|_| !matches!(source, FileSource::Preset(_)));
+        if let Some((client, owner)) = &owner {
+            if !is_valid_player_id(owner.player_id) {
+                return Err("invalid player".into());
+            }
+            self.ensure_known(client, owner, game, slot)?;
+        }
         let matcher = Matcher::parse(&target.rules)?;
         let _guard = lock_or_recover(&self.lock);
-        let dir = self.slot_dir(owner.player_id, game, slot);
-        let stored = snapshot_tree(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        let dir = match (source, &owner) {
+            (FileSource::Own, Some((_, owner))) => Some(self.slot_dir(owner.player_id, game, slot)),
+            (FileSource::Own, None) => return Err("nobody is signed in".into()),
+            (FileSource::New, _) => None,
+            (FileSource::Preset(folder), _) => Some(folder.to_path_buf()),
+        };
+        let stored = match &dir {
+            Some(dir) => snapshot_tree(dir).map_err(|e| format!("{}: {e}", dir.display()))?,
+            None => Snapshot::new(),
+        };
         self.set_orphans_aside();
         std::fs::create_dir_all(&target.root).map_err(io_err("cannot create", &target.root))?;
         let root = target
@@ -791,9 +821,18 @@ impl Saves {
             .into_iter()
             .filter(|(rel, _)| matcher.matches(rel) && !target.off_limits.covers(&root.join(rel)))
             .collect();
+        if let (FileSource::Preset(folder), true) = (source, baseline.is_empty()) {
+            return Err(format!(
+                "the preset {} has no file the save rules include",
+                folder.display()
+            ));
+        }
+        let (player_id, session_id) = owner
+            .map(|(_, o)| (o.player_id.to_string(), o.session_id.to_string()))
+            .unwrap_or_default();
         let mut active = ActiveSave {
-            player_id: owner.player_id.to_string(),
-            session_id: owner.session_id.to_string(),
+            player_id,
+            session_id,
             game: game.to_string(),
             slot,
             emulator: FILES_KIND.to_string(),
@@ -812,8 +851,10 @@ impl Saves {
                 save_files::move_file(&root, &stash, &rel)?;
             }
             self.set_phase(&mut active, Phase::Filling)?;
-            for rel in active.baseline.keys() {
-                save_files::copy_file(&dir, &root, rel)?;
+            if let Some(dir) = &dir {
+                for rel in active.baseline.keys() {
+                    save_files::copy_file(dir, &root, rel)?;
+                }
             }
             self.set_phase(&mut active, Phase::Mounted)
         })();
@@ -878,7 +919,9 @@ impl Saves {
         let matcher = Matcher::parse(&mount.rules)?;
         let mut phase = mount.phase;
         if phase == Phase::Mounted {
-            self.collect_files(active, &mount, &matcher, recovered)?;
+            if !active.player_id.is_empty() {
+                self.collect_files(active, &mount, &matcher, recovered)?;
+            }
             phase = Phase::Clearing;
             self.set_phase(active, phase)?;
         }
@@ -1104,7 +1147,9 @@ impl Saves {
                 log::warn!("cannot restore the emulator's memory-card folder: {e}");
             }
         }
-        if !is_valid_player_id(&active.player_id)
+        // Save files nobody owns (a preset, a guest's new game) have no player.
+        let ownerless = active.files.is_some() && active.player_id.is_empty();
+        if !(ownerless || is_valid_player_id(&active.player_id))
             || !crate::games::is_valid_game_id(&active.game)
             || !is_valid_slot(active.slot)
         {

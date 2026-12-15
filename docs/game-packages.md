@@ -18,6 +18,7 @@ with the launcher's own rules and zips it.
 - [Launch options (`launchers`)](#launch-options-launchers)
   - [Memory cards](#memory-cards)
 - [Saved progression (`saves`)](#saved-progression-saves)
+  - [New game, shared game, presets](#new-game-shared-game-presets)
 - [Images](#images)
 - [`help.md`](#helpmd)
 - [Controller layout (`controllerLayout`)](#controller-layout-controllerlayout)
@@ -212,6 +213,8 @@ Every entry has these common fields plus the fields of its `type`:
 | `type` | text | **yes** | One of `executable`, `steam`, `pcsx2`, `duckstation`, `proton`, or [`personal-save`](#type-personal-save---the-players-own-memory-cards). |
 | `label` | text | when there are several options | Short name on the tile, e.g. `Story mode`. Falls back to "Option 1", "Option 2", … |
 | `description` | text | when there are several options | One or two sentences explaining the option. |
+| `save` | `own`, `new` or `shared` | no | Where progress starts, in a game with [`saves`](#saved-progression-saves). See [New game, shared game, presets](#new-game-shared-game-presets). |
+| `preset` | text (folder) | no | Starts from the save in this folder of the package, instead of `save`. |
 
 The *n*-th entry (counting from 1) uses `launch/<n>.jpg` as its picture.
 
@@ -387,12 +390,52 @@ Good to know:
 - At most 256 files and 256 MB per save, 64 MB per file.
 - **Steam Cloud** must be switched off for the game on the cabinet, or Steam overwrites one
   player's files with another's.
-- A launch option with a preset (`memoryCards`) keeps its preset. `saves` can't be combined with a
+- A launch option with preset memory cards (`memoryCards`) keeps those. `saves` can't be combined with a
   `personal-save` option - it replaces it.
 - Symbolic links are not followed, and the launcher's own data, SSH / GPG keys and autostart
   folders are out of reach whatever the rules say.
 - A mistake in `saves` doesn't stop the game: it is logged, and nobody's progress is kept.
   `side-launcher-cli check` reports it.
+
+### New game, shared game, presets
+
+By default a signed-in player continues their own save and a guest plays on the cabinet's files.
+To let players choose, give the game several launch options that start the same thing, each with
+its own `save` or `preset`:
+
+```yaml
+launchers:
+  - type: steam
+    appId: 504230
+    save: own
+  - type: steam
+    appId: 504230
+    save: new
+  - type: steam
+    appId: 504230
+    save: shared
+  - type: steam
+    appId: 504230
+    label: Everything unlocked
+    description: A 100 % save - try any level.
+    preset: saves/complete          # saves/complete/Saves/slot1.sav, …
+```
+
+| Option | Starts from | What happens to the progress |
+|---|---|---|
+| `save: own` | The signed-in player's save. A guest is asked to sign in; hidden on cabinets without player sign-in (unless it is all there is). | Kept on their profile. |
+| `save: new` | Nothing, like a fresh install. | Becomes the signed-in player's save, once the game has saved something; their earlier save stays in the history on their profile. A guest's is thrown away. |
+| `save: shared` | The cabinet's own files, whoever plays. | Stays on the cabinet for the next player. |
+| `preset: <folder>` | The save in that folder, fresh every time. Also works on cabinets without player sign-in. | Thrown away. |
+| neither | The player's save when signed in, otherwise the cabinet's files. | As `own` or `shared`. |
+
+- The preset folder stands for the save **folder**: put the files in it under the same paths
+  (`Saves/slot1.sav` for the rule `Saves/`). Files the rules don't include are ignored, and a
+  preset without any fitting file doesn't start.
+- `own`, `new` and `shared` need no `label` or `description`: the launcher has its own, in the
+  player's language.
+- Without `saves`, `save` and `preset` are ignored. For a PlayStation game without `saves` there
+  are [preset memory cards](#memory-cards).
 
 ---
 

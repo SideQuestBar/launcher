@@ -32,6 +32,11 @@ export type LaunchOption = Launcher & {
    * DuckStation option, started on one of the signed-in player's slots.
    */
   personalSave: boolean;
+  /**
+   * Where progress starts in a game with saved progression; null = the
+   * player's own save when signed in, the station's otherwise.
+   */
+  save?: 'own' | 'new' | 'shared' | 'preset' | null;
 };
 
 /**

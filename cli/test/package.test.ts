@@ -267,6 +267,38 @@ describe('validatePackage', () => {
     expect(both.warnings.some((w) => w.includes("'personal-save' launch option"))).toBe(true);
   });
 
+  it('checks where launch options start', () => {
+    const steam = { type: 'steam', label: 'x', description: 'x', appId: 1 };
+    const saves = { folder: '~/x', files: ['Saves/'] };
+    const dir = makePackage(root, 'starts', {
+      ...MINIMAL,
+      launchers: [
+        { type: 'steam', appId: 1, save: 'own' },
+        { ...steam, preset: 'saves/complete' },
+        { ...steam, preset: 'saves/empty' },
+        { ...steam, save: 'sideways' },
+      ],
+      saves,
+    });
+    fs.mkdirSync(path.join(dir, 'saves/complete/Saves'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'saves/complete/Saves/1.sav'), 'x');
+    const r = check(dir);
+    expect(r.errors).toEqual([]);
+    const about = (n: number) => r.warnings.filter((w) => w.startsWith(`launchers[${n}]`));
+    expect([about(1), about(2)]).toEqual([[], []]);
+    expect(about(3).join()).toContain('holds no file');
+    expect(about(4).join()).toContain('sideways');
+
+    const outside = check(
+      makePackage(root, 'outside', {
+        ...MINIMAL,
+        launchers: [{ ...steam, preset: '../x' }],
+        saves,
+      }),
+    );
+    expect(outside.errors.join()).toContain('inside the package');
+  });
+
   it('resolves personal-save like the launcher', () => {
     const personal = { type: 'personal-save', label: 'My saves', description: 'Yours.' };
     const ok = check(

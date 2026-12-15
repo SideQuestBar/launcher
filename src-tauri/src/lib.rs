@@ -409,6 +409,9 @@ pub struct AppState {
     pub effects: Arc<dyn effects::ActionEffects>,
     /// Remote management (`remote:` in config.yaml); `None` when disabled.
     pub remote: Option<Arc<remote::Remote>>,
+    /// Exchanges save files around a launch; the players' store when player
+    /// sign-in is on.
+    pub saves: Arc<remote::saves::Saves>,
     /// Shared / preset / personal memory cards of emulator launches.
     pub memory_cards: Arc<memory_cards::MemoryCards>,
     /// Set to ask the controller thread for one confirmation rumble on every
@@ -672,6 +675,23 @@ pub fn run() {
                 });
                 remote::Remote::start(boot, mqtt, &library.report, player_hooks, running_game)
             });
+            // Presets and new games work without players (and without remote).
+            let saves = match remote.as_ref().and_then(|r| r.players()) {
+                Some(players) => Arc::clone(players.saves()),
+                None => {
+                    let paths = remote::model::RemotePaths::new(&app_data_dir, &games_dir);
+                    let uploads = remote::uploads::Uploads::new(&paths);
+                    let saves = remote::saves::Saves::new(
+                        paths,
+                        false,
+                        uploads,
+                        Arc::clone(&memory_cards),
+                        std::collections::HashMap::new(),
+                    );
+                    saves.recover();
+                    saves
+                }
+            };
             let remote_enabled = remote.is_some();
 
             let (publish_tx, publish_rx) = std::sync::mpsc::channel::<()>();
@@ -713,6 +733,7 @@ pub fn run() {
                 paused_by_lock: AtomicBool::new(false),
                 effects: Arc::clone(&effects),
                 remote,
+                saves,
                 memory_cards,
                 feedback_pulse: Arc::clone(&feedback_pulse),
             };

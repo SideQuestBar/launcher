@@ -13,7 +13,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import countries from '../../../src/i18n/countries-en';
 import { HELP_IMAGE_EXTENSIONS, packageImagePath } from '../../../src/lib/packagePath';
-import { saveFolderProblem, saveRulesProblems } from './saveRules';
+import { saveFolderProblem, saveRulesMatch, saveRulesProblems } from './saveRules';
 import { paint } from './ui';
 
 export const MANIFEST_FILE = 'manifest.yaml';
@@ -367,7 +367,8 @@ export function validatePackage(dir: string, id: string = path.basename(dir)): P
   }
 
   // ---- saved progress ----------------------------------------------------
-  validateSaves(manifest.saves, launchers, report);
+  const saveRules = validateSaves(manifest.saves, launchers, report);
+  validateSaveStarts(launchers, saveRules, report);
 
   // ---- controller layout -------------------------------------------------
   const layout = manifest.controllerLayout;
@@ -475,8 +476,11 @@ function validateLaunchOption(
       errors.push(`${where}.${key} must be a string`);
   }
   if (total > 1) {
-    if (!label?.trim()) warnings.push(`${where} has no 'label' - shown as "Option ${i + 1}"`);
-    if (typeof opt.description !== 'string' || !opt.description.trim())
+    // The launcher has names of its own for these.
+    const named = SAVE_STARTS.includes(String(opt.save));
+    if (!label?.trim() && !named)
+      warnings.push(`${where} has no 'label' - shown as "Option ${i + 1}"`);
+    if (!named && (typeof opt.description !== 'string' || !opt.description.trim()))
       warnings.push(`${where} has no 'description'`);
   }
 
@@ -494,7 +498,15 @@ function validateLaunchOption(
     return;
   }
   const spec = LAUNCHER_FIELDS[type];
-  const known = new Set(['type', 'label', 'description', ...spec.required, ...spec.optional]);
+  const known = new Set([
+    'type',
+    'label',
+    'description',
+    'save',
+    'preset',
+    ...spec.required,
+    ...spec.optional,
+  ]);
   for (const key of Object.keys(opt)) {
     if (!known.has(key)) warnings.push(`${where}: '${key}' is not used by type '${type}'`);
   }
@@ -503,7 +515,16 @@ function validateLaunchOption(
       errors.push(`${where} (${type}) needs '${key}'`);
   }
 
-  for (const key of ['path', 'isoPath', 'exe', 'workingDir', 'prefix', 'memoryCards']) {
+  for (const key of [
+    'path',
+    'isoPath',
+    'exe',
+    'workingDir',
+    'prefix',
+    'memoryCards',
+    'save',
+    'preset',
+  ]) {
     if (key in opt && opt[key] !== null && typeof opt[key] !== 'string')
       errors.push(`${where}.${key} must be a string`);
   }
@@ -524,9 +545,9 @@ function validateLaunchOption(
       errors.push(`${where}.extraEnv must map variable names to string values`);
   }
 
-  for (const key of ['path', 'isoPath', 'exe', 'workingDir', 'memoryCards']) {
+  for (const key of ['path', 'isoPath', 'exe', 'workingDir', 'memoryCards', 'preset']) {
     const value = opt[key];
-    const used = spec.required.includes(key) || spec.optional.includes(key);
+    const used = key === 'preset' || spec.required.includes(key) || spec.optional.includes(key);
     if (used && typeof value === 'string' && !isPackageRelative(value))
       errors.push(
         `${where}: '${key}: ${value}' must be a path inside the package folder ` +
@@ -584,12 +605,51 @@ function hasMemoryCards(folder: string): boolean {
   }
 }
 
+/** `save` of a launch option; `preset` is the fourth way to start. */
+const SAVE_STARTS = ['own', 'new', 'shared'];
+
+/** Mirrors `save_start` in games.rs, and looks into the presets. */
+function validateSaveStarts(launchers: unknown, rules: string[] | null, report: PackageReport) {
+  if (!Array.isArray(launchers)) return;
+  for (const [i, opt] of launchers.entries()) {
+    if (!isPlainObject(opt) || opt.type === PERSONAL_SAVE_TYPE) continue;
+    const preset = typeof opt.preset === 'string' && opt.preset.trim() ? opt.preset : null;
+    const save = typeof opt.save === 'string' && opt.save.trim() ? opt.save.trim() : null;
+    if (!preset && !save) continue;
+    const warn = (text: string) => report.warnings.push(`launchers[${i + 1}]: ${text}`);
+    if (save && !SAVE_STARTS.includes(save))
+      warn(`unknown 'save: ${save}' (${SAVE_STARTS.join(', ')}) - ignored`);
+    if (save && preset) warn("'save' is ignored next to 'preset'");
+    if (!rules) warn("'save' / 'preset' is ignored: the game has no usable 'saves'");
+    else if (opt.memoryCards) warn("'save' / 'preset' is ignored: the option has 'memoryCards'");
+    else if (preset && isPackageRelative(preset)) {
+      const files = listTree(path.join(report.dir, preset));
+      if (!files.some((f) => saveRulesMatch(rules, f)))
+        warn(
+          `preset '${preset}' holds no file the save rules include - the launcher refuses to start it`,
+        );
+    }
+  }
+}
+
+function listTree(dir: string): string[] {
+  try {
+    return fs
+      .readdirSync(dir, { recursive: true, withFileTypes: true })
+      .filter((e) => e.isFile())
+      .map((e) => path.relative(dir, path.join(e.parentPath, e.name)).split(path.sep).join('/'));
+  } catch {
+    return [];
+  }
+}
+
 /**
  * Mirrors `save_rules` in games.rs: whatever is wrong with `saves`, the game
  * still loads, but keeps nobody's progress.
  */
-function validateSaves(saves: unknown, launchers: unknown, report: PackageReport) {
-  if (saves === undefined || saves === null) return;
+function validateSaves(saves: unknown, launchers: unknown, report: PackageReport): string[] | null {
+  if (saves === undefined || saves === null) return null;
+  let rules: string[] = [];
   const problems: string[] = [];
   if (!isPlainObject(saves) || typeof saves.folder !== 'string') {
     problems.push("needs a 'folder' and a list of 'files'");
@@ -598,7 +658,10 @@ function validateSaves(saves: unknown, launchers: unknown, report: PackageReport
     if (folder) problems.push(`folder '${saves.folder}' ${folder}`);
     const files = typeof saves.files === 'string' ? saves.files.split('\n') : saves.files;
     if (!isStringList(files)) problems.push("'files' must be a list of rules");
-    else problems.push(...saveRulesProblems(files));
+    else {
+      rules = files;
+      problems.push(...saveRulesProblems(files));
+    }
     const options = Array.isArray(launchers) ? launchers.filter(isPlainObject) : [];
     if (options.some((o) => o.type === PERSONAL_SAVE_TYPE))
       problems.push(`can't be combined with a '${PERSONAL_SAVE_TYPE}' launch option`);
@@ -611,7 +674,9 @@ function validateSaves(saves: unknown, launchers: unknown, report: PackageReport
       problems.push(`'${saves.folder}' needs a ${only.join(' or ')} launch option`);
   }
   for (const p of problems) report.warnings.push(`saves: ${p} - players' progress is not kept`);
-  if (!problems.length && isPlainObject(saves)) report.inventory.saveFolder = String(saves.folder);
+  if (problems.length || !isPlainObject(saves)) return null;
+  report.inventory.saveFolder = String(saves.folder);
+  return rules;
 }
 
 /** Mirrors the personal-save resolution in games.rs `load_game`. */

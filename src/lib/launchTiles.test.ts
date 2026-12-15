@@ -28,6 +28,32 @@ describe('launchTiles', () => {
     ]);
   });
 
+  it("offers the player's own save, or the sign-in", () => {
+    const starts = makeGame({
+      id: 'neon',
+      launchOptions: [
+        launchOption({ save: 'own' }),
+        launchOption({ save: 'new' }),
+        launchOption({ save: 'preset', label: '100 %' }),
+      ],
+    });
+    const on = { ...DEFAULT_PLAYER_STATE, personalSaves: true };
+    const shape = (p: Parameters<typeof launchTiles>[1], g = starts) =>
+      launchTiles(g, p).map((t) => [t.optionIndex, t.signIn, t.filled]);
+    expect(shape(DEFAULT_PLAYER_STATE)).toEqual([
+      [1, false, false],
+      [2, false, false],
+    ]);
+    expect(shape(on)[0]).toEqual([0, true, false]);
+    const info = { id: 'u1', name: 'Ada', image: null };
+    expect(shape({ ...on, info })[0]).toEqual([0, false, false]);
+    const saves = [{ game: 'neon', slot: 1, updatedAt: 't' }];
+    expect(shape({ ...on, info, saves })[0]).toEqual([0, false, true]);
+    // Never a game without any way to start it.
+    const only = makeGame({ id: 'neon', launchOptions: [launchOption({ save: 'own' })] });
+    expect(shape(DEFAULT_PLAYER_STATE, only)).toEqual([[0, false, false]]);
+  });
+
   it("expands personal-save into the player's three slots", () => {
     const tiles = launchTiles(game, {
       personalSaves: true,

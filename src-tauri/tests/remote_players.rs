@@ -8,7 +8,8 @@ use sidequest_launcher_lib::memory_cards::{Emulator, MemoryCards};
 use sidequest_launcher_lib::remote::client::StationClient;
 use sidequest_launcher_lib::remote::model::RemotePaths;
 use sidequest_launcher_lib::remote::player::{PlayerEvent, Players};
-use sidequest_launcher_lib::remote::saves::{FileTarget, SaveKind};
+use sidequest_launcher_lib::remote::saves::{FileSource, FileTarget, SaveKind, Saves};
+use sidequest_launcher_lib::remote::uploads::Uploads;
 use sidequest_launcher_lib::save_files::OffLimits;
 use sidequest_launcher_lib::{Launcher, LauncherError};
 use std::collections::HashMap;
@@ -768,6 +769,7 @@ fn neon_target(appdata: &Path, root: &Path) -> FileTarget {
             appdata,
             &appdata.join("games/neon"),
             &Launcher::Steam { app_id: 1 },
+            &[],
         ),
     }
 }
@@ -796,16 +798,16 @@ fn save_files_are_exchanged_for_a_launch_and_uploaded_afterwards() {
     let (url, platform) = start_platform(cloud_files());
     let s = station(&url);
     let root = game_folder(&s.appdata.join(".."));
-    // A guest plays on the station's files, untouched.
-    s.players
-        .prepare_files("neon", neon_target(&s.appdata, &root))
-        .unwrap();
-    s.players.session_ended("neon");
+    // A guest has no save of their own.
+    assert!(s
+        .players
+        .prepare_files("neon", neon_target(&s.appdata, &root), FileSource::Own)
+        .is_err());
     assert_eq!(tree(&root), pairs(GUEST));
 
     sign_in(&s);
     s.players
-        .prepare_files("neon", neon_target(&s.appdata, &root))
+        .prepare_files("neon", neon_target(&s.appdata, &root), FileSource::Own)
         .unwrap();
     assert_eq!(
         tree(&root),
@@ -860,17 +862,23 @@ fn a_first_save_starts_empty_and_an_unchanged_one_is_not_uploaded() {
     let root = game_folder(&s.appdata.join(".."));
     sign_in(&s);
     let target = || neon_target(&s.appdata, &root);
-    s.players.prepare_files("neon", target()).unwrap();
+    s.players
+        .prepare_files("neon", target(), FileSource::Own)
+        .unwrap();
     assert_eq!(tree(&root), pairs(&[("settings.ini", "station settings")]));
     s.players.session_ended("neon");
     assert_eq!(tree(&root), pairs(GUEST));
 
     // The launch itself failed.
-    s.players.prepare_files("neon", target()).unwrap();
+    s.players
+        .prepare_files("neon", target(), FileSource::Own)
+        .unwrap();
     s.players.launch_failed();
     assert_eq!(tree(&root), pairs(GUEST));
 
-    s.players.prepare_files("neon", target()).unwrap();
+    s.players
+        .prepare_files("neon", target(), FileSource::Own)
+        .unwrap();
     write_tree(&root, &[("Saves/new.sav", "first")]);
     s.players.session_ended("neon");
     wait_for("the upload", || {
@@ -890,7 +898,7 @@ fn a_launch_without_knowing_the_players_save_is_refused() {
     sign_in(&s);
     assert!(s
         .players
-        .prepare_files("neon", neon_target(&s.appdata, &root))
+        .prepare_files("neon", neon_target(&s.appdata, &root), FileSource::Own)
         .is_err());
     assert_eq!(tree(&root), pairs(GUEST));
 }
@@ -948,4 +956,122 @@ fn an_interrupted_exchange_is_taken_back_at_the_next_start() {
         }
         assert_eq!(platform.lock().unwrap().saves_put.len(), uploads, "{phase}");
     }
+}
+
+#[test]
+fn a_new_game_becomes_the_players_save_and_a_preset_never_does() {
+    let (url, platform) = start_platform(cloud_files());
+    let s = station(&url);
+    let root = game_folder(&s.appdata.join(".."));
+    let preset = s.appdata.join("../preset");
+    write_tree(
+        &preset,
+        &[("Saves/slot1.sav", "100 %"), ("readme.txt", "not a save")],
+    );
+    let target = || neon_target(&s.appdata, &root);
+    let complete = pairs(&[
+        ("Saves/slot1.sav", "100 %"),
+        ("settings.ini", "station settings"),
+    ]);
+
+    // Guests: both start as promised, and leave nothing behind.
+    for (source, expected) in [
+        (FileSource::Preset(&preset), complete.clone()),
+        (
+            FileSource::New,
+            pairs(&[("settings.ini", "station settings")]),
+        ),
+    ] {
+        s.players.prepare_files("neon", target(), source).unwrap();
+        assert_eq!(tree(&root), expected);
+        write_tree(&root, &[("Saves/slot9.sav", "guest progress")]);
+        s.players.session_ended("neon");
+        assert_eq!(tree(&root), pairs(GUEST));
+    }
+
+    sign_in(&s);
+    s.players
+        .prepare_files("neon", target(), FileSource::Preset(&preset))
+        .unwrap();
+    assert_eq!(tree(&root), complete);
+    write_tree(&root, &[("Saves/slot1.sav", "beyond 100 %")]);
+    s.players.session_ended("neon");
+    assert_eq!(tree(&root), pairs(GUEST));
+    assert_eq!(
+        std::fs::read_to_string(preset.join("Saves/slot1.sav")).unwrap(),
+        "100 %"
+    );
+
+    // Started and left without saving: the player's save stays.
+    s.players
+        .prepare_files("neon", target(), FileSource::New)
+        .unwrap();
+    s.players.session_ended("neon");
+    std::thread::sleep(Duration::from_millis(150));
+    assert!(platform.lock().unwrap().saves_put.is_empty());
+
+    s.players
+        .prepare_files("neon", target(), FileSource::New)
+        .unwrap();
+    write_tree(&root, &[("Saves/slot1.sav", "chapter 1")]);
+    s.players.session_ended("neon");
+    assert_eq!(tree(&root), pairs(GUEST));
+    wait_for("the upload", || {
+        platform.lock().unwrap().saves_put.len() == 1
+    });
+    {
+        let p = platform.lock().unwrap();
+        assert_eq!(
+            p.saves_put[0]["baseVersion"], 3,
+            "on top of the earlier save"
+        );
+        assert_eq!(p.saves_put[0]["files"].as_array().unwrap().len(), 1);
+    }
+    // And is what they continue with.
+    s.players
+        .prepare_files("neon", target(), FileSource::Own)
+        .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(root.join("Saves/slot1.sav")).unwrap(),
+        "chapter 1"
+    );
+    s.players.session_ended("neon");
+
+    // A preset the rules find nothing in would start a blank game.
+    std::fs::remove_dir_all(preset.join("Saves")).unwrap();
+    assert!(s
+        .players
+        .prepare_files("neon", target(), FileSource::Preset(&preset))
+        .is_err());
+    assert_eq!(tree(&root), pairs(GUEST));
+}
+
+#[test]
+fn a_preset_cut_off_by_a_crash_is_taken_out_without_a_player() {
+    let dir = TempDir::new().unwrap();
+    let appdata = dir.path().join("appdata");
+    let root = game_folder(dir.path());
+    let preset = dir.path().join("preset");
+    write_tree(&preset, &[("Saves/slot1.sav", "100 %")]);
+    let saves = || {
+        let paths = RemotePaths::new(&appdata, &appdata.join("games"));
+        Saves::new(
+            paths.clone(),
+            false,
+            Uploads::new(&paths),
+            MemoryCards::new(&appdata, &RunnersConfig::default()),
+            HashMap::new(),
+        )
+    };
+    saves()
+        .prepare_files(
+            None,
+            "neon",
+            neon_target(&appdata, &root),
+            FileSource::Preset(&preset),
+        )
+        .unwrap();
+    assert_ne!(tree(&root), pairs(GUEST));
+    saves().recover();
+    assert_eq!(tree(&root), pairs(GUEST));
 }

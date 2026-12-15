@@ -153,6 +153,33 @@ pub enum Launcher {
     },
 }
 
+/// Where a launch option's progress starts, for a game with `saves`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SaveStart {
+    /// The signed-in player's own save.
+    Own,
+    /// Without a save. Becomes the signed-in player's save; a guest's is
+    /// thrown away.
+    New,
+    /// The station's files, for everyone.
+    Shared,
+    /// This folder's files, fresh for every launch; progress is thrown away.
+    Preset(std::path::PathBuf),
+}
+
+/// The frontend only needs to know which: `own`, `new`, `shared`, `preset`.
+fn save_start_name<S: serde::Serializer>(
+    start: &Option<SaveStart>,
+    s: S,
+) -> Result<S::Ok, S::Error> {
+    s.serialize_some(&start.as_ref().map(|start| match start {
+        SaveStart::Own => "own",
+        SaveStart::New => "new",
+        SaveStart::Shared => "shared",
+        SaveStart::Preset(_) => "preset",
+    }))
+}
+
 /// One way of starting a game (e.g. "Story mode", "Arcade mode"). A game
 /// with several options shows a picker in the UI; a game with exactly one
 /// launches straight away.
@@ -167,6 +194,10 @@ pub struct LaunchOption {
     /// A `personal-save` option: `launcher` is the game's first PCSX2 /
     /// DuckStation option, started on one of the signed-in player's slots.
     pub personal_save: bool,
+    /// `save` / `preset`. `None`: the player's own save when one is signed
+    /// in, the station's files otherwise.
+    #[serde(serialize_with = "save_start_name")]
+    pub save: Option<SaveStart>,
     #[serde(flatten)]
     pub launcher: Launcher,
 }
@@ -283,6 +314,7 @@ pub(crate) fn sample_game(id: &str, launchers: Vec<Launcher>) -> Game {
                 description: None,
                 image_url: None,
                 personal_save: false,
+                save: None,
                 launcher,
             })
             .collect(),
@@ -310,6 +342,7 @@ mod tests {
                 "description": null,
                 "imageUrl": null,
                 "personalSave": false,
+                "save": null,
                 "type": "steam",
                 "appId": 42
             })

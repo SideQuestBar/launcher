@@ -16,7 +16,7 @@
 
 use super::client::{ApiError, StationClient};
 use super::model::{now_iso, read_json, remove_file_durable, RemotePaths};
-use super::saves::{FileTarget, SaveKind, SaveOwner, Saves};
+use super::saves::{FileSource, FileTarget, SaveKind, SaveOwner, Saves};
 use super::uploads::{SaveFile, Uploads};
 use crate::config::PlayerConfig;
 use crate::memory_cards::{Emulator, MemoryCards, PERSONAL_SLOTS};
@@ -616,10 +616,25 @@ impl Players {
             })
     }
 
-    /// Right before `game` starts: puts the signed-in player's save files in
-    /// place of the station's. Nothing to do for a guest or without cloud
-    /// saves. An error means: don't launch.
-    pub fn prepare_files(&self, game: &str, target: FileTarget) -> Result<(), LauncherError> {
+    /// Whether a launch now can read and write a player's own save.
+    pub fn keeps_progress(&self) -> bool {
+        self.signed_in() && self.saves.cloud_saves()
+    }
+
+    /// The store of player saves, which also places presets and new games.
+    pub fn saves(&self) -> &Arc<Saves> {
+        &self.saves
+    }
+
+    /// Right before `game` starts: puts `source` in place of the station's
+    /// save files, as the signed-in player's save. An error means: don't
+    /// launch.
+    pub fn prepare_files(
+        &self,
+        game: &str,
+        target: FileTarget,
+        source: FileSource<'_>,
+    ) -> Result<(), LauncherError> {
         let owner = lock_or_recover(&self.active).as_ref().map(|a| {
             (
                 a.stored.player.id.clone(),
@@ -627,31 +642,24 @@ impl Players {
                 a.stored.token.clone(),
             )
         });
-        let Some((player_id, session_id, token)) = owner else {
-            return Ok(());
-        };
-        if !self.saves.cloud_saves() {
-            return Ok(());
-        }
-        let owner = SaveOwner {
-            player_id: &player_id,
-            session_id: &session_id,
-            token: &token,
-        };
+        let owner = owner.as_ref().filter(|_| self.saves.cloud_saves()).map(
+            |(player_id, session_id, token)| {
+                (
+                    &self.client,
+                    SaveOwner {
+                        player_id,
+                        session_id,
+                        token,
+                    },
+                )
+            },
+        );
         self.saves
-            .prepare_files(&self.client, owner, game, target)
+            .prepare_files(owner, game, target, source)
             .map_err(|e| {
                 log::warn!("remote: not launching '{game}' without the player's save: {e}");
                 LauncherError::SavesUnavailable(e)
             })
-    }
-
-    /// See [`Saves::settle`]. An error means: don't launch anything.
-    pub fn settle_saves(&self) -> Result<(), LauncherError> {
-        self.saves.settle().map_err(|e| {
-            log::error!("remote: not launching: the last player's save is still in place: {e}");
-            LauncherError::SavesUnavailable(e)
-        })
     }
 
     /// The launch [`Players::prepare_personal`] ran for failed.

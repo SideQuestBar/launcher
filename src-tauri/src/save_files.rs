@@ -376,7 +376,8 @@ pub struct OffLimits {
     folders: Vec<PathBuf>,
     /// Inside one of `folders`, but allowed: the game's own package.
     package: PathBuf,
-    /// Files of the package the game can't start without.
+    /// Files and folders of the package that are no progress: what the game
+    /// starts from, and the presets.
     files: Vec<PathBuf>,
 }
 
@@ -385,7 +386,7 @@ fn real(path: &Path) -> PathBuf {
 }
 
 impl OffLimits {
-    pub fn new(app_data: &Path, package: &Path, launcher: &Launcher) -> Self {
+    pub fn new(app_data: &Path, package: &Path, launcher: &Launcher, presets: &[PathBuf]) -> Self {
         let mut folders = vec![real(app_data)];
         if let Some(parent) = package.parent() {
             folders.push(real(parent));
@@ -413,6 +414,7 @@ impl OffLimits {
             }
             Launcher::Steam { .. } => {}
         }
+        files.extend_from_slice(presets);
         Self {
             folders,
             package: real(package),
@@ -421,7 +423,7 @@ impl OffLimits {
     }
 
     pub fn covers(&self, path: &Path) -> bool {
-        if self.files.iter().any(|f| f == path) {
+        if self.files.iter().any(|f| path.starts_with(f)) {
             return true;
         }
         !path.starts_with(&self.package) && self.folders.iter().any(|f| path.starts_with(f))
@@ -747,6 +749,7 @@ mod tests {
             "app/games/g/game.bin",
             "app/games/g/save.dat",
             "app/games/other/save.dat",
+            "app/games/g/presets/all/save.dat",
             "elsewhere/a.sav",
         ] {
             write(f);
@@ -758,7 +761,12 @@ mod tests {
             args: vec![],
             working_dir: None,
         };
-        let limits = OffLimits::new(&root.join("app"), &package, &launcher);
+        let limits = OffLimits::new(
+            &root.join("app"),
+            &package,
+            &launcher,
+            &[package.join("presets/all")],
+        );
         let all = matcher(&["*"]);
         assert_eq!(scan(&package, &all, &limits).unwrap(), ["save.dat"]);
         assert_eq!(scan(root, &all, &limits).unwrap(), ["elsewhere/a.sav"]);

@@ -60,6 +60,30 @@ const ps2 = () =>
   });
 
 describe('LaunchOptionsPicker', () => {
+  it('names the ways to start a game and says what becomes of the progress', () => {
+    const starts = makeGame({
+      id: 'neon',
+      launchOptions: [
+        launchOption({ save: 'own' }),
+        launchOption({ save: 'new' }),
+        launchOption({ save: 'shared' }),
+        launchOption({ save: 'preset', label: '100 %' }),
+      ],
+    });
+    const { getByText, unmount } = render(() => <Picker game={starts} selectedIndex={1} />);
+    for (const name of [
+      t('launchOptions.own'),
+      t('launchOptions.new'),
+      t('launchOptions.shared'),
+      '100 %',
+      t('launchOptions.newGuestHint'),
+    ])
+      expect(getByText(name)).toBeInTheDocument();
+    unmount();
+    const own = render(() => <Picker game={starts} />);
+    expect(own.getByText(t('launchOptions.signInForSaves'))).toBeInTheDocument();
+  });
+
   it('renders one tile per option with the fallback label for unnamed ones', () => {
     const { getByRole } = render(() => <Picker game={game()} />);
     expect(getByRole('button', { name: 'Versus' })).toBeInTheDocument();

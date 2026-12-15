@@ -13,9 +13,14 @@ interface Props {
   selectedIndex: number;
   /** Mouse / touch: activate the clicked tile. */
   onLaunch: (index: number) => void;
+  /** Somebody is signed in, and their progress is kept. */
+  keepsProgress?: boolean;
 }
 
 export function launchOptionLabel(option: LaunchOption, index: number): string {
+  if (!option.label && option.save === 'own') return t('launchOptions.own');
+  if (!option.label && option.save === 'new') return t('launchOptions.new');
+  if (!option.label && option.save === 'shared') return t('launchOptions.shared');
   return option.label ?? t('launchOptions.optionFallback', { n: String(index + 1) });
 }
 
@@ -26,8 +31,18 @@ export function personalSlotLabel(slot: number): string {
 
 export function launchTileLabel(tile: LaunchTile): string {
   if (tile.slot !== null) return personalSlotLabel(tile.slot);
-  if (tile.signIn) return tile.option.label ?? t('launchOptions.personalSaves');
+  if (tile.signIn && tile.option.personalSave)
+    return tile.option.label ?? t('launchOptions.personalSaves');
   return launchOptionLabel(tile.option, tile.optionIndex);
+}
+
+/** What becomes of the progress, for an option without a description. */
+function saveHint(tile: LaunchTile, signedIn: boolean): string | null {
+  if (tile.option.save === 'new')
+    return signedIn ? t('launchOptions.newHint') : t('launchOptions.newGuestHint');
+  if (tile.option.save === 'shared') return t('launchOptions.sharedHint');
+  if (tile.option.save === 'preset') return t('launchOptions.presetHint');
+  return null;
 }
 
 function slotStatus(tile: LaunchTile): string {
@@ -85,7 +100,7 @@ export default function LaunchOptionsPicker(props: Props) {
                 </Show>
                 <span class={s.tileLabel}>
                   {launchTileLabel(tile)}
-                  <Show when={tile.slot !== null}>
+                  <Show when={tile.slot !== null || (tile.option.save === 'own' && tile.filled)}>
                     <span class={s.tileMeta}>{slotStatus(tile)}</span>
                   </Show>
                 </span>
@@ -99,7 +114,11 @@ export default function LaunchOptionsPicker(props: Props) {
         <Show when={focused()}>
           {(tile) => (
             <Show
-              when={tile().signIn ? t('launchOptions.signInForSaves') : tile().option.description}
+              when={
+                tile().signIn
+                  ? t('launchOptions.signInForSaves')
+                  : (tile().option.description ?? saveHint(tile(), props.keepsProgress ?? false))
+              }
             >
               {(text) => <p class={s.description}>{text()}</p>}
             </Show>

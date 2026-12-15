@@ -23,7 +23,7 @@
 
 use crate::config::CategoryConfig;
 use crate::save_files::SaveRules;
-use crate::types::{Category, Game, LaunchOption, Launcher};
+use crate::types::{Category, Game, LaunchOption, Launcher, SaveStart};
 use serde::{Deserialize, Deserializer};
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Component, Path, PathBuf};
@@ -136,6 +136,12 @@ struct LaunchOptionManifest {
     label: Option<String>,
     #[serde(default)]
     description: Option<String>,
+    /// `own`, `new` or `shared`.
+    #[serde(default)]
+    save: Option<String>,
+    /// A folder of the package with a save to start from.
+    #[serde(default)]
+    preset: Option<String>,
     #[serde(flatten)]
     launcher: serde_norway::Mapping,
 }
@@ -288,11 +294,14 @@ pub fn load_game(dir: &Path) -> Result<LoadedGame, String> {
                 description: non_blank(opt.description),
                 image_url,
                 personal_save: true,
+                save: None,
                 // Placeholder until the emulator option is known.
                 launcher: Launcher::Steam { app_id: 0 },
             });
             continue;
         }
+        let save = save_start(opt.save, opt.preset, dir, n, &mut warnings)
+            .map_err(|e| format!("'{id}': launchers[{n}]: {e}"))?;
         let launcher = Launcher::deserialize(serde_norway::Value::Mapping(opt.launcher))
             .map_err(|e| format!("'{id}': launchers[{n}]: {e}"))?;
         launch_options.push(LaunchOption {
@@ -300,6 +309,7 @@ pub fn load_game(dir: &Path) -> Result<LoadedGame, String> {
             description: non_blank(opt.description),
             image_url,
             personal_save: false,
+            save,
             launcher: resolve_launcher_paths(launcher, dir)
                 .map_err(|e| format!("'{id}': launchers[{n}]: {e}"))?,
         });
@@ -359,8 +369,48 @@ pub fn load_game(dir: &Path) -> Result<LoadedGame, String> {
         None
     });
 
+    for (i, o) in launch_options.iter_mut().enumerate() {
+        let on_preset_cards = matches!(
+            &o.launcher,
+            Launcher::Pcsx2 {
+                memory_cards: Some(_),
+                ..
+            } | Launcher::DuckStation {
+                memory_cards: Some(_),
+                ..
+            }
+        );
+        let why = match (&o.save, &saves) {
+            (None, _) => continue,
+            (_, None) => "the game has no usable `saves`",
+            _ if on_preset_cards => "the option has `memoryCards`",
+            _ => continue,
+        };
+        warnings.push(format!(
+            "launch option {}: `save` / `preset` is ignored: {why}",
+            i + 1
+        ));
+        o.save = None;
+    }
+    // Only a station-wide or thrown-away save: nobody's progress is kept.
+    let keeps = |o: &LaunchOption| {
+        matches!(o.save, None | Some(SaveStart::Own | SaveStart::New))
+            && !matches!(
+                &o.launcher,
+                Launcher::Pcsx2 {
+                    memory_cards: Some(_),
+                    ..
+                } | Launcher::DuckStation {
+                    memory_cards: Some(_),
+                    ..
+                }
+            )
+    };
+
     let game = Game {
-        saved_progress: saves.is_some() || launch_options.iter().any(|o| o.personal_save),
+        saved_progress: launch_options
+            .iter()
+            .any(|o| o.personal_save || (saves.is_some() && keeps(o))),
         saves,
         title: manifest.title,
         developer: manifest.developer,
@@ -385,6 +435,44 @@ pub fn load_game(dir: &Path) -> Result<LoadedGame, String> {
         id,
     };
     Ok(LoadedGame { game, warnings })
+}
+
+/// A launch option's `save` / `preset`. A preset outside the package is an
+/// error like any other path; a word we don't know only costs the choice.
+fn save_start(
+    save: Option<String>,
+    preset: Option<String>,
+    dir: &Path,
+    n: usize,
+    warnings: &mut Vec<String>,
+) -> Result<Option<SaveStart>, String> {
+    if let Some(raw) = non_blank(preset) {
+        if save.is_some() {
+            warnings.push(format!(
+                "launchers[{n}]: `save` is ignored next to `preset`"
+            ));
+        }
+        if package_relative("preset", &raw)?.as_os_str().is_empty() {
+            return Err(format!(
+                "`preset: {raw}` must be a folder inside the package"
+            ));
+        }
+        return Ok(Some(SaveStart::Preset(join_in_package(
+            dir, "preset", &raw,
+        )?)));
+    }
+    Ok(match non_blank(save).as_deref().map(str::trim) {
+        None => None,
+        Some("own") => Some(SaveStart::Own),
+        Some("new") => Some(SaveStart::New),
+        Some("shared") => Some(SaveStart::Shared),
+        Some(other) => {
+            warnings.push(format!(
+                "launchers[{n}]: unknown `save: {other}` (own, new or shared) - ignored"
+            ));
+            None
+        }
+    })
 }
 
 /// The manifest's `saves`, checked.
@@ -1360,6 +1448,65 @@ launchers:
         );
         assert!(both.game.saves.is_none() && both.game.saved_progress);
         assert!(both.warnings.iter().any(|w| w.contains("personal-save")));
+    }
+
+    #[test]
+    fn launch_options_say_where_progress_starts() {
+        let root = TempDir::new().unwrap();
+        let option = |extra: &str| format!("  - type: steam\n    appId: 1\n{extra}");
+        let saves = "saves:\n  folder: ~/x\n  files: ['*']\n";
+        let load = |id: &str, body: String| {
+            let dir = package(&root, id, &format!("{PS2}{body}"));
+            load_game(&dir).map(|l| (l, dir))
+        };
+        let all = [
+            option(""),
+            option("    save: own\n"),
+            option("    save: new\n"),
+            option("    save: shared\n"),
+            option("    preset: saves/complete\n"),
+            option("    save: sideways\n"),
+        ]
+        .concat();
+        let (loaded, dir) = load("a", format!("{all}{saves}")).unwrap();
+        let starts: Vec<_> = loaded
+            .game
+            .launch_options
+            .iter()
+            .map(|o| o.save.clone())
+            .collect();
+        assert_eq!(
+            starts,
+            [
+                None,
+                Some(SaveStart::Own),
+                Some(SaveStart::New),
+                Some(SaveStart::Shared),
+                Some(SaveStart::Preset(dir.join("saves/complete"))),
+                None,
+            ]
+        );
+        assert!(loaded.game.saved_progress);
+        assert!(loaded.warnings.iter().any(|w| w.contains("sideways")));
+        let v = serde_json::to_value(&loaded.game.launch_options).unwrap();
+        assert_eq!(
+            (&v[0]["save"], &v[4]["save"]),
+            (&serde_json::Value::Null, &"preset".into())
+        );
+
+        // Without `saves` there is nothing to choose.
+        let (loaded, _) = load("b", all).unwrap();
+        assert!(loaded.game.launch_options.iter().all(|o| o.save.is_none()));
+        // Nothing here keeps a player's progress.
+        let (loaded, _) = load("c", format!("{}{saves}", option("    save: shared\n"))).unwrap();
+        assert!(!loaded.game.saved_progress);
+        for bad in ["../other", "/etc", "."] {
+            assert!(load(
+                "d",
+                format!("{}{saves}", option(&format!("    preset: {bad}\n")))
+            )
+            .is_err());
+        }
     }
 
     #[test]

@@ -831,6 +831,7 @@ function LauncherApp() {
               game={game()}
               tiles={actions.currentLaunchTiles()}
               selectedIndex={state.selectedLaunchOptionIndex}
+              keepsProgress={state.player.info !== null && state.player.personalSaves}
               onLaunch={(index) => {
                 const tile = actions.currentLaunchTiles()[index];
                 if (!tile) return;

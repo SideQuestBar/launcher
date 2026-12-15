@@ -306,44 +306,62 @@ pub fn prepare_launch(
     option: &LaunchOption,
     slot: Option<u8>,
 ) -> Result<(), LauncherError> {
-    let players = crate::remote::players(app);
-    if let Some(players) = &players {
-        players.settle_saves()?;
+    if let Some(saves) = saves(app) {
+        saves.settle().map_err(|e| {
+            log::error!("not launching: the last game's save files are still in place: {e}");
+            LauncherError::SavesUnavailable(e)
+        })?;
     }
     let cards = cards_of(option);
     prepare_cards(app, game_id, cards, slot)?;
-    if let (Some(players), None | Some((_, Cards::Shared))) = (players, cards) {
-        prepare_save_files(app, &players, game_id, option)?;
+    if matches!(cards, None | Some((_, Cards::Shared))) {
+        prepare_save_files(app, game_id, option)?;
     }
     Ok(())
 }
 
-/// Puts the signed-in player's save files in place (`saves` in the
-/// manifest). After [`prepare_cards`]: `{memoryCards}` is the emulator's own
-/// folder then. Not for a preset or personal-save option, which runs on
-/// cards of its own.
+fn saves(app: &tauri::AppHandle) -> Option<Arc<crate::remote::saves::Saves>> {
+    use tauri::Manager;
+    app.try_state::<crate::AppState>()
+        .map(|s| Arc::clone(&s.saves))
+}
+
+/// Puts the save files in place the launch option asks for (`saves` in the
+/// manifest, `save` / `preset` of the option). After [`prepare_cards`]:
+/// `{memoryCards}` is the emulator's own folder then. Not for an option with
+/// preset or personal memory cards, which runs on cards of its own.
 fn prepare_save_files(
     app: &tauri::AppHandle,
-    players: &crate::remote::player::Players,
     game_id: &str,
     option: &LaunchOption,
 ) -> Result<(), LauncherError> {
+    use crate::remote::saves::{FileSource, FileTarget};
     use crate::save_files::{resolve_folder, OffLimits};
+    use crate::types::SaveStart;
     use tauri::Manager;
     let Some(state) = app.try_state::<crate::AppState>() else {
         return Ok(());
     };
-    let Some(rules) = state
-        .games
-        .iter()
-        .find(|g| g.id == game_id)
-        .and_then(|g| g.saves.as_ref())
-    else {
+    let Some(game) = state.games.iter().find(|g| g.id == game_id) else {
         return Ok(());
     };
-    if !players.signed_in() {
+    let Some(rules) = game.saves.as_ref() else {
         return Ok(());
-    }
+    };
+    let players = crate::remote::players(app);
+    let keeps = players.as_ref().is_some_and(|p| p.keeps_progress());
+    let source = match &option.save {
+        Some(SaveStart::Shared) => return Ok(()),
+        Some(SaveStart::Preset(folder)) => FileSource::Preset(folder),
+        Some(SaveStart::New) => FileSource::New,
+        None | Some(SaveStart::Own) if keeps => FileSource::Own,
+        Some(SaveStart::Own) if players.is_some_and(|p| p.config().cloud_saves) => {
+            return Err(LauncherError::SavesUnavailable(
+                "sign in to continue your own save".into(),
+            ))
+        }
+        None | Some(SaveStart::Own) => return Ok(()),
+    };
     let package = state.games_dir.join(game_id);
     let cards = Emulator::of(&option.launcher)
         .map(|e| state.memory_cards.card_folder(e))
@@ -358,21 +376,41 @@ fn prepare_save_files(
     )
     .map_err(LauncherError::SavesUnavailable)?;
     let Some(root) = root else {
-        log::warn!(
-            "'{game_id}': the save folder '{}' doesn't exist for this launch option - the \
-             player's progress is not kept",
+        let why = format!(
+            "the save folder '{}' doesn't exist for this launch option",
             rules.folder
         );
-        return Ok(());
+        log::warn!("'{game_id}': {why}");
+        // The option promised a certain start; without one the game just
+        // runs on the station's files.
+        return match option.save {
+            None => Ok(()),
+            Some(_) => Err(LauncherError::SavesUnavailable(why)),
+        };
     };
-    players.prepare_files(
-        game_id,
-        crate::remote::saves::FileTarget {
-            root,
-            rules: rules.files.clone(),
-            off_limits: OffLimits::new(&state.app_data_dir, &package, &option.launcher),
-        },
-    )
+    let presets: Vec<PathBuf> = game
+        .launch_options
+        .iter()
+        .filter_map(|o| match &o.save {
+            Some(SaveStart::Preset(folder)) => Some(folder.clone()),
+            _ => None,
+        })
+        .collect();
+    let target = FileTarget {
+        root,
+        rules: rules.files.clone(),
+        off_limits: OffLimits::new(&state.app_data_dir, &package, &option.launcher, &presets),
+    };
+    match crate::remote::players(app) {
+        Some(players) => players.prepare_files(game_id, target, source),
+        None => state
+            .saves
+            .prepare_files(None, game_id, target, source)
+            .map_err(|e| {
+                log::warn!("not launching '{game_id}': {e}");
+                LauncherError::SavesUnavailable(e)
+            }),
+    }
 }
 
 fn prepare_cards(
@@ -412,8 +450,8 @@ fn prepare_cards(
 
 /// The launch [`prepare_launch`] ran for didn't happen.
 pub fn launch_failed(app: &tauri::AppHandle) {
-    if let Some(p) = crate::remote::players(app) {
-        p.launch_failed();
+    if let Some(saves) = saves(app) {
+        saves.abort();
     }
     if let Some(mc) = memory_cards(app) {
         mc.release();
@@ -421,7 +459,11 @@ pub fn launch_failed(app: &tauri::AppHandle) {
 }
 
 /// A game session ended (after the player's cards were read for upload).
-pub fn on_session_end(app: &tauri::AppHandle) {
+pub fn on_session_end(app: &tauri::AppHandle, game_id: &str) {
+    // Already done by the remote hook, unless remote management is off.
+    if let Some(saves) = saves(app) {
+        saves.finish(game_id);
+    }
     if let Some(mc) = memory_cards(app) {
         mc.release();
     }

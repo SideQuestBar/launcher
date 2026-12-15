@@ -132,7 +132,14 @@
     "emptySlot": "Vide",
     "savedSlot": "Sauvegardée",
     "savedOn": "Sauvegardée le {{ date }}",
-    "signInForSaves": "Connecte-toi pour jouer sur tes propres cartes mémoire. Appuie sur A pour te connecter."
+    "signInForSaves": "Connecte-toi pour continuer ta propre partie. Appuie sur A pour te connecter.",
+    "own": "Continuer ma partie",
+    "new": "Nouvelle partie",
+    "shared": "Partie commune",
+    "newHint": "Commence du début et devient ta sauvegarde. L'ancienne reste dans l'historique de ton profil.",
+    "newGuestHint": "Commence du début. La progression n'est gardée que si tu es connecté.",
+    "sharedHint": "Reprends là où la dernière personne s'est arrêtée. Tout le monde joue sur cette partie.",
+    "presetHint": "Démarre à chaque fois d'une sauvegarde préparée. La progression n'est pas gardée."
   },
   "controllerLayout": {
     "leftStick": "Stick gauche",
