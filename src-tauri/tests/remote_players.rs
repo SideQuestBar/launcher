@@ -435,6 +435,32 @@ fn a_session_ended_elsewhere_signs_the_player_out() {
 }
 
 #[test]
+fn a_favourite_added_on_the_website_shows_up_right_away() {
+    let (url, platform) = start_platform(Platform {
+        favorites: vec!["celeste".into()],
+        ..Platform::default()
+    });
+    let s = station(&url);
+    assert!(!s.players.refresh_remote(None), "nobody is signed in");
+    sign_in(&s);
+    wait_for("the first favourites", || {
+        s.players.state().favorites == ["celeste"]
+    });
+
+    platform.lock().unwrap().favorites = vec!["ico".into(), "celeste".into()];
+    assert!(!s.players.refresh_remote(Some("S0")), "another session");
+    assert!(s.players.refresh_remote(Some("S1")));
+    // Long before the next heartbeat, and the frontend is told.
+    wait_for("the new favourite", || {
+        s.events
+            .lock()
+            .unwrap()
+            .last()
+            .is_some_and(|e| e.favorites == ["ico", "celeste"])
+    });
+}
+
+#[test]
 fn guests_have_no_personal_slots_and_shared_launches_touch_nothing() {
     let (url, _platform) = start_platform(Platform::default());
     let s = station(&url);

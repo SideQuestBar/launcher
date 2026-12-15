@@ -103,8 +103,8 @@ fn is_only_game_clear_sentinel(s: &str) -> bool {
     )
 }
 
-/// Optional `"sessionId"` of a `sign_out` JSON payload: the one player
-/// session to end (see `Players::sign_out_remote`).
+/// Optional `"sessionId"` of a `sign_out` / `refresh_player` JSON payload: the
+/// one player session it is about (see `Players::sign_out_remote`).
 fn extract_session_id(parsed: &Option<Value>) -> Option<String> {
     parsed
         .as_ref()
@@ -123,6 +123,15 @@ fn sign_out_result(signed_out: Option<bool>) -> (bool, &'static str) {
         Some(true) => (true, "player signed out"),
         // Nobody to sign out is what the sender wanted anyway.
         Some(false) => (true, "nobody was signed in"),
+    }
+}
+
+/// The ack of `cmd/refresh_player`, like [`sign_out_result`].
+fn refresh_player_result(refreshed: Option<bool>) -> (bool, &'static str) {
+    match refreshed {
+        None => (false, "player sign-in is off"),
+        Some(true) => (true, "refreshing the player"),
+        Some(false) => (true, "nobody to refresh"),
     }
 }
 
@@ -496,6 +505,13 @@ pub(super) fn dispatch_action(
             );
             publish_result(ok, message);
         }
+        "refresh_player" => {
+            let (ok, message) = refresh_player_result(
+                crate::remote::players(app_handle)
+                    .map(|players| players.refresh_remote(extract_session_id(parsed).as_deref())),
+            );
+            publish_result(ok, message);
+        }
         "easter_egg" => {
             // `ok` means "event dispatched to the frontend", not "overlay
             // opened" - the frontend gates it (playing / locked / …).
@@ -731,6 +747,22 @@ mod tests {
         assert_eq!(sign_out_result(None), (false, "player sign-in is off"));
         assert_eq!(sign_out_result(Some(true)), (true, "player signed out"));
         assert_eq!(sign_out_result(Some(false)), (true, "nobody was signed in"));
+    }
+
+    #[test]
+    fn refresh_player_acks_say_what_happened() {
+        assert_eq!(
+            refresh_player_result(None),
+            (false, "player sign-in is off")
+        );
+        assert_eq!(
+            refresh_player_result(Some(true)),
+            (true, "refreshing the player")
+        );
+        assert_eq!(
+            refresh_player_result(Some(false)),
+            (true, "nobody to refresh")
+        );
     }
 
     #[test]

@@ -299,6 +299,21 @@ impl Players {
         }
     }
 
+    /// [`Players::refresh`] on the platform's request (MQTT
+    /// `cmd/refresh_player`: the player changed something on the website).
+    /// With `session`, only when that session is still the active one. `false`
+    /// when there was nothing to refresh.
+    pub fn refresh_remote(&self, session: Option<&str>) -> bool {
+        let Some(active) = self.session_id() else {
+            return false;
+        };
+        if session.is_some_and(|wanted| wanted != active) {
+            return false;
+        }
+        self.send(Cmd::Refresh(false));
+        true
+    }
+
     fn send(&self, cmd: Cmd) {
         if let Some(tx) = lock_or_recover(&self.tx).as_ref() {
             let _ = tx.send(cmd);
