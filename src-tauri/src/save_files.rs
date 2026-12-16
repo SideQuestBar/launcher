@@ -27,6 +27,9 @@ const MEMORY_CARDS: &str = "{memoryCards}";
 /// folder holding `drive_c`.
 const PREFIX: &str = "{prefix}";
 
+/// A file half copied over a link ([`detach_link`]); never part of a save.
+const PARTIAL: &str = ".sidelauncher-partial";
+
 /// `saves` of a manifest.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SaveRules {
@@ -438,9 +441,11 @@ pub fn scan(root: &Path, matcher: &Matcher, off_limits: &OffLimits) -> Result<Ve
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(e) => return Err(format!("{}: {e}", root.display())),
     };
-    walk(&root, |path, segments| {
-        !off_limits.covers(path) && matcher.reaches_into(segments)
-    })
+    walk(
+        &root,
+        |path, segments| !off_limits.covers(path) && matcher.reaches_into(segments),
+        |_, kind| kind.is_file(),
+    )
     .map(|files| {
         files
             .into_iter()
@@ -449,15 +454,37 @@ pub fn scan(root: &Path, matcher: &Matcher, off_limits: &OffLimits) -> Result<Ve
     })
 }
 
+/// The symbolic links leading into the folder `into`, in the folders the rules
+/// reach: the player's linked files, also where the game moved them to a name
+/// the rules don't include.
+pub fn links_into(
+    root: &Path,
+    matcher: &Matcher,
+    off_limits: &OffLimits,
+    into: &Path,
+) -> Result<Vec<String>, String> {
+    walk(
+        root,
+        |path, segments| !off_limits.covers(path) && matcher.reaches_into(segments),
+        |path, kind| {
+            kind.is_symlink() && std::fs::read_link(path).is_ok_and(|to| to.starts_with(into))
+        },
+    )
+}
+
 /// Every file below `root`, sorted, as relative paths.
 pub fn list_tree(root: &Path) -> Result<Vec<String>, String> {
     if !root.exists() {
         return Ok(Vec::new());
     }
-    walk(root, |_, _| true)
+    walk(root, |_, _| true, |_, kind| kind.is_file())
 }
 
-fn walk(root: &Path, enter: impl Fn(&Path, &[&str]) -> bool) -> Result<Vec<String>, String> {
+fn walk(
+    root: &Path,
+    enter: impl Fn(&Path, &[&str]) -> bool,
+    wanted: impl Fn(&Path, std::fs::FileType) -> bool,
+) -> Result<Vec<String>, String> {
     let mut out = Vec::new();
     let mut seen = 0usize;
     let mut todo = vec![String::new()];
@@ -489,6 +516,9 @@ fn walk(root: &Path, enter: impl Fn(&Path, &[&str]) -> bool) -> Result<Vec<Strin
             let Some(name) = entry.file_name().to_str().map(String::from) else {
                 continue;
             };
+            if name == PARTIAL {
+                continue;
+            }
             let path = if rel.is_empty() {
                 name
             } else {
@@ -500,7 +530,7 @@ fn walk(root: &Path, enter: impl Fn(&Path, &[&str]) -> bool) -> Result<Vec<Strin
             let kind = entry
                 .file_type()
                 .map_err(|e| format!("{}: {e}", entry.path().display()))?;
-            if kind.is_file() {
+            if wanted(&entry.path(), kind) {
                 out.push(path);
             } else if kind.is_dir() {
                 let segments: Vec<&str> = path.split('/').collect();
@@ -541,17 +571,42 @@ pub fn copy_file(from: &Path, to: &Path, rel: &str) -> Result<(), String> {
     if std::fs::symlink_metadata(&dest).is_ok_and(|m| m.file_type().is_symlink()) {
         return Err(format!("{} is a symbolic link", dest.display()));
     }
-    let err = |e: std::io::Error| format!("cannot copy {}: {e}", source.display());
-    let modified = std::fs::metadata(&source).and_then(|m| m.modified());
-    std::fs::copy(&source, &dest).map_err(err)?;
+    copy(&source, &dest).map_err(|e| format!("cannot copy {}: {e}", source.display()))
+}
+
+fn copy(source: &Path, dest: &Path) -> std::io::Result<()> {
+    let modified = std::fs::metadata(source).and_then(|m| m.modified());
+    std::fs::copy(source, dest)?;
     if let (Ok(time), Ok(f)) = (
         modified,
-        std::fs::OpenOptions::new().append(true).open(&dest),
+        std::fs::OpenOptions::new().append(true).open(dest),
     ) {
         let _ = f.set_modified(time);
         let _ = f.sync_all();
     }
     Ok(())
+}
+
+/// Makes `to/rel` a symbolic link to `from/rel` (`from` is absolute).
+pub fn link_file(from: &Path, to: &Path, rel: &str) -> Result<(), String> {
+    let dest = target(to, rel)?;
+    std::os::unix::fs::symlink(from.join(rel), &dest)
+        .map_err(|e| format!("cannot link {}: {e}", dest.display()))
+}
+
+/// Replaces the link `root/rel` by a copy of the file it leads to, in one
+/// step. A link to nothing is removed.
+pub fn detach_link(root: &Path, rel: &str) -> Result<(), String> {
+    let link = root.join(rel);
+    let err = |e: std::io::Error| format!("cannot detach {}: {e}", link.display());
+    let source = std::fs::read_link(&link).map_err(err)?;
+    if !source.exists() {
+        log::warn!("{} led to a file that is gone", link.display());
+        return std::fs::remove_file(&link).map_err(err);
+    }
+    let partial = link.with_file_name(PARTIAL);
+    copy(&source, &partial).map_err(err)?;
+    std::fs::rename(&partial, &link).map_err(err)
 }
 
 /// Moves `from/rel` to `to/rel`, also across file systems.

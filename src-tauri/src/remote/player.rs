@@ -17,7 +17,7 @@
 use super::client::{ApiError, StationClient};
 use super::model::{now_iso, read_json, remove_file_durable, RemotePaths};
 use super::saves::{FileSource, FileTarget, SaveKind, SaveOwner, Saves};
-use super::uploads::{SaveFile, Uploads};
+use super::uploads::{SaveFile, SaveVersions, Uploads};
 use crate::config::PlayerConfig;
 use crate::memory_cards::{Emulator, MemoryCards, PERSONAL_SLOTS};
 use crate::types::LauncherError;
@@ -30,6 +30,11 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const HEARTBEAT_EVERY: Duration = Duration::from_secs(60);
+
+/// How often unused copies of saves are looked for, besides every sign-in
+/// and sign-out.
+const SWEEP_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
+
 /// One press of the Share button can arrive twice (controller + keyboard
 /// shortcut, key repeat); one screenshot per this interval.
 const SCREENSHOT_DEBOUNCE: Duration = Duration::from_millis(1500);
@@ -179,8 +184,8 @@ struct Active {
 }
 
 enum Cmd {
-    /// Heartbeat now; with `true`, also load the player's memory cards.
-    Refresh(bool),
+    /// Heartbeat now.
+    Refresh,
 }
 
 type Emit = Box<dyn Fn(&PlayerEvent) + Send + Sync>;
@@ -286,7 +291,7 @@ impl Players {
             log::error!("remote: cannot spawn the player thread: {e}");
         }
         if self.signed_in() {
-            self.send(Cmd::Refresh(true));
+            self.send(Cmd::Refresh);
         }
     }
 
@@ -294,7 +299,7 @@ impl Players {
     /// than at the next heartbeat.
     pub fn refresh(&self) {
         if self.signed_in() {
-            self.send(Cmd::Refresh(false));
+            self.send(Cmd::Refresh);
         }
     }
 
@@ -309,7 +314,7 @@ impl Players {
         if session.is_some_and(|wanted| wanted != active) {
             return false;
         }
-        self.send(Cmd::Refresh(false));
+        self.send(Cmd::Refresh);
         true
     }
 
@@ -321,13 +326,18 @@ impl Players {
 
     fn run(&self, rx: mpsc::Receiver<Cmd>) {
         let mut failing = false;
+        let mut swept = Instant::now();
         loop {
-            let load_saves = match rx.recv_timeout(HEARTBEAT_EVERY) {
-                Ok(Cmd::Refresh(saves)) => saves,
-                Err(RecvTimeoutError::Timeout) => false,
+            match rx.recv_timeout(HEARTBEAT_EVERY) {
+                Ok(Cmd::Refresh) | Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => return,
-            };
-            self.heartbeat(load_saves, &mut failing);
+            }
+            self.heartbeat(&mut failing);
+            // Also on a station nobody signs in to any more.
+            if swept.elapsed() >= SWEEP_EVERY {
+                swept = Instant::now();
+                self.saves.sweep();
+            }
         }
     }
 
@@ -337,7 +347,7 @@ impl Players {
             .map(|a| (a.stored.token.clone(), a.stored.session_id.clone()))
     }
 
-    fn heartbeat(&self, load_saves: bool, failing: &mut bool) {
+    fn heartbeat(&self, failing: &mut bool) {
         let Some((token, session_id)) = self.token() else {
             return;
         };
@@ -370,14 +380,8 @@ impl Players {
                     self.persist();
                     (self.emit)(&self.snapshot_event(None));
                 }
-                // A save restored (or copied from a preset) on the website
-                // reaches the station within a heartbeat, not only at the
-                // next sign-in.
-                if saves_changed && !load_saves {
-                    self.saves.forget_known();
-                }
-                if load_saves || saves_changed {
-                    self.saves.sync_in_background(&self.client, &token, &state);
+                if saves_changed {
+                    self.saves.forget_outdated(&state);
                 }
             }
             Err(ApiError::PlayerSessionEnded(reason)) => {
@@ -485,7 +489,7 @@ impl Players {
         });
         self.persist();
         (self.emit)(&self.snapshot_event(None));
-        self.send(Cmd::Refresh(true));
+        self.send(Cmd::Refresh);
     }
 
     /// Clears the local session if it is still `session_id`.

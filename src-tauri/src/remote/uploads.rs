@@ -104,7 +104,8 @@ pub trait SaveVersions: Send + Sync {
     fn current_version(&self, player_id: &str, game: &str, slot: u8) -> Option<Option<u64>>;
     /// The platform stored a new version.
     fn uploaded(&self, player_id: &str, game: &str, slot: u8, version: u64);
-    /// The queue drained a job: per-player caches may now be removable.
+    /// Deletes the copies of saves nobody used for a month. Called when the
+    /// queue drained a job, which may have held one back.
     fn sweep(&self);
 }
 

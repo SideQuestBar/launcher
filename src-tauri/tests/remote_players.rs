@@ -41,12 +41,10 @@ struct Platform {
     /// The player's slot 1 of `ico`: (version, card content).
     save: Option<(u64, Vec<u8>)>,
     /// The player's save files of `neon`: (version, path → content).
-    files: Option<(u64, Vec<(&'static str, &'static str)>)>,
+    files: Option<(u64, Vec<(String, String)>)>,
     uploads: HashMap<String, Vec<u8>>,
     saves_put: Vec<serde_json::Value>,
     logouts: Vec<String>,
-    /// How long a card download takes.
-    blob_delay: Duration,
     blob_requests: u32,
 }
 
@@ -140,11 +138,14 @@ fn handle(stream: &mut TcpStream, st: &Arc<Mutex<Platform>>) {
         }
     }
     match (method.as_str(), route.as_str()) {
-        ("POST", "player/logins") => respond(
-            stream,
-            "201 Created",
-            br#"{"id":"L1","code":"K7QM-3XWP","url":"https://web/link?code=K7QM3XWP","expiresAt":"t","pollIntervalSecs":1}"#,
-        ),
+        ("POST", "player/logins") => {
+            p.polls = 0;
+            respond(
+                stream,
+                "201 Created",
+                br#"{"id":"L1","code":"K7QM-3XWP","url":"https://web/link?code=K7QM3XWP","expiresAt":"t","pollIntervalSecs":1}"#,
+            )
+        }
         ("GET", "player/logins/L1") => {
             p.polls += 1;
             if p.polls == 1 {
@@ -171,25 +172,27 @@ fn handle(stream: &mut TcpStream, st: &Arc<Mutex<Platform>>) {
             let game = r["player/favorites/".len()..].to_string();
             p.favorites.retain(|g| g != &game);
             p.favorites.insert(0, game);
-            let body = format!(r#"{{"favorites":{}}}"#, serde_json::to_string(&p.favorites).unwrap());
+            let body = format!(
+                r#"{{"favorites":{}}}"#,
+                serde_json::to_string(&p.favorites).unwrap()
+            );
             respond(stream, "200 OK", body.as_bytes())
         }
         ("GET", r) if r.starts_with("player/blobs/") => {
             let hash = &r["player/blobs/".len()..];
             p.blob_requests += 1;
-            let delay = p.blob_delay;
-            let file = p.files.iter().flat_map(|(_, files)| files).find_map(|(_, data)| {
-                (sha(data.as_bytes()) == hash).then(|| data.as_bytes().to_vec())
-            });
+            let file = p
+                .files
+                .iter()
+                .flat_map(|(_, files)| files)
+                .find_map(|(_, data)| {
+                    (sha(data.as_bytes()) == hash).then(|| data.as_bytes().to_vec())
+                });
             if let Some(data) = file {
                 return respond(stream, "200 OK", &data);
             }
             match p.save.clone() {
-                Some((_, data)) if sha(&data) == hash => {
-                    drop(p);
-                    std::thread::sleep(delay);
-                    respond(stream, "200 OK", &data)
-                }
+                Some((_, data)) if sha(&data) == hash => respond(stream, "200 OK", &data),
                 _ => respond(stream, "404 Not Found", b"{}"),
             }
         }
@@ -205,8 +208,24 @@ fn handle(stream: &mut TcpStream, st: &Arc<Mutex<Platform>>) {
         }
         ("PUT", "saves/ico" | "saves/neon") => {
             let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            let version = v["baseVersion"].as_u64().unwrap_or(0) + 1;
+            if v["archive"] != true {
+                let files = v["files"].as_array().unwrap().iter().map(|f| {
+                    let data = p.uploads[f["sha256"].as_str().unwrap()].clone();
+                    (f["name"].as_str().unwrap().to_string(), data)
+                });
+                if route == "saves/ico" {
+                    p.save = files.map(|(_, data)| (version, data)).next();
+                } else {
+                    let files = files
+                        .map(|(name, data)| (name, String::from_utf8(data).unwrap()))
+                        .collect();
+                    p.files = Some((version, files));
+                }
+            }
             p.saves_put.push(v);
-            respond(stream, "200 OK", br#"{"version":4}"#)
+            let body = format!(r#"{{"version":{version}}}"#);
+            respond(stream, "200 OK", body.as_bytes())
         }
         _ => respond(stream, "404 Not Found", b"{}"),
     }
@@ -323,11 +342,8 @@ fn qr_sign_in_loads_the_card_and_uploads_the_played_one() {
     let mode = std::fs::metadata(&stored).unwrap().permissions().mode();
     assert_eq!(mode & 0o777, 0o600, "the player token is private");
 
-    // The heartbeat after sign-in brings the favourites and the cards.
+    // The heartbeat after sign-in brings the favourites, but no cards yet.
     let card = slot_dir(&s.appdata, 1).join("Mcd001.ps2");
-    wait_for("the card download", || {
-        std::fs::read(&card).ok().as_deref() == Some(b"cloud card v3")
-    });
     wait_for("the favourites", || {
         s.players.state().favorites == ["celeste"]
     });
@@ -344,10 +360,13 @@ fn qr_sign_in_loads_the_card_and_uploads_the_played_one() {
         .iter()
         .any(|e| e.player.as_ref().is_some_and(|p| p.name == "Ada")));
 
-    // Launch on slot 1: PCSX2 is pointed at that slot's folder.
+    // Launch on slot 1: the card is downloaded and PCSX2 pointed at that
+    // slot's folder.
+    assert_eq!(platform.lock().unwrap().blob_requests, 0);
     s.players
         .prepare_personal("ico", Emulator::Pcsx2, 1)
         .unwrap();
+    assert_eq!(std::fs::read(&card).unwrap(), b"cloud card v3");
     let ini = std::fs::read_to_string(&s.ini).unwrap();
     assert!(
         ini.contains(&format!(
@@ -398,10 +417,8 @@ fn qr_sign_in_loads_the_card_and_uploads_the_played_one() {
         s.events.lock().unwrap().last().unwrap().reason.as_deref(),
         Some("user")
     );
-    // Nothing left to upload: the player's cards are removed.
-    wait_for("the cache cleanup", || {
-        !s.appdata.join("remote/players/u1").exists()
-    });
+    // Their cards stay for the next time.
+    assert_eq!(std::fs::read(&card).unwrap(), b"card after playing");
 }
 
 #[test]
@@ -589,6 +606,9 @@ fn a_sync_uploads_cards_the_platform_never_got_instead_of_overwriting_them() {
         write_card(appdata, 1, b"played, never uploaded");
     });
     assert!(s.players.signed_in());
+    s.players
+        .prepare_personal("ico", Emulator::Pcsx2, 1)
+        .unwrap();
 
     wait_for("the save upload", || {
         !platform.lock().unwrap().saves_put.is_empty()
@@ -602,47 +622,6 @@ fn a_sync_uploads_cards_the_platform_never_got_instead_of_overwriting_them() {
         "not downloaded over"
     );
     assert_eq!(platform.lock().unwrap().blob_requests, 0);
-}
-
-#[test]
-fn a_slow_card_download_holds_up_neither_launches_nor_the_slot_being_played() {
-    let (url, platform) = start_platform(Platform {
-        save: Some((3, b"cloud card v3".to_vec())),
-        blob_delay: Duration::from_millis(1500),
-        ..Platform::default()
-    });
-    let s = station(&url);
-    sign_in(&s);
-    wait_for("the background download to start", || {
-        platform.lock().unwrap().blob_requests > 0
-    });
-
-    // Another slot launches right away, without waiting for the download.
-    let started = Instant::now();
-    s.players
-        .prepare_personal("ico", Emulator::Pcsx2, 2)
-        .unwrap();
-    assert!(
-        started.elapsed() < Duration::from_millis(1000),
-        "{:?}",
-        started.elapsed()
-    );
-    s.players.launch_failed();
-
-    // Slot 1 launches with its own download; once the game played on it,
-    // the background download finishing late must not replace the card.
-    s.players
-        .prepare_personal("ico", Emulator::Pcsx2, 1)
-        .unwrap();
-    let card = slot_dir(&s.appdata, 1).join("Mcd001.ps2");
-    assert_eq!(std::fs::read(&card).unwrap(), b"cloud card v3");
-    std::fs::write(&card, b"playing").unwrap();
-    std::thread::sleep(Duration::from_millis(2000));
-    assert_eq!(std::fs::read(&card).unwrap(), b"playing");
-    s.players.session_ended("ico");
-    wait_for("the save upload", || {
-        !platform.lock().unwrap().saves_put.is_empty()
-    });
 }
 
 #[test]
@@ -707,9 +686,10 @@ fn cards_an_older_launcher_left_are_kept_in_the_history_before_a_newer_save_load
         write_card(appdata, 1, b"maybe progress");
     });
     let card = slot_dir(&s.appdata, 1).join("Mcd001.ps2");
-    wait_for("the newer save", || {
-        std::fs::read(&card).ok().as_deref() == Some(b"cloud card v5")
-    });
+    s.players
+        .prepare_personal("ico", Emulator::Pcsx2, 1)
+        .unwrap();
+    assert_eq!(std::fs::read(&card).unwrap(), b"cloud card v5");
     wait_for("the history upload", || {
         !platform.lock().unwrap().saves_put.is_empty()
     });
@@ -743,15 +723,24 @@ fn write_tree(root: &Path, files: &[(&str, &str)]) {
     }
 }
 
+/// What a game sees below `root`: linked files are files.
 fn tree(root: &Path) -> Vec<(String, String)> {
-    sidequest_launcher_lib::save_files::list_tree(root)
-        .unwrap()
-        .into_iter()
-        .map(|rel| {
-            let data = std::fs::read_to_string(root.join(&rel)).unwrap();
-            (rel, data)
-        })
-        .collect()
+    let mut out = Vec::new();
+    let mut todo = vec![root.to_path_buf()];
+    while let Some(dir) = todo.pop() {
+        for entry in std::fs::read_dir(dir).unwrap().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                todo.push(path);
+                continue;
+            }
+            let rel = path.strip_prefix(root).unwrap().to_string_lossy();
+            let data = std::fs::read_to_string(&path).unwrap();
+            out.push((rel.into_owned(), data));
+        }
+    }
+    out.sort();
+    out
 }
 
 fn pairs(files: &[(&str, &str)]) -> Vec<(String, String)> {
@@ -784,10 +773,10 @@ fn cloud_files() -> Platform {
     Platform {
         files: Some((
             3,
-            vec![
+            pairs(&[
                 ("Saves/slot1.sav", "ada 1"),
                 ("Saves/deep/a/b.dat", "ada b"),
-            ],
+            ]),
         )),
         ..Platform::default()
     }
@@ -901,6 +890,213 @@ fn a_launch_without_knowing_the_players_save_is_refused() {
         .prepare_files("neon", neon_target(&s.appdata, &root), FileSource::Own)
         .is_err());
     assert_eq!(tree(&root), pairs(GUEST));
+}
+
+#[test]
+fn a_launch_links_the_players_files_and_only_downloads_what_is_new() {
+    let (url, platform) = start_platform(cloud_files());
+    let s = station(&url);
+    let root = game_folder(&s.appdata.join(".."));
+    let cache = s.appdata.join("remote/players/u1/saves/neon/1");
+    let target = || neon_target(&s.appdata, &root);
+    sign_in(&s);
+    std::thread::sleep(Duration::from_millis(150));
+    assert!(!cache.exists(), "nothing is downloaded before a launch");
+
+    s.players
+        .prepare_files("neon", target(), FileSource::Own)
+        .unwrap();
+    let slot1 = root.join("Saves/slot1.sav");
+    assert_eq!(
+        std::fs::read_link(&slot1).unwrap(),
+        cache.join("Saves/slot1.sav")
+    );
+    assert_eq!(platform.lock().unwrap().blob_requests, 2);
+    s.players.session_ended("neon");
+    assert_eq!(tree(&root), pairs(GUEST));
+
+    // Signed out and back: still there, so nothing to download - but the
+    // platform is asked, and one file is newer there.
+    s.players.sign_out("user");
+    assert!(cache.join("Saves/slot1.sav").exists());
+    sign_in(&s);
+    s.players
+        .prepare_files("neon", target(), FileSource::Own)
+        .unwrap();
+    assert_eq!(platform.lock().unwrap().blob_requests, 2);
+    s.players.session_ended("neon");
+    platform.lock().unwrap().files = Some((
+        7,
+        pairs(&[
+            ("Saves/slot1.sav", "ada 1, elsewhere"),
+            ("Saves/deep/a/b.dat", "ada b"),
+        ]),
+    ));
+    s.players
+        .prepare_files("neon", target(), FileSource::Own)
+        .unwrap();
+    assert_eq!(platform.lock().unwrap().blob_requests, 3);
+    assert_eq!(std::fs::read_to_string(&slot1).unwrap(), "ada 1, elsewhere");
+
+    // The game keeps the old file as a backup and writes a new one; another
+    // backup gets a name that isn't part of the save. One file is changed
+    // in place.
+    std::fs::rename(&slot1, root.join("Saves/slot1.bak")).unwrap();
+    std::fs::write(&slot1, "ada 1, further").unwrap();
+    std::fs::write(root.join("Saves/deep/a/b.dat"), "ada b, further").unwrap();
+    std::os::unix::fs::symlink(
+        cache.join("Saves/slot1.sav"),
+        root.join("Saves/slot1.sav.log"),
+    )
+    .unwrap();
+    s.players.session_ended("neon");
+    assert_eq!(tree(&root), pairs(GUEST), "no link stays behind");
+    let saved = pairs(&[
+        ("Saves/deep/a/b.dat", "ada b, further"),
+        ("Saves/slot1.bak", "ada 1, elsewhere"),
+        ("Saves/slot1.sav", "ada 1, further"),
+    ]);
+    assert_eq!(tree(&cache), saved);
+    wait_for("the upload", || {
+        platform.lock().unwrap().saves_put.len() == 1
+    });
+    let p = platform.lock().unwrap();
+    assert_eq!(p.saves_put[0]["baseVersion"], 7);
+    assert_eq!(p.saves_put[0]["files"].as_array().unwrap().len(), 3);
+}
+
+#[test]
+fn without_the_platform_a_kept_copy_only_starts_when_checked_this_sign_in() {
+    let (url, platform) = start_platform(cloud_files());
+    let s = station(&url);
+    let root = game_folder(&s.appdata.join(".."));
+    let target = || neon_target(&s.appdata, &root);
+    sign_in(&s);
+    let launch = || s.players.prepare_files("neon", target(), FileSource::Own);
+    launch().unwrap();
+    s.players.session_ended("neon");
+    platform.lock().unwrap().player_down = true;
+    launch().unwrap();
+    s.players.session_ended("neon");
+
+    s.players.sign_out("user");
+    sign_in(&s);
+    assert!(launch().is_err(), "there may be a newer one by now");
+    assert_eq!(tree(&root), pairs(GUEST));
+}
+
+#[test]
+fn progress_written_through_the_links_survives_a_crash() {
+    let (url, platform) = start_platform(cloud_files());
+    let mut root = std::path::PathBuf::new();
+    let s = station_after(&url, |appdata, _| {
+        root = appdata.parent().unwrap().join("home/Neon");
+        let cache = appdata.join("remote/players/u1/saves/neon/1");
+        write_tree(&cache, &[("Saves/slot1.sav", "ada further")]);
+        write_tree(
+            &root,
+            &[("settings.ini", "station settings"), ("Saves/new.sav", "x")],
+        );
+        std::os::unix::fs::symlink(cache.join("Saves/slot1.sav"), root.join("Saves/slot1.sav"))
+            .unwrap();
+        write_tree(&appdata.join("remote/guest-saves"), &GUEST[..2]);
+        let target = neon_target(appdata, &root);
+        write_json(
+            &appdata.join("remote/mounted-save.json"),
+            serde_json::json!({
+                "playerId": "u1", "sessionId": "S1", "game": "neon", "slot": 1,
+                "emulator": "files",
+                "baseline": { "Saves/slot1.sav": [sha(b"ada 1"), 5] },
+                "files": {
+                    "root": root.canonicalize().unwrap(), "rules": target.rules,
+                    "offLimits": target.off_limits, "phase": "mounted",
+                },
+            }),
+        );
+    });
+    assert_eq!(tree(&root), pairs(GUEST));
+    wait_for("the upload", || {
+        platform.lock().unwrap().saves_put.len() == 1
+    });
+    let p = platform.lock().unwrap();
+    assert!(p.uploads.contains_key(&sha(b"ada further")));
+    assert!(p.uploads.contains_key(&sha(b"x")));
+    drop(p);
+    drop(s);
+}
+
+#[test]
+fn a_save_too_large_to_keep_falls_back_to_the_last_complete_one() {
+    let (url, platform) = start_platform(cloud_files());
+    let s = station(&url);
+    let root = game_folder(&s.appdata.join(".."));
+    let target = || neon_target(&s.appdata, &root);
+    sign_in(&s);
+    s.players
+        .prepare_files("neon", target(), FileSource::Own)
+        .unwrap();
+    std::fs::write(root.join("Saves/slot1.sav"), "half of it").unwrap();
+    for i in 0..300 {
+        std::fs::write(root.join(format!("Saves/{i}.sav")), "x").unwrap();
+    }
+    s.players.session_ended("neon");
+    assert_eq!(tree(&root), pairs(GUEST));
+    s.players
+        .prepare_files("neon", target(), FileSource::Own)
+        .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(root.join("Saves/slot1.sav")).unwrap(),
+        "ada 1"
+    );
+    assert!(platform.lock().unwrap().saves_put.is_empty());
+}
+
+#[test]
+fn copies_unused_for_a_month_are_deleted_unless_the_platform_never_got_them() {
+    let (url, _platform) = start_platform(Platform::default());
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let days = |n: u64| now - n * 24 * 60 * 60;
+    let s = station_after(&url, |appdata, _| {
+        let player = |id: &str, saves: &[(&str, Option<u64>, &str)]| {
+            let dir = appdata.join("remote/players").join(id);
+            let mut games = serde_json::Map::new();
+            for (game, used_at, on_disk) in saves {
+                write_tree(&dir.join(format!("saves/{game}/1")), &[("a.sav", on_disk)]);
+                let mut record =
+                    serde_json::json!({ "version": 2, "files": { "a.sav": sha(b"uploaded") } });
+                if let Some(t) = used_at {
+                    record["usedAt"] = (*t).into();
+                }
+                games.insert(game.to_string(), serde_json::json!({ "1": record }));
+            }
+            write_json(
+                &dir.join("saves.json"),
+                serde_json::json!({ "games": games }),
+            );
+        };
+        player(
+            "regular",
+            &[
+                ("neon", Some(days(29)), "uploaded"),
+                ("old", Some(days(31)), "uploaded"),
+            ],
+        );
+        player("gone", &[("neon", Some(days(31)), "uploaded")]);
+        player("unsynced", &[("neon", Some(days(90)), "progress")]);
+        // Kept by a launcher that recorded no dates.
+        player("undated", &[("neon", None, "uploaded")]);
+    });
+    let players = s.appdata.join("remote/players");
+    assert!(players.join("regular/saves/neon/1/a.sav").exists());
+    assert!(!players.join("regular/saves/old/1").exists());
+    assert!(!players.join("gone").exists());
+    assert!(players.join("unsynced/saves/neon/1/a.sav").exists());
+    assert!(players.join("undated/saves/neon/1/a.sav").exists());
+    let dated = std::fs::read_to_string(players.join("undated/saves.json")).unwrap();
+    assert!(dated.contains("usedAt"), "{dated}");
 }
 
 #[test]

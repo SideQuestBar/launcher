@@ -384,6 +384,11 @@ Good to know:
 - A player's first session starts **without** a save, like a fresh install. Guests (nobody signed
   in) keep playing on the cabinet's own files, which are set aside while a player plays and are
   never uploaded.
+- The player's files are symbolic links in the save folder, leading to the cabinet's copy of their
+  save (`<appdata>/remote/players/`). Every launch checks for a newer version and downloads what
+  is missing; a copy nobody used for a month is deleted. A game or emulator in a sandbox must be
+  allowed to reach that folder, e.g. for the PCSX2 Flatpak
+  `flatpak override --user --filesystem=~/.local/share/bar.side-quest.launcher net.pcsx2.PCSX2`.
 - Changes are uploaded when the game has ended. If the cabinet can't find out which save a player
   has (no connection), it doesn't start the game for them rather than risk their progress; after
   signing out they can play as a guest.
@@ -392,7 +397,7 @@ Good to know:
   player's files with another's.
 - A launch option with preset memory cards (`memoryCards`) keeps those. `saves` can't be combined with a
   `personal-save` option - it replaces it.
-- Symbolic links are not followed, and the launcher's own data, SSH / GPG keys and autostart
+- Symbolic links of your own are not followed, and the launcher's own data, SSH / GPG keys and autostart
   folders are out of reach whatever the rules say.
 - A mistake in `saves` doesn't stop the game: it is logged, and nobody's progress is kept.
   `side-launcher-cli check` reports it.

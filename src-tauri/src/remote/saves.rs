@@ -7,28 +7,39 @@
 //! - **memory-card slots** for PCSX2 and DuckStation (the `personal-save`
 //!   launch option; shared and preset cards are [`crate::memory_cards`]).
 //!
-//! Save files are put in place for the length of a launch: the station's own
-//! files are moved to `<appdata>/remote/guest-saves/`, the player's are
-//! copied into the game's save folder, and when the game ends what it left
-//! is collected and the station's files go back ([`Saves::prepare_files`],
-//! [`Phase`]). They use slot 1 and share everything below with the cards.
+//! Both are kept under `<appdata>/remote/players/<player id>/saves/<game>/
+//! <slot>/`, save files in slot 1.
 //!
-//! ## Memory-card slots
+//! ## The station's copy
 //!
-//! Every player has up to [`PERSONAL_SLOTS`] slots per game, kept under
-//! `<appdata>/remote/players/<player id>/saves/<game>/<slot>/`. Right before
-//! a personal launch the emulator's memory-card folder is pointed at the
+//! Nothing is downloaded at sign-in. Every launch on a player's save asks the
+//! platform for its newest version and downloads what the station's copy
+//! lacks ([`Saves::ensure_current`]). When the platform can't be asked, the
+//! launch is refused - a player must never start on a blank or outdated save
+//! that would then replace their newer one - unless this station's copy is
+//! known to be the newest: it is still waiting to upload, or was checked
+//! since the player signed in.
+//!
+//! The copies outlive the sign-out, so that a returning player needs no
+//! download. One unused for [`KEEP_UNUSED`] is deleted ([`Saves::sweep`]),
+//! but never while it holds progress the platform hasn't got.
+//!
+//! ## Putting it in place
+//!
+//! For memory cards, the emulator's memory-card folder is pointed at the
 //! slot's folder ([`MemoryCards::mount`]).
 //!
-//! At sign-in the player's slots of the installed games with a personal-save
-//! option are downloaded. A slot whose state couldn't be established
-//! (offline) is retried at launch, and the launch is refused if that fails
-//! too: a player must never start on a blank card that would then replace
-//! their cloud save.
+//! Save files are exchanged for the length of a launch: the station's own
+//! files are moved to `<appdata>/remote/guest-saves/`, the player's are
+//! linked into the game's save folder (symbolic links, one per file: other
+//! files in that folder are the station's), and when the game ends what it
+//! left is collected and the station's files go back
+//! ([`Saves::prepare_files`], [`Phase`]). Games that save by writing a new
+//! file over the old one replace the link, and new saves are no links at
+//! all, so collecting takes both.
 //!
-//! When the emulator exits, a changed card set is queued for upload
-//! ([`super::uploads`]). The per-player folders stay until nothing in the
-//! upload queue refers to that player any more and they are signed out.
+//! When the game exits, a changed save is queued for upload
+//! ([`super::uploads`]).
 //!
 //! Cards the platform hasn't got are never overwritten. The mounted slot is
 //! recorded on disk for as long as a game runs on it, so after a crash,
@@ -38,10 +49,8 @@
 //! uploads it instead of downloading over it (the platform keeps the version
 //! it replaces in the slot's history).
 //!
-//! Sign-in syncs run on their own thread (`remote-saves`) and download
-//! without holding the lock, so a slow transfer holds up neither the player
-//! heartbeat nor a launch; the folder is only replaced if nothing touched
-//! the slot meanwhile.
+//! Downloads run without holding the lock; the folder is only replaced if
+//! nothing touched the slot meanwhile.
 
 use super::client::{ApiError, StationClient, MAX_UPLOAD_BYTES};
 use super::model::{
@@ -57,6 +66,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime};
 
 /// Server-side bound on the files of one save.
 const MAX_FILES: usize = 16;
@@ -68,6 +78,9 @@ const MAX_TREE_BYTES: u64 = 256 * 1024 * 1024;
 /// The `emulator` of a save made of the game's own files.
 const FILES_KIND: &str = "files";
 
+/// How long the station keeps its copy of a save nobody plays on.
+const KEEP_UNUSED: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+
 /// How a game keeps its players' progress.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SaveKind {
@@ -78,13 +91,6 @@ pub enum SaveKind {
 }
 
 impl SaveKind {
-    fn slots(self) -> std::ops::RangeInclusive<u8> {
-        match self {
-            SaveKind::Cards(_) => 1..=PERSONAL_SLOTS,
-            SaveKind::Files => 1..=1,
-        }
-    }
-
     fn as_str(self) -> &'static str {
         match self {
             SaveKind::Cards(e) => e.as_str(),
@@ -199,6 +205,17 @@ struct LocalSave {
     /// older launchers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     files: Option<BTreeMap<String, String>>,
+    /// Last launch, download or upload (Unix seconds); missing in records of
+    /// older launchers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    used_at: Option<u64>,
+}
+
+fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -226,6 +243,7 @@ impl LocalState {
         *self.entry(game, slot) = LocalSave {
             version,
             files: Some(files),
+            used_at: Some(unix_now()),
         };
     }
 }
@@ -344,19 +362,6 @@ pub struct FileTarget {
     pub off_limits: OffLimits,
 }
 
-/// A sign-in sync waiting for the `remote-saves` thread.
-struct SyncRequest {
-    client: StationClient,
-    token: String,
-    state: PlayerState,
-}
-
-#[derive(Default)]
-struct SyncQueue {
-    running: bool,
-    next: Option<SyncRequest>,
-}
-
 /// The signed-in player as far as the launch path is concerned.
 pub struct SaveOwner<'a> {
     pub player_id: &'a str,
@@ -373,12 +378,12 @@ pub struct Saves {
     personal_games: HashMap<String, SaveKind>,
     /// Serialises every change to the folders and state files.
     lock: Mutex<()>,
-    /// Slots whose platform state is known this sign-in.
+    /// Slots whose copy here was the platform's newest version when last
+    /// compared, this sign-in.
     known: Mutex<HashSet<SlotKey>>,
     active: Mutex<Option<ActiveSave>>,
     /// Player whose folders must stay (signed in right now).
     signed_in: Mutex<Option<String>>,
-    sync_queue: Mutex<SyncQueue>,
 }
 
 fn is_valid_slot(slot: u8) -> bool {
@@ -415,7 +420,6 @@ impl Saves {
             known: Mutex::new(HashSet::new()),
             active: Mutex::new(None),
             signed_in: Mutex::new(None),
-            sync_queue: Mutex::new(SyncQueue::default()),
         })
     }
 
@@ -457,14 +461,31 @@ impl Saves {
     pub fn set_player(&self, player_id: Option<&str>) {
         lock_or_recover(&self.known).clear();
         *lock_or_recover(&self.signed_in) = player_id.map(String::from);
-        if player_id.is_none() {
-            self.sweep();
-        }
+        self.sweep();
     }
 
-    /// The platform's saves changed: every slot is checked again.
-    pub fn forget_known(&self) {
-        lock_or_recover(&self.known).clear();
+    /// The platform's saves changed (played elsewhere, restored on the
+    /// website): copies that are no longer the newest aren't known any more.
+    pub fn forget_outdated(&self, state: &PlayerState) {
+        if !is_valid_player_id(&state.player.id) {
+            return;
+        }
+        let _guard = lock_or_recover(&self.lock);
+        let local = self.load_state(&state.player.id);
+        let known = lock_or_recover(&self.known).clone();
+        let outdated: Vec<SlotKey> = known
+            .into_iter()
+            .filter(|(player, game, slot)| {
+                *player == state.player.id
+                    && !self.in_use(player, game, *slot)
+                    && local.get(game, *slot).and_then(|s| s.version)
+                        != find(state, game, *slot).map(|s| s.version)
+            })
+            .collect();
+        let mut known = lock_or_recover(&self.known);
+        for slot in &outdated {
+            known.remove(slot);
+        }
     }
 
     fn is_known(&self, player_id: &str, game: &str, slot: u8) -> bool {
@@ -541,68 +562,6 @@ impl Saves {
         Ok(())
     }
 
-    /// Runs [`Saves::sync_all`] on the `remote-saves` thread, so that slow
-    /// downloads never hold up the player heartbeat. A request made while a
-    /// sync runs replaces any other waiting one and runs next.
-    pub fn sync_in_background(
-        self: &Arc<Self>,
-        client: &StationClient,
-        token: &str,
-        state: &PlayerState,
-    ) {
-        {
-            let mut queue = lock_or_recover(&self.sync_queue);
-            queue.next = Some(SyncRequest {
-                client: client.clone(),
-                token: token.to_string(),
-                state: state.clone(),
-            });
-            if queue.running {
-                return;
-            }
-            queue.running = true;
-        }
-        let me = Arc::clone(self);
-        let spawned = std::thread::Builder::new()
-            .name("remote-saves".into())
-            .spawn(move || loop {
-                let request = {
-                    let mut queue = lock_or_recover(&me.sync_queue);
-                    match queue.next.take() {
-                        Some(r) => r,
-                        None => {
-                            queue.running = false;
-                            return;
-                        }
-                    }
-                };
-                me.sync_all(&request.client, &request.token, &request.state);
-            });
-        if let Err(e) = spawned {
-            log::error!("remote: cannot spawn the save sync thread: {e}");
-            lock_or_recover(&self.sync_queue).running = false;
-        }
-    }
-
-    /// Brings the station's copy of every slot of the installed
-    /// personal-save games up to date with `state` (`GET /player`).
-    pub fn sync_all(&self, client: &StationClient, token: &str, state: &PlayerState) {
-        if !self.cloud_saves || !is_valid_player_id(&state.player.id) {
-            return;
-        }
-        let mut games: Vec<(&String, &SaveKind)> = self.personal_games.iter().collect();
-        games.sort_by_key(|(id, _)| *id);
-        for (game, kind) in games {
-            for slot in kind.slots() {
-                let remote = find(state, game, slot);
-                let owner = (state.player.id.as_str(), state.session_id.as_str());
-                if let Err(e) = self.sync_one(client, token, owner, game, slot, remote) {
-                    log::warn!("remote: cannot load save {slot} of '{game}': {e}");
-                }
-            }
-        }
-    }
-
     /// Syncs one slot of `owner` (player id, session id). A download runs
     /// without the lock; the folder is only replaced when nothing touched
     /// the slot meanwhile, otherwise the sync starts over.
@@ -623,8 +582,7 @@ impl Saves {
         for _ in 0..3 {
             let (save, local, record) = {
                 let _guard = lock_or_recover(&self.lock);
-                if self.in_use(player_id, game, slot) {
-                    self.mark_known(player_id, game, slot);
+                if self.newest_is_here(player_id, game, slot)? {
                     return Ok(());
                 }
                 let mut state = self.load_state(player_id);
@@ -704,21 +662,54 @@ impl Saves {
         self.mark_known(player_id, game, slot);
     }
 
-    /// Establishes the platform state of the slot if this sign-in hasn't yet.
-    fn ensure_known(
+    /// Whether the station's copy is ahead of the platform's: waiting to
+    /// upload. Call with `lock` held.
+    fn newest_is_here(&self, player_id: &str, game: &str, slot: u8) -> Result<bool, String> {
+        if !self.in_use(player_id, game, slot) {
+            return Ok(false);
+        }
+        // Its copy was given up (too large to keep) with an earlier version
+        // still in the queue: neither side has a save to start from yet.
+        let gone = self
+            .load_state(player_id)
+            .get(game, slot)
+            .and_then(|r| r.files.as_ref())
+            .is_some_and(|files| !files.is_empty())
+            && !self.slot_dir(player_id, game, slot).exists();
+        if gone {
+            return Err("the player's last save is still being uploaded".into());
+        }
+        self.mark_known(player_id, game, slot);
+        Ok(true)
+    }
+
+    /// Makes the station's copy of the slot the player's newest save, asking
+    /// the platform every time.
+    fn ensure_current(
         &self,
         client: &StationClient,
         owner: &SaveOwner<'_>,
         game: &str,
         slot: u8,
     ) -> Result<(), String> {
-        if self.is_known(owner.player_id, game, slot) {
-            return Ok(());
+        {
+            let _guard = lock_or_recover(&self.lock);
+            if self.newest_is_here(owner.player_id, game, slot)? {
+                return Ok(());
+            }
         }
-        let state = client.player(owner.token).map_err(|e| match e {
-            ApiError::PlayerSessionEnded(_) => "the player session ended".to_string(),
-            e => e.to_string(),
-        })?;
+        let state = match client.player(owner.token) {
+            Ok(state) => state,
+            Err(ApiError::PlayerSessionEnded(_)) => return Err("the player session ended".into()),
+            Err(e) if self.is_known(owner.player_id, game, slot) => {
+                log::warn!(
+                    "remote: cannot check for a newer save of '{game}' ({e}) - using the one \
+                     checked earlier this sign-in"
+                );
+                return Ok(());
+            }
+            Err(e) => return Err(e.to_string()),
+        };
         let remote = find(&state, game, slot);
         self.sync_one(
             client,
@@ -728,6 +719,16 @@ impl Saves {
             slot,
             remote,
         )
+    }
+
+    /// The slot is being played: its copy stays for another
+    /// [`KEEP_UNUSED`]. Call with `lock` held.
+    fn touch(&self, player_id: &str, game: &str, slot: u8) {
+        let mut state = self.load_state(player_id);
+        if state.get(game, slot).is_some() {
+            state.entry(game, slot).used_at = Some(unix_now());
+            self.store_state(player_id, &state);
+        }
     }
 
     /// Called right before an emulator game is spawned on the player's
@@ -750,8 +751,9 @@ impl Saves {
         {
             return Err("invalid player, game or slot".into());
         }
-        self.ensure_known(client, &owner, game, slot)?;
+        self.ensure_current(client, &owner, game, slot)?;
         let _guard = lock_or_recover(&self.lock);
+        self.touch(owner.player_id, game, slot);
         let dir = self.slot_dir(owner.player_id, game, slot);
         std::fs::create_dir_all(&dir).map_err(io_err("cannot create", &dir))?;
         let baseline = snapshot(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
@@ -777,7 +779,8 @@ impl Saves {
     /// Called right before a game with save files is spawned: exchanges the
     /// station's files in `target` for those of `source`. `owner` is the
     /// player whose save it is (or becomes); without one, progress is thrown
-    /// away. Refused when the owner's save isn't known, so that nobody
+    /// away. The owner's save is linked, so that it stays in the station's
+    /// copy of it; a preset is copied, so that nobody changes it. Refused when the owner's save isn't known, so that nobody
     /// starts over by accident and then replaces their progress.
     pub fn prepare_files(
         &self,
@@ -795,10 +798,13 @@ impl Saves {
             if !is_valid_player_id(owner.player_id) {
                 return Err("invalid player".into());
             }
-            self.ensure_known(client, owner, game, slot)?;
+            self.ensure_current(client, owner, game, slot)?;
         }
         let matcher = Matcher::parse(&target.rules)?;
         let _guard = lock_or_recover(&self.lock);
+        if let Some((_, owner)) = &owner {
+            self.touch(owner.player_id, game, slot);
+        }
         let dir = match (source, &owner) {
             (FileSource::Own, Some((_, owner))) => Some(self.slot_dir(owner.player_id, game, slot)),
             (FileSource::Own, None) => return Err("nobody is signed in".into()),
@@ -847,13 +853,18 @@ impl Saves {
         self.write_mount(&active)?;
         let stash = self.paths.guest_saves_dir();
         let placed = (|| {
+            // Left by a mount whose record was lost.
+            self.remove_links(&root, &matcher, &target.off_limits)?;
             for rel in save_files::scan(&root, &matcher, &target.off_limits)? {
                 save_files::move_file(&root, &stash, &rel)?;
             }
             self.set_phase(&mut active, Phase::Filling)?;
             if let Some(dir) = &dir {
                 for rel in active.baseline.keys() {
-                    save_files::copy_file(dir, &root, rel)?;
+                    match source {
+                        FileSource::Own => save_files::link_file(dir, &root, rel)?,
+                        _ => save_files::copy_file(dir, &root, rel)?,
+                    }
                 }
             }
             self.set_phase(&mut active, Phase::Mounted)
@@ -871,6 +882,20 @@ impl Saves {
             mount.phase = phase;
         }
         self.write_mount(active)
+    }
+
+    /// Takes the links to players' files out of a save folder; the files stay.
+    fn remove_links(
+        &self,
+        root: &Path,
+        matcher: &Matcher,
+        off_limits: &OffLimits,
+    ) -> Result<(), String> {
+        for rel in save_files::links_into(root, matcher, off_limits, &self.paths.players_dir())? {
+            let path = root.join(&rel);
+            std::fs::remove_file(&path).map_err(io_err("cannot remove", &path))?;
+        }
+        Ok(())
     }
 
     /// Station files in the stash that no record says where to put back
@@ -926,6 +951,7 @@ impl Saves {
             self.set_phase(active, phase)?;
         }
         if matches!(phase, Phase::Filling | Phase::Clearing) {
+            self.remove_links(&mount.root, &matcher, &mount.off_limits)?;
             for rel in save_files::scan(&mount.root, &matcher, &mount.off_limits)? {
                 let path = mount.root.join(&rel);
                 std::fs::remove_file(&path).map_err(io_err("cannot remove", &path))?;
@@ -941,6 +967,11 @@ impl Saves {
 
     /// Queues what the game left in its save folder as the player's newest
     /// save, when it changed. Call with `lock` held.
+    ///
+    /// Links become files of their own first: from then on the save folder
+    /// holds everything, whatever happens to the station's copy, so this can
+    /// be cut off at any point and repeated. (A link may also have another
+    /// name by now: games rotate backups.)
     fn collect_files(
         &self,
         active: &ActiveSave,
@@ -948,7 +979,14 @@ impl Saves {
         matcher: &Matcher,
         recovered: bool,
     ) -> Result<(), String> {
+        let players = self.paths.players_dir();
+        for rel in save_files::links_into(&mount.root, matcher, &mount.off_limits, &players)? {
+            if matcher.matches(&rel) {
+                save_files::detach_link(&mount.root, &rel)?;
+            }
+        }
         let files = save_files::scan(&mount.root, matcher, &mount.off_limits)?;
+        let dir = self.slot_dir(&active.player_id, &active.game, active.slot);
         let mut total = 0;
         let mut largest = 0;
         for rel in &files {
@@ -971,9 +1009,19 @@ impl Saves {
                 MAX_TREE_BYTES / (1024 * 1024),
                 MAX_UPLOAD_BYTES / (1024 * 1024),
             );
+            // What the game wrote through the links is a part of it too: the
+            // next launch gets the last complete save from the platform.
+            let intact = snapshot_tree(&dir).is_ok_and(|now| {
+                self.load_state(&active.player_id)
+                    .get(&active.game, active.slot)
+                    .and_then(|r| r.files.as_ref())
+                    == Some(&hashes(&now))
+            });
+            if !intact {
+                remove_dir_all_if_exists(&dir).map_err(io_err("cannot clear", &dir))?;
+            }
             return Ok(());
         }
-        let dir = self.slot_dir(&active.player_id, &active.game, active.slot);
         let incoming = dir.with_file_name(format!(
             ".{}.incoming-{}",
             active.slot,
@@ -1232,38 +1280,96 @@ impl SaveVersions for Saves {
     }
 
     fn sweep(&self) {
-        // Unknown what is still queued: keep everybody's cards.
-        let Some(pending) = self.uploads.pending_players() else {
+        // Unknown what is still queued: keep everybody's saves.
+        let Some(mut keep) = self.uploads.pending_players() else {
             return;
         };
-        let keep: HashSet<String> = pending
-            .into_iter()
-            .chain(lock_or_recover(&self.signed_in).clone())
-            .chain(
-                lock_or_recover(&self.active)
-                    .as_ref()
-                    .map(|a| a.player_id.clone()),
-            )
-            // A mounted slot whose cards couldn't be queued yet.
-            .chain(
-                read_json::<ActiveSave>(&self.paths.mounted_save())
-                    .ok()
-                    .flatten()
-                    .map(|a| a.player_id),
-            )
-            .collect();
         let _guard = lock_or_recover(&self.lock);
+        keep.extend(lock_or_recover(&self.signed_in).clone());
+        // Running, or ended without its progress queued yet.
+        let mounted = lock_or_recover(&self.active).clone().or_else(|| {
+            read_json::<ActiveSave>(&self.paths.mounted_save())
+                .ok()
+                .flatten()
+        });
+        keep.extend(mounted.as_ref().map(|a| a.player_id.clone()));
         let Ok(entries) = std::fs::read_dir(self.paths.players_dir()) else {
             return;
         };
         for entry in entries.flatten() {
             let id = entry.file_name().to_string_lossy().into_owned();
-            if !keep.contains(&id) {
-                if let Err(e) = remove_dir_all_if_exists(&entry.path()) {
-                    log::warn!("remote: cannot remove {}: {e}", entry.path().display());
-                }
+            if !is_valid_player_id(&id) {
+                continue;
+            }
+            let left = self.sweep_player(&id, mounted.as_ref());
+            if left || keep.contains(&id) {
+                continue;
+            }
+            if let Err(e) = remove_dir_all_if_exists(&entry.path()) {
+                log::warn!("remote: cannot remove {}: {e}", entry.path().display());
             }
         }
+    }
+}
+
+impl Saves {
+    /// Deletes the copies of the player's saves nobody used for
+    /// [`KEEP_UNUSED`]; whether anything worth keeping is left. Call with
+    /// `lock` held.
+    fn sweep_player(&self, id: &str, mounted: Option<&ActiveSave>) -> bool {
+        let mut state = self.load_state(id);
+        let before = state.clone();
+        for (game, slots) in &mut state.games {
+            slots.retain(|slot, record| {
+                // The month of a copy of an older launcher starts now.
+                let used_at = *record.used_at.get_or_insert_with(unix_now);
+                let mounted = mounted
+                    .is_some_and(|a| a.player_id == id && a.game == *game && a.slot == *slot);
+                if unix_now().saturating_sub(used_at) < KEEP_UNUSED.as_secs()
+                    || mounted
+                    || self.in_use(id, game, *slot)
+                {
+                    return true;
+                }
+                let dir = self.slot_dir(id, game, *slot);
+                let kind = self.personal_games.get(game).unwrap_or(&SaveKind::Files);
+                let uploaded = kind.snapshot(&dir).is_ok_and(|now| {
+                    now.is_empty() || record.files.as_ref().is_none_or(|f| *f == hashes(&now))
+                });
+                if !uploaded {
+                    log::warn!(
+                        "remote: keeping an unused save of '{game}': the platform never got \
+                         what is in {}",
+                        dir.display()
+                    );
+                    return true;
+                }
+                match remove_dir_all_if_exists(&dir) {
+                    Ok(()) => {
+                        log::info!("remote: deleted an unused copy of a save of '{game}'");
+                        false
+                    }
+                    Err(e) => {
+                        log::warn!("remote: cannot remove {}: {e}", dir.display());
+                        true
+                    }
+                }
+            });
+        }
+        state.games.retain(|_, slots| !slots.is_empty());
+        if state.games != before.games {
+            self.store_state(id, &state);
+        }
+        if !state.games.is_empty() {
+            return true;
+        }
+        // Files without any record (it was lost): the folder's own age counts.
+        let dir = self.player_dir(id);
+        let has_files = save_files::list_tree(&dir.join("saves")).map_or(true, |f| !f.is_empty());
+        has_files
+            && std::fs::metadata(dir.join("saves"))
+                .and_then(|m| m.modified())
+                .is_ok_and(|t| t.elapsed().unwrap_or_default() < KEEP_UNUSED)
     }
 }
 
@@ -1413,6 +1519,7 @@ mod tests {
         LocalSave {
             version,
             files: synced.map(files),
+            used_at: None,
         }
     }
 
