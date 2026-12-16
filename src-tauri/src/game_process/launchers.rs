@@ -29,7 +29,7 @@ use std::{
 };
 use tauri::Emitter;
 
-use crate::util::lock_or_recover;
+use crate::util::{lock_or_recover, sanitize_child_env};
 
 /// Interval between playtime checkpoints. Bounds how much of a session a hard
 /// power cut on a cabinet can destroy (the failure mode `PlaytimeStore`'s
@@ -340,27 +340,6 @@ fn duckstation_args(args: &[String], iso_path: &str) -> Vec<String> {
     argv
 }
 
-/// Env vars a bundle/AppImage exports for *its own* runtime. If the launcher
-/// itself runs from an AppImage or Tauri bundle, these point at the launcher's
-/// libraries and AppDir; inherited by a spawned game they make it resolve the
-/// launcher's libs instead of its own, surfacing as dynamic-linker "undefined
-/// symbol" crashes (e.g. an emulator AppImage picking up the launcher's libpng
-/// and dying on `png_get_num_frames`). Strip them so each game starts clean.
-const LEAKED_RUNTIME_ENV_VARS: &[&str] = &[
-    "LD_LIBRARY_PATH",
-    "LD_PRELOAD",
-    "APPDIR",
-    "APPIMAGE",
-    "ARGV0",
-    "OWD",
-];
-
-fn sanitize_child_env(cmd: &mut Command) {
-    for var in LEAKED_RUNTIME_ENV_VARS {
-        cmd.env_remove(var);
-    }
-}
-
 impl GameProcessManager {
     pub fn launch(
         &self,
@@ -530,7 +509,11 @@ impl GameProcessManager {
         // phase below.
 
         let url = format!("steam://rungameid/{app_id}");
-        match Command::new("xdg-open")
+        let mut xdg_open = Command::new("xdg-open");
+        // When Steam isn't running yet, it (and every game it starts) is a
+        // child of this xdg-open and inherits its environment.
+        sanitize_child_env(&mut xdg_open);
+        match xdg_open
             .arg(&url)
             .stdout(Stdio::null())
             .stderr(Stdio::null())

@@ -1,8 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Small cross-module helpers: poison-recovering mutex locking, raw signal
-//! delivery, and bounded subprocess waits.
+//! delivery, bounded subprocess waits, and a clean environment for the
+//! programs the launcher starts.
 
+use std::collections::HashSet;
+use std::ffi::{OsStr, OsString};
 use std::io::Read;
+use std::path::{Component, Path};
 use std::process::{Command, ExitStatus};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -103,6 +107,98 @@ pub fn run_with_timeout(
     }
 }
 
+/// Env vars a bundle/AppImage exports for *its own* runtime, removed whatever
+/// their value: inherited by a spawned game they make it resolve the
+/// launcher's libs instead of its own, surfacing as dynamic-linker "undefined
+/// symbol" crashes (e.g. an emulator AppImage picking up the launcher's libpng
+/// and dying on `png_get_num_frames`).
+const LEAKED_RUNTIME_ENV_VARS: &[&str] = &[
+    "LD_LIBRARY_PATH",
+    "LD_PRELOAD",
+    "APPDIR",
+    "APPIMAGE",
+    "ARGV0",
+    "OWD",
+];
+
+/// Starts `cmd` with the environment the launcher had before its AppImage set
+/// it up. Besides `LEAKED_RUNTIME_ENV_VARS`, AppRun and its GTK hook point
+/// PYTHONHOME, PYTHONPATH, PATH, XDG_DATA_DIRS, GTK_PATH, … into the mount
+/// (Proton's python3 then fails to import `encodings`), and a launcher that
+/// restarted itself carries the mounts of earlier instances too. Variables the
+/// caller set on `cmd` are left as they are.
+pub fn sanitize_child_env(cmd: &mut Command) {
+    let appdir = std::env::var_os("APPDIR");
+    sanitize_child_env_from(cmd, std::env::vars_os(), appdir.as_deref());
+}
+
+fn sanitize_child_env_from(
+    cmd: &mut Command,
+    inherited: impl IntoIterator<Item = (OsString, OsString)>,
+    appdir: Option<&OsStr>,
+) {
+    let set_by_caller: HashSet<OsString> = cmd.get_envs().map(|(k, _)| k.to_owned()).collect();
+    for (key, value) in inherited {
+        if set_by_caller.contains(&key) {
+            continue;
+        }
+        match without_appimage_paths(&value, appdir) {
+            Scrub::Keep => {}
+            Scrub::Remove => {
+                cmd.env_remove(&key);
+            }
+            Scrub::Set(cleaned) => {
+                cmd.env(&key, cleaned);
+            }
+        }
+    }
+    for var in LEAKED_RUNTIME_ENV_VARS {
+        cmd.env_remove(var);
+    }
+}
+
+#[derive(Debug, PartialEq)]
+enum Scrub {
+    Keep,
+    Remove,
+    Set(String),
+}
+
+/// `value` read as a `:`-separated list, without its entries inside an
+/// AppImage: the running one (`appdir`), or any AppImage's mount
+/// (`/tmp/.mount_*`) or extraction (`/tmp/appimage_extracted_*`). Empty
+/// entries go too once something was removed: AppRun appends the original
+/// value after a `:`, leaving one when the variable was unset, and an empty
+/// entry means "the current directory" to PATH and PYTHONPATH.
+fn without_appimage_paths(value: &OsStr, appdir: Option<&OsStr>) -> Scrub {
+    let Some(value) = value.to_str() else {
+        return Scrub::Keep;
+    };
+    let appdir = appdir.filter(|a| !a.is_empty()).map(Path::new);
+    let inside = |entry: &str| {
+        let path = Path::new(entry);
+        appdir.is_some_and(|a| path.starts_with(a))
+            || path.components().any(|c| match c {
+                Component::Normal(name) => name.to_str().is_some_and(|n| {
+                    n.starts_with(".mount_") || n.starts_with("appimage_extracted_")
+                }),
+                _ => false,
+            })
+    };
+    if !value.split(':').any(inside) {
+        return Scrub::Keep;
+    }
+    let kept: Vec<&str> = value
+        .split(':')
+        .filter(|e| !e.is_empty() && !inside(e))
+        .collect();
+    if kept.is_empty() {
+        Scrub::Remove
+    } else {
+        Scrub::Set(kept.join(":"))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -194,5 +290,115 @@ mod tests {
         .join();
         assert!(m.is_poisoned());
         assert_eq!(*lock_or_recover(&m), 7);
+    }
+
+    const MOUNT: &str = "/tmp/.mount_SideLaFfCjnM";
+
+    fn scrub(value: &str) -> Scrub {
+        without_appimage_paths(OsStr::new(value), Some(OsStr::new(MOUNT)))
+    }
+
+    // Regression: a Proton game died with "Failed to import encodings
+    // module" - the launcher's AppImage PYTHONHOME / PYTHONPATH (including a
+    // stale mount from an earlier instance) reached Proton's python3.
+    #[test]
+    fn appimage_python_vars_are_removed() {
+        assert_eq!(scrub("/tmp/.mount_SideLaFfCjnM/usr/"), Scrub::Remove);
+        assert_eq!(
+            scrub("/tmp/.mount_SideLaFfCjnM/usr/share/pyshared/:/tmp/.mount_SideLalepIND/usr/share/pyshared/:"),
+            Scrub::Remove
+        );
+    }
+
+    #[test]
+    fn appimage_entries_are_taken_out_of_path_lists() {
+        assert_eq!(
+            scrub("/tmp/.mount_SideLaFfCjnM/usr/share/:/tmp/.mount_SideLaFfCjnM//usr/share:/usr/share:/usr/local/share"),
+            Scrub::Set("/usr/share:/usr/local/share".into())
+        );
+        assert_eq!(
+            scrub("/tmp/.mount_SideLaFfCjnM/usr/bin/::/usr/bin:/bin"),
+            Scrub::Set("/usr/bin:/bin".into())
+        );
+    }
+
+    #[test]
+    fn extracted_and_custom_appdirs_count_as_appimage() {
+        assert_eq!(
+            scrub("/tmp/appimage_extracted_0123abcd/usr/lib"),
+            Scrub::Remove
+        );
+        assert_eq!(
+            without_appimage_paths(
+                OsStr::new("/opt/SideLauncher.AppDir/usr/lib/gtk-3.0"),
+                Some(OsStr::new("/opt/SideLauncher.AppDir"))
+            ),
+            Scrub::Remove
+        );
+    }
+
+    #[test]
+    fn values_without_appimage_paths_are_kept() {
+        for value in ["Adwaita:light", "/home/player", "/usr/bin::/bin", "", "fps"] {
+            assert_eq!(scrub(value), Scrub::Keep, "{value:?}");
+        }
+        // A directory that merely contains the word is not a mount.
+        assert_eq!(scrub("/home/player/my.mount_notes"), Scrub::Keep);
+    }
+
+    fn env_of(cmd: &Command) -> Vec<(String, Option<String>)> {
+        let mut envs: Vec<_> = cmd
+            .get_envs()
+            .map(|(k, v)| {
+                (
+                    k.to_string_lossy().into_owned(),
+                    v.map(|v| v.to_string_lossy().into_owned()),
+                )
+            })
+            .collect();
+        envs.sort();
+        envs
+    }
+
+    #[test]
+    fn child_env_loses_the_launchers_appimage_runtime() {
+        let inherited = [
+            ("PYTHONHOME", "/tmp/.mount_SideLaFfCjnM/usr/"),
+            ("PATH", "/tmp/.mount_SideLaFfCjnM/usr/bin/:/usr/bin"),
+            ("GTK_THEME", "Adwaita:light"),
+            ("HOME", "/home/sidequest"),
+            (
+                "GDK_PIXBUF_MODULE_FILE",
+                "/tmp/.mount_SideLaFfCjnM//usr/lib/loaders.cache",
+            ),
+        ]
+        .map(|(k, v)| (OsString::from(k), OsString::from(v)));
+        let mut cmd = Command::new("true");
+        cmd.env("LD_LIBRARY_PATH", "/launcher/lib")
+            .env("LD_PRELOAD", "/launcher/shim.so")
+            .env("APPDIR", MOUNT)
+            // Set by the caller on purpose: never rewritten.
+            .env("STEAM_COMPAT_DATA_PATH", "/tmp/.mount_SideLaFfCjnM/prefix");
+        sanitize_child_env_from(&mut cmd, inherited, Some(OsStr::new(MOUNT)));
+
+        let s = |v: &str| Some(v.to_string());
+        assert_eq!(
+            env_of(&cmd),
+            vec![
+                ("APPDIR".into(), None),
+                ("APPIMAGE".into(), None),
+                ("ARGV0".into(), None),
+                ("GDK_PIXBUF_MODULE_FILE".into(), None),
+                ("LD_LIBRARY_PATH".into(), None),
+                ("LD_PRELOAD".into(), None),
+                ("OWD".into(), None),
+                ("PATH".into(), s("/usr/bin")),
+                ("PYTHONHOME".into(), None),
+                (
+                    "STEAM_COMPAT_DATA_PATH".into(),
+                    s("/tmp/.mount_SideLaFfCjnM/prefix")
+                ),
+            ]
+        );
     }
 }

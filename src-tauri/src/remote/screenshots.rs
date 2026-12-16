@@ -5,7 +5,7 @@
 //! Spectacle in background mode by default) that writes one JPEG; the file
 //! then goes to the upload queue ([`super::uploads`]).
 
-use crate::util::run_with_timeout;
+use crate::util::{run_with_timeout, sanitize_child_env};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
@@ -46,6 +46,7 @@ pub fn capture(template: &[String], dir: &Path) -> Result<PathBuf, String> {
     let file = dir.join(format!("{}.jpg", uuid::Uuid::new_v4()));
     let argv = build_command(template, &file).ok_or("screenshotCommand is empty")?;
     let mut cmd = Command::new(&argv[0]);
+    sanitize_child_env(&mut cmd);
     cmd.args(&argv[1..])
         .stdin(Stdio::null())
         .stdout(Stdio::null())

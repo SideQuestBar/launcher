@@ -211,6 +211,19 @@ shows up as a dynamic-linker crash such as `undefined symbol: png_get_num_frames
 Stripping them lets each game start from a clean library search path. This is why
 an emulator can launch fine from a terminal but fail when started by the launcher.
 
+The AppImage also points other variables into its mount: `PYTHONHOME`,
+`PYTHONPATH`, `PATH`, `XDG_DATA_DIRS`, `GSETTINGS_SCHEMA_DIR`, `GTK_PATH`,
+`GDK_PIXBUF_MODULE_FILE`, … Proton's `proton` script is Python, so with them it
+fails before the game starts (`Fatal Python error: Failed to import encodings
+module`). Every inherited variable therefore loses its entries inside an AppImage
+(the running one's `APPDIR`, any `/tmp/.mount_*` or `/tmp/appimage_extracted_*`,
+including mounts of an earlier launcher instance that restarted itself), and a
+variable left with nothing is removed: `PATH` and `XDG_DATA_DIRS` go back to the
+system's entries, `PYTHONHOME` disappears. Variables a launch option sets itself
+(Proton's `STEAM_COMPAT_*`, `extraEnv`) are not touched. The same clean environment
+is used for `xdg-open` (a Steam game started while Steam isn't running yet), the
+kiosk browser and the screenshot command (`sanitize_child_env` in `util.rs`).
+
 ---
 
 ## Process lifecycle

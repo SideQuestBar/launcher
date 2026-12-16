@@ -13,7 +13,7 @@
 
 use crate::mqtt_state::SharedLauncherState;
 use crate::types::LockChangedPayload;
-use crate::util::lock_or_recover;
+use crate::util::{lock_or_recover, sanitize_child_env};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
@@ -116,7 +116,9 @@ pub fn open(
     if let Err(e) = std::fs::write(profile.join("user.js"), USER_JS) {
         log::warn!("browser: cannot write the profile's preferences: {e}");
     }
-    let spawned = Command::new("firefox")
+    let mut firefox = Command::new("firefox");
+    sanitize_child_env(&mut firefox);
+    let spawned = firefox
         .arg("--kiosk")
         .arg("--no-remote")
         .arg("--profile")
