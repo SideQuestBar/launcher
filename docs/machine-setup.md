@@ -64,7 +64,7 @@ Every step is explained and asked for before it runs (Enter takes the default, `
 
 - **Reboot.** Plasma settings and autologin apply from the next login.
 - **Steam:** sign in once by hand and apply the settings in [getting-started.md §5](getting-started.md#5-setting-up-steam-so-it-doesnt-interfere).
-- **PCSX2 / DuckStation:** run each once as the cabinet user to go through its setup wizard and add a BIOS dump ([§6](getting-started.md#6-configuring-pcsx2-playstation-2), [§7](getting-started.md#7-configuring-duckstation-playstation-1)).
+- **PCSX2 / DuckStation:** run each once as the cabinet user, add a BIOS dump and go through [emulators.md](emulators.md). Add `defaultArgs: ["-batch", "-fullscreen"]` for PCSX2 to `config.yaml`.
 - **Games:** `side-launcher-cli install <game>.zip` as the cabinet user ([§4](getting-started.md#4-adding-games)).
 
 ## Undoing it

@@ -355,48 +355,13 @@ You don't need Steam to be running when the launcher boots; the launcher will co
 
 ## 6. Configuring PCSX2 (PlayStation 2)
 
-The launcher only spawns the PCSX2 binary with your ISO path appended. PCSX2 itself manages BIOS, controller bindings, and per-game settings.
-
-1. **Install PCSX2.** Use your distro's package (`pcsx2`) or download the AppImage from [pcsx2.net](https://pcsx2.net). Make sure the binary is either on your `$PATH` as `pcsx2-qt` or point `runners.pcsx2.appImage` at the AppImage.
-2. **Run PCSX2 once standalone** before the launcher tries to use it. The first run lets you walk through PCSX2's setup wizard.
-3. **Provide a PS2 BIOS.** PCSX2 will not run games without one. Drop your dumped BIOS into the directory PCSX2 expects (the setup wizard prompts you for it). `<FILL_ME_IN>` - exact path / dump source depends on your hardware; do not link to or distribute BIOS files.
-4. **Pick a renderer that works on your GPU.** *Settings → Graphics → Renderer*. `<FILL_ME_IN>` - common picks are Vulkan on AMD/Intel and DirectX/OpenGL on weaker hardware.
-5. **Map your controllers** under *Settings → Controllers*. Save the profile so it survives reboots.
-6. **Set the launcher's PCSX2 defaults** in `config.yaml`:
-   ```yaml
-   runners:
-     pcsx2:
-       appImage: ~/.local/bin/PCSX2.AppImage
-       defaultArgs:
-         - "-bigpicture"
-         - "-fullscreen"
-   ```
-   `-bigpicture` puts PCSX2 in its full-screen UI mode and `-fullscreen` skips the windowed step. If a specific game needs different flags, set `extraArgs` on that game (remember: it replaces the defaults).
-7. **Smoke-test from the carousel.** Pick a PS2 game; the launcher will spawn `<appImage> <args> <isoPath>` and watch `/proc` for the process to exit.
+PCSX2 needs a BIOS, a mapped controller, a formatted memory card and a few settings for cabinet use, and `runners.pcsx2.defaultArgs` should be `-batch -fullscreen`. Follow [emulators.md](emulators.md#3-set-up-pcsx2-playstation-2).
 
 ---
 
 ## 7. Configuring DuckStation (PlayStation 1)
 
-Almost identical to PCSX2.
-
-1. **Install DuckStation.** Distro package or the [DuckStation AppImage](https://www.duckstation.org). Point `runners.duckstation.appImage` at it (or rely on `duckstation-qt` being on `$PATH`).
-2. **Run it once standalone** so the setup wizard runs.
-3. **Provide a PS1 BIOS.** Same caveat as PCSX2: required to run games, no distribution links. `<FILL_ME_IN>`.
-4. **Map controllers and pick a renderer.** *Settings → Controllers* / *Settings → Display*.
-5. **Set the launcher defaults:**
-   ```yaml
-   runners:
-     duckstation:
-       appImage: ~/.local/bin/DuckStation.AppImage
-       defaultArgs:
-         - "-batch"
-         - "-fullscreen"
-   ```
-   `-batch` makes DuckStation quit when the game is powered off, so the launcher regains focus instead of DuckStation sitting on its own UI.
-6. **Smoke-test** from the carousel.
-
-The launcher accepts `.bin`, `.cue`, `.iso`, `.chd`, and `.img` - anything DuckStation itself accepts as a command-line argument.
+Same idea; also answer its first-start questions and turn its update check off, or they cover a guest's game. Follow [emulators.md](emulators.md#4-set-up-duckstation-playstation-1).
 
 ---
 
@@ -546,6 +511,7 @@ Steam updates itself. To pin a Proton version, set `runners.proton.version` to t
 |---|---|
 | See every config field with defaults | [configuration.md](configuration.md) |
 | Package a game / brief a game developer | [game-packages.md](game-packages.md) |
+| Set up PCSX2 and DuckStation | [emulators.md](emulators.md) |
 | Understand each launcher type in depth | [game-launchers.md](game-launchers.md) |
 | Wire deeper MQTT automations | [mqtt.md](mqtt.md) |
 | Debug compositor focus problems | [window-management.md](window-management.md) |

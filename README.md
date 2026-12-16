@@ -238,6 +238,7 @@ See [docs/mqtt.md](docs/mqtt.md) for the full state machine, discovery topics, m
 | [docs/game-launchers.md](docs/game-launchers.md) | Launcher type details and process lifecycle |
 | [docs/mqtt.md](docs/mqtt.md) | MQTT topics, state machine, and action reference |
 | [docs/machine-setup.md](docs/machine-setup.md) | The setup script and the recommended cabinet machine |
+| [docs/emulators.md](docs/emulators.md) | Setting up PCSX2 and DuckStation on a cabinet |
 | [docs/window-management.md](docs/window-management.md) | Window focus on KDE Plasma and X11 |
 | [docs/development.md](docs/development.md) | Dev setup, code style, common tasks |
 | [docs/releasing.md](docs/releasing.md) | Release process, pre-release vs. stable, auto-update keys |
