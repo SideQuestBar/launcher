@@ -122,7 +122,8 @@
   },
   "categories": {
     "all": "Alle Spiele",
-    "favorites": "Favoriten"
+    "favorites": "Favoriten",
+    "preview": "Vorschau"
   },
   "launchOptions": {
     "title": "Spielmodus wählen",

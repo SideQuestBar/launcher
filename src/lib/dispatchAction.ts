@@ -417,7 +417,8 @@ export function dispatchAction(
       }
       {
         const game = ctx.currentGame();
-        if (game) ctx.toggleFavorite(game);
+        // The platform only knows a preview as a draft: it can't be a favourite.
+        if (game && !game.preview) ctx.toggleFavorite(game);
       }
       break;
     case 'home':

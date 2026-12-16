@@ -295,6 +295,12 @@ pub(crate) fn execute(
         .filter(|g| paths.live_pkg(&g.id).is_dir())
         .cloned()
         .collect();
+    let previews = dep
+        .preview_ids
+        .iter()
+        .filter(|id| games.iter().any(|g| &g.id == *id))
+        .cloned()
+        .collect();
     let applied = AppliedDeployment {
         revision: dep.revision.clone(),
         generated_at: dep.generated_at.clone(),
@@ -302,6 +308,7 @@ pub(crate) fn execute(
         categories: dep.categories.clone(),
         games,
         rejected: dep.rejected.clone(),
+        previews,
     };
     let applied_json = paths.applied_json();
     write_json_atomic(&applied_json, &applied).map_err(io_err("cannot write", &applied_json))?;
@@ -356,6 +363,32 @@ mod tests {
         assert_eq!(r.applied, None);
         assert_eq!(r.newly_applied, None);
         assert!(!p.dir.exists(), "nothing staged → nothing written");
+    }
+
+    #[test]
+    fn previews_are_applied_and_recorded_until_they_are_withdrawn() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let p = paths(&dir);
+        let mut r1 = FakeSource::new(
+            "r1",
+            &[
+                ("celeste", &[("manifest.yaml", b"c1", 0o644)]),
+                ("ico.preview", &[("manifest.yaml", b"i1", 0o644)]),
+            ],
+        );
+        let preview = r1.dep.games.pop().unwrap();
+        r1.dep.previews.push(preview);
+        stage(&r1, &p);
+        let applied = apply_pending(&p).applied.unwrap();
+        assert_eq!(live_ids(&p), vec!["celeste", "ico.preview"]);
+        assert_eq!(applied.previews, ["ico.preview"]);
+        assert!(applied.is_managed("ico.preview"));
+
+        let r2 = FakeSource::new("r2", &[("celeste", &[("manifest.yaml", b"c1", 0o644)])]);
+        stage(&r2, &p);
+        let applied = apply_pending(&p).applied.unwrap();
+        assert_eq!(live_ids(&p), vec!["celeste"]);
+        assert!(applied.previews.is_empty());
     }
 
     // REMOTE-03: apply replaces managed packages, removes undeployed managed

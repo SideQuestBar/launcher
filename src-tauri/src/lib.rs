@@ -640,7 +640,8 @@ pub fn run() {
             }
             let categories =
                 remote::effective_categories(remote_boot.as_ref(), &launcher_config.categories);
-            let library = games::load_library(&games_dir, &categories);
+            let mut library = games::load_library(&games_dir, &categories);
+            remote::mark_previews(remote_boot.as_ref(), &mut library.games);
             let memory_cards =
                 memory_cards::MemoryCards::new(&app_data_dir, &launcher_config.runners);
             let remote = remote_boot.map(|boot| {
@@ -650,6 +651,7 @@ pub fn run() {
                     personal_games: library
                         .games
                         .iter()
+                        .filter(|g| !g.preview)
                         .filter_map(|g| {
                             if g.saves.is_some() {
                                 return Some((g.id.clone(), remote::saves::SaveKind::Files));
@@ -697,7 +699,10 @@ pub fn run() {
             let (publish_tx, publish_rx) = std::sync::mpsc::channel::<()>();
             let shared = mqtt_state::SharedLauncherState::new(publish_tx);
             let mqtt_config = launcher_config.mqtt.clone();
-            let games_for_mqtt = library.games.clone();
+            // Previews are only for the players the platform names: MQTT
+            // (Home Assistant, the platform's remote control) never sees them.
+            let games_for_mqtt: Vec<_> =
+                library.games.iter().filter(|g| !g.preview).cloned().collect();
             let categories_for_mqtt = library.categories.clone();
             let runners_for_mqtt = Arc::new(launcher_config.runners.clone());
             let controller_deadzone = launcher_config.controller.deadzone;

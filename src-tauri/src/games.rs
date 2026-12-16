@@ -433,6 +433,7 @@ pub fn load_game(dir: &Path) -> Result<LoadedGame, String> {
         controller_layout,
         help_md,
         id,
+        preview: false,
     };
     Ok(LoadedGame { game, warnings })
 }

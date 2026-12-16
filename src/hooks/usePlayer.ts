@@ -62,6 +62,7 @@ export async function usePlayer(args: UsePlayerArgs): Promise<() => void> {
       favorites: payload.favorites,
       saves: payload.saves,
       stats: payload.stats ?? null,
+      previews: payload.previews ?? [],
     });
     if (payload.reason) {
       showPlayerNotice(actions, tDynamic(signOutNoticeKey(payload.reason)) ?? '');
@@ -77,6 +78,7 @@ export async function usePlayer(args: UsePlayerArgs): Promise<() => void> {
       favorites: snap.favorites,
       saves: snap.saves,
       stats: snap.stats ?? null,
+      previews: snap.previews ?? [],
     });
   } catch (err) {
     logError('get_player_state failed', err);

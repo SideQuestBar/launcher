@@ -434,6 +434,8 @@ pub(crate) mod tests {
                     categories: vec![],
                     games,
                     rejected: vec![],
+                    previews: vec![],
+                    preview_ids: vec![],
                 },
                 blobs,
                 fetched: RefCell::new(Vec::new()),
@@ -577,6 +579,7 @@ pub(crate) mod tests {
             categories: vec![],
             games: v1.dep.games.clone(),
             rejected: vec![],
+            previews: vec![],
         };
 
         let v2 = FakeSource::new(
@@ -616,6 +619,7 @@ pub(crate) mod tests {
             categories: vec![],
             games: v1.dep.games.clone(),
             rejected: vec![],
+            previews: vec![],
         };
         let mut v2 = FakeSource::new("r2", &[("local", &[("manifest.yaml", b"l", 0o644)])]);
         v2.dep.games.insert(0, v1.dep.games[0].clone());
@@ -646,6 +650,7 @@ pub(crate) mod tests {
             categories: vec![],
             games: r1.dep.games.clone(),
             rejected: vec![],
+            previews: vec![],
         };
         assert_eq!(
             sync(&r1, &p, Some(&applied), &mut |_, _| {}).unwrap(),
@@ -673,6 +678,7 @@ pub(crate) mod tests {
             categories: vec![],
             games: r1.dep.games.clone(),
             rejected: vec![],
+            previews: vec![],
         };
         assert_eq!(
             sync(&r1, &p, Some(&applied), &mut |_, _| {}).unwrap(),

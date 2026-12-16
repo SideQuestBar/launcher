@@ -242,6 +242,10 @@ pub struct Game {
     /// The files that are a player's progress.
     #[serde(skip)]
     pub saves: Option<crate::save_files::SaveRules>,
+    /// A draft an admin tries out (remote management's `previews`): in no
+    /// category, shown and launched only while a player the platform names
+    /// is signed in.
+    pub preview: bool,
 }
 
 impl Game {
@@ -322,6 +326,7 @@ pub(crate) fn sample_game(id: &str, launchers: Vec<Launcher>) -> Game {
         help_md: None,
         saved_progress: false,
         saves: None,
+        preview: false,
     }
 }
 

@@ -98,6 +98,11 @@ export interface Game {
   helpMd?: string | null;
   /** Keeps the signed-in player's progress (`saves`, or a personal-save option). */
   savedProgress?: boolean;
+  /**
+   * A draft an admin tries out (remote management): in no category, shown in
+   * the Preview tab to the players the platform names (`player.previews`).
+   */
+  preview?: boolean;
 }
 
 export interface Category {
@@ -305,6 +310,8 @@ export interface PlayerChangedPayload {
   saves: PlayerSave[];
   /** Null for guests, before the first heartbeat, and from an older platform. */
   stats: PlayerStats | null;
+  /** Preview packages the player may see and launch here (admins). */
+  previews: string[];
   /** Why the player was signed out (`user`, `idle`, `replaced`, …), else null. */
   reason: string | null;
 }
@@ -338,6 +345,7 @@ export interface PlayerUiState {
   favorites: string[];
   saves: PlayerSave[];
   stats: PlayerStats | null;
+  previews: string[];
   /** A short message about the player (signed out, favourite failed, …). */
   notice: string | null;
 }
@@ -350,6 +358,7 @@ export const DEFAULT_PLAYER_STATE: PlayerUiState = {
   favorites: [],
   saves: [],
   stats: null,
+  previews: [],
   notice: null,
 };
 

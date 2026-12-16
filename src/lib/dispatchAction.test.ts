@@ -832,6 +832,15 @@ describe('player buttons', () => {
     expect(signedIn.toggleFavorite).toHaveBeenCalledWith(game);
   });
 
+  it('RT never makes a preview a favourite', () => {
+    const { ctx, toggleFavorite } = makeCtx({
+      currentGame: { ...makeGame('hk.preview'), preview: true },
+      state: { player: { ...DEFAULT_PLAYER_STATE, enabled: true, info: ada } },
+    });
+    dispatchAction('rt', 'pad', ctx);
+    expect(toggleFavorite).not.toHaveBeenCalled();
+  });
+
   it('RT does nothing outside the carousel', () => {
     const { ctx, toggleFavorite } = makeCtx({
       state: { view: 'media', player: { ...DEFAULT_PLAYER_STATE, enabled: true, info: ada } },

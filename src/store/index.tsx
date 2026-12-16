@@ -129,6 +129,38 @@ export function withFavorites(
   return [{ id: FAVORITES_CATEGORY_ID, label, gameIds }, ...base];
 }
 
+/** Id of the Preview tab: drafts the signed-in admin can try out here. */
+export const PREVIEW_CATEGORY_ID = 'player-previews';
+
+/**
+ * `base` with a Preview tab in front: the preview packages loaded here that
+ * the signed-in player may see (`previews`, from the platform), by title. No
+ * tab without such a game.
+ */
+export function withPreviews(
+  base: Category[],
+  games: Game[],
+  previews: string[],
+  label: string,
+): Category[] {
+  const gameIds = games
+    .filter((g) => g.preview && previews.includes(g.id))
+    .sort((a, b) => a.title.localeCompare(b.title))
+    .map((g) => g.id);
+  if (gameIds.length === 0) return base;
+  return [{ id: PREVIEW_CATEGORY_ID, label, gameIds }, ...base];
+}
+
+/**
+ * The loaded categories without preview packages, which only ever show in
+ * the Preview tab.
+ */
+export function withoutPreviews(categories: Category[], games: Game[]): Category[] {
+  const previews = new Set(games.filter((g) => g.preview).map((g) => g.id));
+  if (previews.size === 0) return categories;
+  return categories.map((c) => ({ ...c, gameIds: c.gameIds.filter((id) => !previews.has(id)) }));
+}
+
 /** Games of `categoryId`, in category order. Unknown ids yield `[]`. */
 export function categoryGames(state: LauncherState, categoryId: string | null): Game[] {
   const cat = state.categories.find((c) => c.id === categoryId);
@@ -230,7 +262,7 @@ export function LauncherStoreProvider(props: { children: JSX.Element }) {
     player: DEFAULT_PLAYER_STATE,
   });
 
-  // Categories as loaded; `state.categories` is these plus the Favourites tab.
+  // Categories as loaded; `state.categories` is these plus the Preview and Favourites tabs.
   let baseCategories: Category[] = [];
 
   const setState: SetStoreFunction<LauncherState> = !import.meta.env.DEV
@@ -263,14 +295,19 @@ export function LauncherStoreProvider(props: { children: JSX.Element }) {
   });
 
   /**
-   * Rebuilds `s.categories` from the loaded ones and the favourites, keeping
-   * the selection where it still exists.
+   * Rebuilds `s.categories` from the loaded ones, the favourites and the
+   * previews, keeping the selection where it still exists.
    */
   const applyFavorites = (s: LauncherState) => {
-    s.categories = withFavorites(
-      baseCategories,
-      s.player.info ? s.player.favorites : null,
-      t('categories.favorites'),
+    s.categories = withPreviews(
+      withFavorites(
+        baseCategories,
+        s.player.info ? s.player.favorites : null,
+        t('categories.favorites'),
+      ),
+      s.games,
+      s.player.info ? s.player.previews : [],
+      t('categories.preview'),
     );
     const selected = s.categories.find((c) => c.id === s.selectedCategoryId);
     if (!selected) {
@@ -303,16 +340,19 @@ export function LauncherStoreProvider(props: { children: JSX.Element }) {
     },
 
     setData(games, categories) {
+      const listed = games.filter((g) => !g.preview);
       // No categories configured: one implicit tab with every game, so a
       // fresh install shows its packages without any config editing.
       const sorted =
-        categories.length > 0 || games.length === 0
-          ? categories
+        categories.length > 0 || listed.length === 0
+          ? withoutPreviews(categories, games)
           : [
               {
                 id: ALL_GAMES_CATEGORY_ID,
                 label: t('categories.all'),
-                gameIds: [...games].sort((a, b) => a.title.localeCompare(b.title)).map((g) => g.id),
+                gameIds: [...listed]
+                  .sort((a, b) => a.title.localeCompare(b.title))
+                  .map((g) => g.id),
               },
             ];
       baseCategories = sorted;
@@ -557,7 +597,7 @@ export function LauncherStoreProvider(props: { children: JSX.Element }) {
       setState(
         produce((s) => {
           const playerChanged = 'info' in patch && patch.info?.id !== s.player.info?.id;
-          const rebuild = playerChanged || 'favorites' in patch;
+          const rebuild = playerChanged || 'favorites' in patch || 'previews' in patch;
           s.player = { ...s.player, ...patch };
           if (rebuild) applyFavorites(s);
         }),

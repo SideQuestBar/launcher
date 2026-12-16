@@ -348,14 +348,16 @@ fn prepare_save_files(
     let Some(rules) = game.saves.as_ref() else {
         return Ok(());
     };
-    let players = crate::remote::players(app);
+    // A preview (crate::remote::mark_previews) keeps nobody's progress: it
+    // runs like a guest's game, whoever is signed in.
+    let players = crate::remote::players(app).filter(|_| !game.preview);
     let keeps = players.as_ref().is_some_and(|p| p.keeps_progress());
     let source = match &option.save {
         Some(SaveStart::Shared) => return Ok(()),
         Some(SaveStart::Preset(folder)) => FileSource::Preset(folder),
         Some(SaveStart::New) => FileSource::New,
         None | Some(SaveStart::Own) if keeps => FileSource::Own,
-        Some(SaveStart::Own) if players.is_some_and(|p| p.config().cloud_saves) => {
+        Some(SaveStart::Own) if players.as_ref().is_some_and(|p| p.config().cloud_saves) => {
             return Err(LauncherError::SavesUnavailable(
                 "sign in to continue your own save".into(),
             ))
@@ -401,7 +403,7 @@ fn prepare_save_files(
         rules: rules.files.clone(),
         off_limits: OffLimits::new(&state.app_data_dir, &package, &option.launcher, &presets),
     };
-    match crate::remote::players(app) {
+    match players {
         Some(players) => players.prepare_files(game_id, target, source),
         None => state
             .saves

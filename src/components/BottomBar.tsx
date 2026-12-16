@@ -70,7 +70,9 @@ export default function BottomBar() {
             controls="a"
             label={hasLaunchChoice() ? t('hints.launchOptions') : t('hints.launch')}
           />
-          <Show when={state.player.info && actions.currentGame()}>
+          <Show
+            when={state.player.info && actions.currentGame() && !actions.currentGame()?.preview}
+          >
             <ControlHint
               controls="rt"
               label={isFavorite() ? t('hints.unfavorite') : t('hints.favorite')}

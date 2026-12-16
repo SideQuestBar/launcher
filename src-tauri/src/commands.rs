@@ -98,6 +98,13 @@ pub async fn launch_game(
     state: State<'_, AppState>,
 ) -> Result<(), LauncherError> {
     let launch_option = find_option(&state.games, &id, option)?.clone();
+    if crate::remote::is_preview(&state, &id)
+        && !crate::remote::players(&app_handle).is_some_and(|p| p.may_preview(&id))
+    {
+        return Err(LauncherError::Other(format!(
+            "'{id}' is a preview for admins - sign in to play it"
+        )));
+    }
     state.shared.set_status(LauncherStatus::Launching);
 
     let launched = {
@@ -164,6 +171,7 @@ pub async fn get_player_state(
                 favorites: Vec::new(),
                 saves: Vec::new(),
                 stats: None,
+                previews: Vec::new(),
                 reason: None,
             },
         },

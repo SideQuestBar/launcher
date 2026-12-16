@@ -127,6 +127,10 @@ pub struct PlayerState {
     /// Absent from a platform that predates it.
     #[serde(default)]
     pub stats: Option<PlayerStats>,
+    /// The preview packages this player may see here (admins); absent from
+    /// a platform that predates previews.
+    #[serde(default)]
+    pub previews: Vec<String>,
 }
 
 /// `<appdata>/remote/player.json`.
@@ -171,6 +175,8 @@ pub struct PlayerEvent {
     pub saves: Vec<SlotSummary>,
     /// `None` until the first heartbeat answered, and for guests.
     pub stats: Option<PlayerStats>,
+    /// Preview packages the player may see and launch ([`PlayerState::previews`]).
+    pub previews: Vec<String>,
     /// Why the player was signed out (`user`, `idle`, `replaced`, `web`,
     /// `expired`, …); `None` otherwise.
     pub reason: Option<String>,
@@ -181,6 +187,7 @@ struct Active {
     favorites: Vec<String>,
     saves: Vec<SlotSummary>,
     stats: Option<PlayerStats>,
+    previews: Vec<String>,
 }
 
 enum Cmd {
@@ -270,6 +277,7 @@ impl Players {
                     favorites: Vec::new(),
                     saves: Vec::new(),
                     stats: None,
+                    previews: Vec::new(),
                 });
             }
             Ok(None) => self.saves.set_player(None),
@@ -366,8 +374,10 @@ impl Players {
                             let changed = a.favorites != state.favorites
                                 || a.stored.player != state.player
                                 || a.stats != state.stats
+                                || a.previews != state.previews
                                 || saves_changed;
                             a.stats = state.stats.clone();
+                            a.previews = state.previews.clone();
                             a.favorites = state.favorites.clone();
                             a.stored.player = state.player.clone();
                             a.saves = saves;
@@ -422,6 +432,10 @@ impl Players {
                 .unwrap_or_default(),
             saves: active.as_ref().map(|a| a.saves.clone()).unwrap_or_default(),
             stats: active.as_ref().and_then(|a| a.stats.clone()),
+            previews: active
+                .as_ref()
+                .map(|a| a.previews.clone())
+                .unwrap_or_default(),
             reason: reason.map(String::from),
         }
     }
@@ -436,6 +450,13 @@ impl Players {
 
     pub fn signed_in(&self) -> bool {
         lock_or_recover(&self.active).is_some()
+    }
+
+    /// Whether the signed-in player may see and launch preview `game`.
+    pub fn may_preview(&self, game: &str) -> bool {
+        lock_or_recover(&self.active)
+            .as_ref()
+            .is_some_and(|a| a.previews.iter().any(|p| p == game))
     }
 
     /// The active player session id, for the session log.
@@ -486,6 +507,7 @@ impl Players {
             favorites: Vec::new(),
             saves: Vec::new(),
             stats: None,
+            previews: Vec::new(),
         });
         self.persist();
         (self.emit)(&self.snapshot_event(None));
@@ -794,7 +816,8 @@ mod tests {
                   "endedAt": "2026-10-24T21:00:00.000Z", "playtimeSecs": 600
                 },
                 "mostPlayed": { "game": "celeste", "title": "Celeste", "playtimeSecs": 3600 }
-              }
+              },
+              "previews": ["celeste.preview"]
             }"#,
         )
         .unwrap();
@@ -812,6 +835,7 @@ mod tests {
         assert_eq!(state.saves[0].version, 4);
         assert_eq!(state.saves[0].files[0].size, 8_650_752);
         assert_eq!(state.player.image.as_deref(), Some("https://x/a.png"));
+        assert_eq!(state.previews, ["celeste.preview"]);
     }
 
     #[test]

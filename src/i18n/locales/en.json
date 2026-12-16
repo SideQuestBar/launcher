@@ -122,7 +122,8 @@
   },
   "categories": {
     "all": "All games",
-    "favorites": "Favourites"
+    "favorites": "Favourites",
+    "preview": "Preview"
   },
   "launchOptions": {
     "title": "Choose how to play",

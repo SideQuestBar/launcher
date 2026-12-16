@@ -66,6 +66,15 @@ pub struct Deployment {
     pub categories: Vec<CategoryEntry>,
     #[serde(default)]
     pub games: Vec<PackageEntry>,
+    /// Drafts admins try out here (`<slug>.preview`), in no category: shown
+    /// only to the players the platform names (`GET /player` previews).
+    /// [`screen_deployment`] moves them into `games` and keeps their ids in
+    /// `preview_ids`, so staging and applying treat them like any package.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub previews: Vec<PackageEntry>,
+    /// Never sent by the platform: which of `games` are previews.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub preview_ids: Vec<String>,
     /// Never sent by the platform: the packages [`screen_deployment`] took
     /// out, kept with the staged and applied deployment for the status report.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -112,6 +121,9 @@ pub struct AppliedDeployment {
     /// Packages of this revision the station refused ([`screen_deployment`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rejected: Vec<RejectedPackage>,
+    /// Which of `games` are previews ([`Deployment::previews`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub previews: Vec<String>,
 }
 
 impl AppliedDeployment {
@@ -303,13 +315,22 @@ pub fn screen_deployment(
     let mut ids = std::collections::HashSet::new();
     let mut games: Vec<PackageEntry> = Vec::new();
     let mut rejected = Vec::new();
-    for pkg in std::mem::take(&mut dep.games) {
+    let previews: Vec<PackageEntry> = std::mem::take(&mut dep.previews);
+    let mut preview_ids = std::mem::take(&mut dep.preview_ids);
+    let packages = std::mem::take(&mut dep.games)
+        .into_iter()
+        .map(|p| (p, false))
+        .chain(previews.into_iter().map(|p| (p, true)));
+    for (pkg, preview) in packages {
         let problem = if ids.insert(pkg.id.clone()) {
             check_package(&pkg).err()
         } else {
             Some("listed twice".to_string())
         };
         let Some(error) = problem else {
+            if preview {
+                preview_ids.push(pkg.id.clone());
+            }
             games.push(pkg);
             continue;
         };
@@ -321,12 +342,25 @@ pub fn screen_deployment(
         if let Some(old) = applied.and_then(|a| a.package(&pkg.id)) {
             if !games.iter().any(|g| g.id == old.id) {
                 games.push(old.clone());
+                if preview {
+                    preview_ids.push(old.id.clone());
+                }
             }
         }
         rejected.push(RejectedPackage { id: pkg.id, error });
     }
     games.sort_by(|a, b| a.id.cmp(&b.id));
+    // A preview never takes the place of a category's game.
+    let listed: std::collections::HashSet<&str> = dep
+        .categories
+        .iter()
+        .flat_map(|c| c.games.iter().map(String::as_str))
+        .collect();
+    preview_ids.retain(|id| !listed.contains(id.as_str()) && games.iter().any(|g| &g.id == id));
+    preview_ids.sort();
+    preview_ids.dedup();
     dep.games = games;
+    dep.preview_ids = preview_ids;
     dep.rejected = rejected;
     Ok(dep)
 }
@@ -498,6 +532,8 @@ mod tests {
                     .collect(),
             }],
             rejected: vec![],
+            previews: vec![],
+            preview_ids: vec![],
         }
     }
 
@@ -597,6 +633,65 @@ mod tests {
     }
 
     #[test]
+    fn previews_are_staged_like_games_and_remembered() {
+        let pkg = |id: &str| {
+            let mut g = dep_with_paths(&["manifest.yaml"]).games.remove(0);
+            g.id = id.into();
+            g
+        };
+        let mut d = dep_with_paths(&["manifest.yaml"]);
+        d.previews = vec![pkg("ico.preview"), pkg("bad/id")];
+        let d = screen_deployment(d, None).unwrap();
+        let ids: Vec<_> = d.games.iter().map(|g| g.id.as_str()).collect();
+        assert_eq!(ids, ["celeste", "ico.preview"]);
+        assert_eq!(d.preview_ids, ["ico.preview"]);
+        assert!(d.previews.is_empty());
+        assert_eq!(d.rejected[0].id, "bad/id");
+        // Screening a screened deployment keeps its previews.
+        let again = screen_deployment(d.clone(), None).unwrap();
+        assert_eq!((again.games, again.preview_ids), (d.games, d.preview_ids));
+    }
+
+    #[test]
+    fn a_preview_never_shadows_a_listed_game() {
+        let mut d = dep_with_paths(&["manifest.yaml"]);
+        d.categories = vec![CategoryEntry {
+            id: "party".into(),
+            label: "Party".into(),
+            games: vec!["celeste".into()],
+        }];
+        // The same id as a game: refused as listed twice.
+        d.previews = vec![d.games[0].clone()];
+        let d = screen_deployment(d, None).unwrap();
+        assert_eq!(d.games.len(), 1);
+        assert!(d.preview_ids.is_empty());
+        assert_eq!(d.rejected[0].error, "listed twice");
+    }
+
+    #[test]
+    fn a_previous_preview_stays_a_preview_when_its_update_is_refused() {
+        let mut installed = dep_with_paths(&["manifest.yaml"]).games.remove(0);
+        installed.id = "ico.preview".into();
+        let applied = AppliedDeployment {
+            revision: "r0".into(),
+            generated_at: None,
+            applied_at: now_iso(),
+            categories: vec![],
+            games: vec![installed.clone()],
+            rejected: vec![],
+            previews: vec!["ico.preview".into()],
+        };
+        let mut broken = installed.clone();
+        broken.files[0].path = "../x".into();
+        let mut d = dep_with_paths(&["manifest.yaml"]);
+        d.games.clear();
+        d.previews = vec![broken];
+        let d = screen_deployment(d, Some(&applied)).unwrap();
+        assert_eq!(d.games, [installed]);
+        assert_eq!(d.preview_ids, ["ico.preview"]);
+    }
+
+    #[test]
     fn a_refused_update_keeps_the_installed_version() {
         let mut installed = dep_with_paths(&["manifest.yaml"]).games.remove(0);
         installed.version = "old".into();
@@ -607,6 +702,7 @@ mod tests {
             categories: vec![],
             games: vec![installed.clone()],
             rejected: vec![],
+            previews: vec![],
         };
         let d = dep_with_paths(&["a", "a/b"]);
         let d = screen_deployment(d, Some(&applied)).unwrap();
@@ -661,6 +757,7 @@ mod tests {
             categories: dep.categories.clone(),
             games: dep.games.clone(),
             rejected: vec![],
+            previews: vec![],
         };
         let p = dir.path().join("remote/applied.json");
         write_json_atomic(&p, &applied).unwrap();

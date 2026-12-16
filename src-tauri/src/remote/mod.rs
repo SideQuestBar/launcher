@@ -147,6 +147,34 @@ pub fn effective_categories(
     }
 }
 
+/// Flags the applied deployment's previews among the loaded `games`. A
+/// preview keeps nobody's progress: its personal-save options are dropped and
+/// `save: own` starts from the station's files, so nothing is ever uploaded
+/// for a package the platform only knows as a draft.
+pub fn mark_previews(boot: Option<&RemoteBoot>, games: &mut [crate::types::Game]) {
+    let Some(applied) = boot.and_then(RemoteBoot::applied) else {
+        return;
+    };
+    for game in games
+        .iter_mut()
+        .filter(|g| applied.previews.contains(&g.id))
+    {
+        game.preview = true;
+        game.saved_progress = false;
+        game.launch_options.retain(|o| !o.personal_save);
+        for option in &mut game.launch_options {
+            if matches!(option.save, Some(crate::types::SaveStart::Own)) {
+                option.save = None;
+            }
+        }
+    }
+}
+
+/// Whether `game_id` is a preview package ([`mark_previews`]).
+pub fn is_preview(state: &crate::AppState, game_id: &str) -> bool {
+    state.games.iter().any(|g| g.id == game_id && g.preview)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum SyncState {
@@ -837,6 +865,10 @@ fn with_remote(app: &tauri::AppHandle, f: impl FnOnce(&crate::AppState, &Remote)
 /// A launch of `game_id` with the 0-based launch option `option` succeeded.
 pub fn on_launch(app: &tauri::AppHandle, game_id: &str, option: Option<usize>) {
     with_remote(app, |state, remote| {
+        // An admin trying a draft: no statistics should count it.
+        if is_preview(state, game_id) {
+            return;
+        }
         remote.session_started(
             game_id,
             option,
@@ -1055,6 +1087,7 @@ mod tests {
             }],
             games: vec![],
             rejected: vec![],
+            previews: vec![],
         };
         model::write_json_atomic(
             &RemotePaths::new(dir.path(), &games).applied_json(),
@@ -1066,6 +1099,48 @@ mod tests {
         assert_eq!(cats.len(), 1);
         assert_eq!(cats[0].id.as_deref(), Some("party"));
         assert_eq!(cats[0].games, vec!["celeste"]);
+    }
+
+    #[test]
+    fn previews_of_the_applied_deployment_are_marked_and_keep_no_progress() {
+        use crate::types::{sample_game, Launcher, SaveStart};
+        let dir = tempfile::TempDir::new().unwrap();
+        let games_dir = dir.path().join("games");
+        let applied = AppliedDeployment {
+            revision: "r1".into(),
+            generated_at: None,
+            applied_at: model::now_iso(),
+            categories: vec![],
+            games: vec![],
+            rejected: vec![],
+            previews: vec!["ico.preview".into()],
+        };
+        model::write_json_atomic(
+            &RemotePaths::new(dir.path(), &games_dir).applied_json(),
+            &applied,
+        )
+        .unwrap();
+        let b = boot(&enabled_cfg(), dir.path(), &games_dir).unwrap();
+
+        let exe = || Launcher::Executable {
+            path: "/bin/true".into(),
+            args: vec![],
+            working_dir: None,
+        };
+        let mut preview = sample_game("ico.preview", vec![exe(), exe()]);
+        preview.saved_progress = true;
+        preview.launch_options[0].save = Some(SaveStart::Own);
+        preview.launch_options[1].personal_save = true;
+        let mut games = vec![sample_game("ico", vec![exe()]), preview];
+
+        mark_previews(None, &mut games);
+        assert!(!games[1].preview);
+        mark_previews(Some(&b), &mut games);
+        assert!(!games[0].preview);
+        let p = &games[1];
+        assert!(p.preview && !p.saved_progress);
+        assert_eq!(p.launch_options.len(), 1);
+        assert_eq!(p.launch_options[0].save, None);
     }
 
     // REMOTE-07: cmd/sync verb table.

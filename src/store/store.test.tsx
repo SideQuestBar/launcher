@@ -13,9 +13,11 @@ import {
   categoryGames,
   FAVORITES_CATEGORY_ID,
   LauncherStoreProvider,
+  PREVIEW_CATEGORY_ID,
   slideshowGames,
   useLauncherStore,
   withFavorites,
+  withPreviews,
 } from './index';
 
 const makeGames = (): Game[] => [
@@ -521,5 +523,60 @@ describe('Favourites category', () => {
     actions.setPlayer({ info: ada, favorites: ['hk'] });
     actions.setData(makeGames(), makeCategories());
     expect(state.categories[0].id).toBe(FAVORITES_CATEGORY_ID);
+  });
+});
+
+describe('Preview category', () => {
+  const admin = { id: 'u1', name: 'Admin', image: null };
+  const withPreview = (): Game[] => [
+    ...makeGames(),
+    { ...makeGames()[0], id: 'celeste.preview', title: 'Celeste (draft)', preview: true },
+  ];
+
+  it('withPreviews lists only the preview packages the player may see', () => {
+    const base = makeCategories();
+    expect(withPreviews(base, withPreview(), [], 'Preview')).toBe(base);
+    // A regular game named by the platform is no preview.
+    expect(withPreviews(base, withPreview(), ['hk'], 'Preview')).toBe(base);
+    expect(withPreviews(base, withPreview(), ['celeste.preview'], 'Preview')[0]).toEqual({
+      id: PREVIEW_CATEGORY_ID,
+      label: 'Preview',
+      gameIds: ['celeste.preview'],
+    });
+  });
+
+  it('is hidden from guests and from the implicit All games tab', () => {
+    const [state, actions] = mountStore();
+    actions.setData(withPreview(), []);
+    expect(state.categories).toHaveLength(1);
+    expect(state.categories[0].id).toBe(ALL_GAMES_CATEGORY_ID);
+    expect(state.categories[0].gameIds).not.toContain('celeste.preview');
+
+    // Even a category naming it doesn't show it.
+    actions.setData(withPreview(), [{ id: 'x', label: 'X', gameIds: ['hk', 'celeste.preview'] }]);
+    expect(state.categories[0].gameIds).toEqual(['hk']);
+    // Nor previews the platform names before anyone signed in.
+    actions.setPlayer({ previews: ['celeste.preview'] });
+    expect(state.categories.map((c) => c.id)).toEqual(['x']);
+  });
+
+  it('appears first for a player the platform names and goes on sign-out', () => {
+    setLocale('en');
+    const [state, actions] = mountStore();
+    actions.setData(withPreview(), makeCategories());
+    actions.setPlayer({ info: admin, favorites: ['hk'], previews: ['celeste.preview'] });
+    expect(state.categories.map((c) => c.id)).toEqual([
+      PREVIEW_CATEGORY_ID,
+      FAVORITES_CATEGORY_ID,
+      'arcade',
+      'rpg',
+    ]);
+    expect(state.categories[0].label).toBe('Preview');
+    actions.setSelectedCategory(PREVIEW_CATEGORY_ID);
+    expect(actions.currentGame()?.id).toBe('celeste.preview');
+
+    actions.setPlayer({ info: null, favorites: [], previews: [] });
+    expect(state.categories.map((c) => c.id)).toEqual(['arcade', 'rpg']);
+    expect(state.selectedCategoryId).toBe('arcade');
   });
 });
