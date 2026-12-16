@@ -35,10 +35,11 @@ Launches a Steam game by its app ID.
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `appId` | integer | yes | Steam application ID (visible in the store URL) |
+| `args` | list of strings | no | Launch parameters, e.g. `["-novid", "-windowed"]`. Steam adds them after the launch options set for the game in the Steam client. |
 
 ### How it works
 
-The launcher opens `steam://rungameid/<appId>` via `xdg-open`. Steam handles the actual launch. Because Steam does not give us a direct child process to monitor, the backend tracks the game using two independent signals, with a generous cold-start window:
+The launcher opens `steam://rungameid/<appId>` via `xdg-open`. With `args`, it runs `steam -applaunch <appId> <args…>` instead: Steam asks for confirmation before running a `steam://run/<appId>//<args>` URL with parameters, which nobody can answer on a cabinet. That needs the `steam` command on `PATH` (Steam from the distribution or Valve's package, not the Flatpak). Steam handles the actual launch. Because Steam does not give us a direct child process to monitor, the backend tracks the game using two independent signals, with a generous cold-start window:
 
 1. **Cmdline scan**: poll `/proc` for any process whose `cmdline` contains `AppId=<appId>\0` (NUL-terminated to avoid prefix collisions like `AppId=4801` matching `AppId=480`). Catches the Steam reaper, `pressure-vessel-wrap`, and any other Steam helper that argv-stamps the app id.
 2. **`StateAppRunning` flag**: read Steam's own `appmanifest_<appId>.acf` and check bit 6 of `StateFlags`. This works even when the reaper PID is hidden by Flatpak/Snap sandboxing, because it's set by Steam itself based on its internal state machine.

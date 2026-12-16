@@ -81,7 +81,7 @@ export const PERSONAL_SAVE_TYPE = 'personal-save';
 /** Fields each launcher `type` understands (besides `type`, `label`, `description`). */
 export const LAUNCHER_FIELDS: Record<LauncherType, { required: string[]; optional: string[] }> = {
   executable: { required: ['path'], optional: ['args', 'workingDir'] },
-  steam: { required: ['appId'], optional: [] },
+  steam: { required: ['appId'], optional: ['args'] },
   pcsx2: { required: ['isoPath'], optional: ['extraArgs', 'memoryCards'] },
   duckstation: { required: ['isoPath'], optional: ['extraArgs', 'memoryCards'] },
   proton: { required: ['exe'], optional: ['prefix', 'extraEnv', 'extraArgs'] },

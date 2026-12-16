@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 export type Launcher =
   | { type: 'executable'; path: string; args: string[]; workingDir?: string | null }
-  | { type: 'steam'; appId: number }
+  | { type: 'steam'; appId: number; args?: string[] }
   | { type: 'pcsx2'; isoPath: string; extraArgs?: string[] | null; memoryCards?: string | null }
   | {
       type: 'duckstation';

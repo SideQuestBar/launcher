@@ -110,10 +110,16 @@ pub enum Launcher {
         #[serde(default)]
         working_dir: Option<String>,
     },
-    /// Open a Steam game via `xdg-open steam://rungameid/<appId>`. The game is
-    /// tracked by scanning `/proc` for Steam's `AppId=<id>` marker.
+    /// Open a Steam game via `xdg-open steam://rungameid/<appId>`, or with
+    /// `steam -applaunch <appId> <args…>` when it has launch parameters. The
+    /// game is tracked by scanning `/proc` for Steam's `AppId=<id>` marker.
     #[serde(rename_all = "camelCase")]
-    Steam { app_id: u64 },
+    Steam {
+        app_id: u64,
+        /// Launch parameters, added after the player's own Steam launch options.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        args: Vec<String>,
+    },
     /// Launch PCSX2 with a disc image. `extraArgs` override `runners.pcsx2.defaultArgs`.
     #[serde(rename_all = "camelCase")]
     Pcsx2 {
@@ -337,7 +343,13 @@ mod tests {
 
     #[test]
     fn launch_option_flattens_the_launcher_for_the_frontend() {
-        let mut g = sample_game("g", vec![Launcher::Steam { app_id: 42 }]);
+        let mut g = sample_game(
+            "g",
+            vec![Launcher::Steam {
+                app_id: 42,
+                args: vec![],
+            }],
+        );
         g.launch_options[0].label = Some("Play".into());
         let v = serde_json::to_value(&g).unwrap();
         assert_eq!(
@@ -360,15 +372,30 @@ mod tests {
     fn launch_option_defaults_to_the_first() {
         let g = sample_game(
             "g",
-            vec![Launcher::Steam { app_id: 1 }, Launcher::Steam { app_id: 2 }],
+            vec![
+                Launcher::Steam {
+                    app_id: 1,
+                    args: vec![],
+                },
+                Launcher::Steam {
+                    app_id: 2,
+                    args: vec![],
+                },
+            ],
         );
         assert_eq!(
             g.launch_option(None).unwrap().launcher,
-            Launcher::Steam { app_id: 1 }
+            Launcher::Steam {
+                app_id: 1,
+                args: vec![]
+            }
         );
         assert_eq!(
             g.launch_option(Some(1)).unwrap().launcher,
-            Launcher::Steam { app_id: 2 }
+            Launcher::Steam {
+                app_id: 2,
+                args: vec![]
+            }
         );
         assert!(g.launch_option(Some(2)).is_none());
     }

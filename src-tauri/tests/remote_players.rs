@@ -757,7 +757,10 @@ fn neon_target(appdata: &Path, root: &Path) -> FileTarget {
         off_limits: OffLimits::new(
             appdata,
             &appdata.join("games/neon"),
-            &Launcher::Steam { app_id: 1 },
+            &Launcher::Steam {
+                app_id: 1,
+                args: vec![],
+            },
             &[],
         ),
     }

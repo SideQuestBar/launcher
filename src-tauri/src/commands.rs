@@ -722,21 +722,42 @@ mod tests {
     fn find_option_picks_the_requested_option() {
         let games = vec![sample_game(
             "g",
-            vec![Launcher::Steam { app_id: 1 }, Launcher::Steam { app_id: 2 }],
+            vec![
+                Launcher::Steam {
+                    app_id: 1,
+                    args: vec![],
+                },
+                Launcher::Steam {
+                    app_id: 2,
+                    args: vec![],
+                },
+            ],
         )];
         assert_eq!(
             find_option(&games, "g", None).unwrap().launcher,
-            Launcher::Steam { app_id: 1 }
+            Launcher::Steam {
+                app_id: 1,
+                args: vec![]
+            }
         );
         assert_eq!(
             find_option(&games, "g", Some(1)).unwrap().launcher,
-            Launcher::Steam { app_id: 2 }
+            Launcher::Steam {
+                app_id: 2,
+                args: vec![]
+            }
         );
     }
 
     #[test]
     fn find_option_rejects_unknown_game_and_out_of_range_option() {
-        let games = vec![sample_game("g", vec![Launcher::Steam { app_id: 1 }])];
+        let games = vec![sample_game(
+            "g",
+            vec![Launcher::Steam {
+                app_id: 1,
+                args: vec![],
+            }],
+        )];
         assert!(matches!(
             find_option(&games, "nope", None),
             Err(LauncherError::GameNotFound(id)) if id == "nope"

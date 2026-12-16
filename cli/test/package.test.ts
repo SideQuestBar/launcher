@@ -75,6 +75,20 @@ describe('validatePackage', () => {
     expect(noIso.errors).toEqual(["launchers[1] (pcsx2) needs 'isoPath'"]);
   });
 
+  it('takes launch parameters on a Steam option', () => {
+    const steam = (args: unknown) =>
+      check(
+        makePackage(root, `s${String(args).length}`, {
+          ...MINIMAL,
+          launchers: [{ type: 'steam', appId: 504230, args }],
+        }),
+      );
+    const ok = steam(['-novid', '-windowed']);
+    expect(ok.errors).toEqual([]);
+    expect(ok.warnings.filter((w) => w.includes('args'))).toEqual([]);
+    expect(steam('-novid').errors).toEqual(['launchers[1].args must be a list of strings']);
+  });
+
   it('rejects wrongly typed fields the launcher could not parse', () => {
     const report = check(
       makePackage(root, 'a', { ...MINIMAL, title: 1942, tags: 'Action', country: [1] }),

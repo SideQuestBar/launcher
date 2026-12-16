@@ -234,8 +234,10 @@ pipes) is not interpreted. Use a small wrapper script if you need it.
 | Field | Type | Required | Notes |
 |---|---|---|---|
 | `appId` | whole number | **yes** | The Steam app id, from the store URL: `store.steampowered.com/app/`**`504230`**`/…` |
+| `args` | list of text | no | Launch parameters, e.g. `["-novid", "-windowed"]`, added after the launch options set for the game in Steam. |
 
-Steam must be installed and logged in on the cabinet; the game must be installed.
+Steam must be installed and logged in on the cabinet; the game must be installed. A game with
+`args` is started with the `steam` command, which a Flatpak install of Steam doesn't provide.
 
 ### `type: pcsx2` - PlayStation 2 disc image
 

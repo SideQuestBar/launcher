@@ -149,7 +149,7 @@ pub fn resolve_folder(
                 "{}/pfx",
                 proton_prefix(prefix.as_deref(), exe, runners)
             ))),
-            Launcher::Steam { app_id } => {
+            Launcher::Steam { app_id, .. } => {
                 crate::steam::find_appmanifest(*app_id).and_then(|manifest| {
                     Some(manifest.parent()?.join(format!("compatdata/{app_id}/pfx")))
                 })

@@ -296,7 +296,10 @@ pub fn load_game(dir: &Path) -> Result<LoadedGame, String> {
                 personal_save: true,
                 save: None,
                 // Placeholder until the emulator option is known.
-                launcher: Launcher::Steam { app_id: 0 },
+                launcher: Launcher::Steam {
+                    app_id: 0,
+                    args: vec![],
+                },
             });
             continue;
         }
@@ -1014,11 +1017,32 @@ launchers:
         assert_eq!(g.launch_options.len(), 1);
         assert_eq!(
             g.launch_options[0].launcher,
-            Launcher::Steam { app_id: 504230 }
+            Launcher::Steam {
+                app_id: 504230,
+                args: vec![]
+            }
         );
         assert!(g.description.is_empty());
         assert!(g.controller_layout.is_empty());
         assert_eq!(g.help_md, None);
+    }
+
+    #[test]
+    fn steam_option_reads_launch_parameters() {
+        let root = TempDir::new().unwrap();
+        let manifest = MINIMAL.replace(
+            "appId: 504230",
+            "appId: 504230\n    args: [\"-novid\", \"+exec cabinet.cfg\"]",
+        );
+        let dir = package(&root, "celeste", &manifest);
+        let g = load_game(&dir).unwrap().game;
+        assert_eq!(
+            g.launch_options[0].launcher,
+            Launcher::Steam {
+                app_id: 504230,
+                args: vec!["-novid".into(), "+exec cabinet.cfg".into()],
+            }
+        );
     }
 
     #[test]

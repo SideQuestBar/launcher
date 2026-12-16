@@ -690,7 +690,10 @@ mod tests {
                 iso(None),
                 iso(Some("/g/saves/all")),
                 iso(None),
-                Launcher::Steam { app_id: 1 },
+                Launcher::Steam {
+                    app_id: 1,
+                    args: vec![],
+                },
             ],
         );
         game.launch_options[2].personal_save = true;

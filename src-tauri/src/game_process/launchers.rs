@@ -343,6 +343,20 @@ fn duckstation_args(args: &[String], iso_path: &str) -> Vec<String> {
     argv
 }
 
+/// How a Steam game is started. Without launch parameters, the
+/// `steam://rungameid/` URL through `xdg-open`, which reaches any Steam
+/// install. With them, `steam -applaunch`: Steam asks for confirmation before
+/// running a `steam://run/<id>//<args>` URL with parameters, and nobody at a
+/// cabinet can answer that.
+fn steam_command(app_id: u64, args: &[String]) -> (&'static str, Vec<String>) {
+    if args.is_empty() {
+        return ("xdg-open", vec![format!("steam://rungameid/{app_id}")]);
+    }
+    let mut argv = vec!["-applaunch".to_string(), app_id.to_string()];
+    argv.extend(args.iter().cloned());
+    ("steam", argv)
+}
+
 impl GameProcessManager {
     pub fn launch(
         &self,
@@ -362,8 +376,8 @@ impl GameProcessManager {
         self.clear_stale_stop_request();
 
         match launcher {
-            Launcher::Steam { app_id } => {
-                self.launch_steam(*app_id, game_id, app_handle, &mut running, shared)
+            Launcher::Steam { app_id, args } => {
+                self.launch_steam(*app_id, args, game_id, app_handle, &mut running, shared)
             }
             Launcher::Executable {
                 path,
@@ -470,6 +484,7 @@ impl GameProcessManager {
     fn launch_steam(
         &self,
         app_id: u64,
+        args: &[String],
         game_id: &str,
         app_handle: tauri::AppHandle,
         running: &mut std::sync::MutexGuard<bool>,
@@ -511,13 +526,13 @@ impl GameProcessManager {
         // `game_started_at` is deliberately NOT set here - see the discovery
         // phase below.
 
-        let url = format!("steam://rungameid/{app_id}");
-        let mut xdg_open = Command::new("xdg-open");
+        let (program, argv) = steam_command(app_id, args);
+        let mut opener = Command::new(program);
         // When Steam isn't running yet, it (and every game it starts) is a
-        // child of this xdg-open and inherits its environment.
-        sanitize_child_env(&mut xdg_open);
-        match xdg_open
-            .arg(&url)
+        // child of this process and inherits its environment.
+        sanitize_child_env(&mut opener);
+        match opener
+            .args(&argv)
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
@@ -535,12 +550,12 @@ impl GameProcessManager {
                 }
                 shared.set_status_and_game(LauncherStatus::Menu, None);
                 return Err(LauncherError::ProcessSpawnFailed(format!(
-                    "Failed to open Steam URL: {e}"
+                    "Failed to start Steam ({program}): {e}"
                 )));
             }
         }
 
-        log::info!("Steam game '{game_id}' opened via {url}");
+        log::info!("Steam game '{game_id}' opened via {program} {argv:?}");
 
         let _ = app_handle.emit(
             "game_started",
@@ -1322,6 +1337,31 @@ mod tests {
             .get_envs()
             .any(|(k, v)| k == OsStr::new("HOME") && v == Some(OsStr::new("/home/player")));
         assert!(kept_home);
+    }
+
+    #[test]
+    fn steam_without_parameters_opens_the_url() {
+        assert_eq!(
+            steam_command(504230, &[]),
+            ("xdg-open", vec!["steam://rungameid/504230".to_string()])
+        );
+    }
+
+    #[test]
+    fn steam_parameters_go_through_applaunch() {
+        let args = ["-novid".to_string(), "+map de_dust2".to_string()];
+        assert_eq!(
+            steam_command(730, &args),
+            (
+                "steam",
+                vec![
+                    "-applaunch".to_string(),
+                    "730".to_string(),
+                    "-novid".to_string(),
+                    "+map de_dust2".to_string(),
+                ]
+            )
+        );
     }
 
     // LAUNCH-40: the disc path is appended after a `--` separator so paths with
