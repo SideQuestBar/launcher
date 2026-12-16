@@ -50,6 +50,7 @@ struct SessionHandles {
     started: Arc<Mutex<Option<Instant>>>,
     watched: Arc<Mutex<Option<u32>>>,
     process_group: Arc<Mutex<Option<u32>>>,
+    game_tag: Arc<Mutex<Option<String>>>,
     credited: Arc<Mutex<u64>>,
     playtime: Arc<crate::playtime::PlaytimeStore>,
 }
@@ -63,6 +64,7 @@ impl SessionHandles {
             started: Arc::clone(&m.game_started_at),
             watched: Arc::clone(&m.watched_pid),
             process_group: Arc::clone(&m.process_group),
+            game_tag: Arc::clone(&m.game_tag),
             credited: Arc::clone(&m.session_credited_secs),
             playtime: Arc::clone(&m.playtime),
         }
@@ -125,6 +127,7 @@ fn spawn_playtime_checkpointer(handles: SessionHandles) {
 fn end_session_state(handles: &SessionHandles) -> (String, u64) {
     *lock_or_recover(&handles.watched) = None;
     *lock_or_recover(&handles.process_group) = None;
+    *lock_or_recover(&handles.game_tag) = None;
     // A session that ends without going through `stop()` - crash, OOM kill,
     // quit from inside the game - used to leave `game_paused` latched from the
     // in-game menu. The next launch then saw `paused == true`, so the Guide
@@ -936,6 +939,10 @@ impl GameProcessManager {
         // of the original pgid is still alive. We use the pgid below to
         // keep the watcher thread blocked until the **whole tree** exits.
         sanitize_child_env(&mut cmd);
+        let tag = super::game_tag_entry();
+        if let Some((name, value)) = tag.split_once('=') {
+            cmd.env(name, value);
+        }
         let mut child = cmd
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -959,6 +966,10 @@ impl GameProcessManager {
             .current_game_id
             .lock()
             .map_err(|_| LauncherError::LockPoisoned)? = Some(game_id.to_string());
+        *self
+            .game_tag
+            .lock()
+            .map_err(|_| LauncherError::LockPoisoned)? = Some(tag.clone());
         **running = true;
 
         shared.set_status_and_game(LauncherStatus::Playing, Some(game_id.to_string()));
@@ -1050,6 +1061,7 @@ impl GameProcessManager {
                 waited_extra_secs += 1;
                 if waited_extra_secs > PGRP_DRAIN_TIMEOUT_SECS {
                     let killed = kill_process_group_members(game_pgid);
+                    super::kill_tagged_processes(&tag);
                     log::warn!(
                         "Pgrp {} still alive after {}s - SIGKILL'd {} member(s) {:?} and flipping back to menu",
                         game_pgid,
@@ -1095,6 +1107,7 @@ mod tests {
             started: Arc::new(Mutex::new(Some(Instant::now()))),
             watched: Arc::new(Mutex::new(Some(1234))),
             process_group: Arc::new(Mutex::new(Some(1234))),
+            game_tag: Arc::new(Mutex::new(Some("SIDELAUNCHER_GAME=1-2".to_string()))),
             credited: Arc::new(Mutex::new(0)),
             playtime: Arc::new(crate::playtime::PlaytimeStore::load(
                 dir.path().join("playtime.json"),
@@ -1242,6 +1255,7 @@ mod tests {
         assert!(!*lock_or_recover(&handles.running));
         assert!(lock_or_recover(&handles.watched).is_none());
         assert!(lock_or_recover(&handles.process_group).is_none());
+        assert!(lock_or_recover(&handles.game_tag).is_none());
         assert!(lock_or_recover(&handles.game_id).is_none());
     }
 

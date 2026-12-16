@@ -244,6 +244,8 @@ launch()
 
 After the direct child exits, the watcher keeps polling the game's process group for up to **60 seconds** before emitting `game_stopped` - wrapper scripts and launchers that re-fork (Wine helpers, mono bootstrappers) would otherwise flip the launcher back to the menu while the actual game is still running. Survivors past the 60 s cap are killed.
 
+Every executable / Proton launch carries a unique `SIDELAUNCHER_GAME=<launcher pid>-<nanos>` environment variable, inherited by everything the game starts. Wine `setsid()`s and double-forks wineserver and the Windows game itself, so they leave both the process group and the process tree; `stop()` (and the 60 s cap) therefore also find processes by that variable in `/proc/<pid>/environ`, send them `SIGTERM` - wineserver writes the prefix's registry on it - and `SIGKILL` whatever still carries it 3 seconds later, from a background thread.
+
 ### `pcsx2` / `duckstation`
 
 These launchers use `/proc` scanning rather than monitoring a direct child, because the AppImage wrappers may re-fork internally and the spawned process exits immediately. The scan has **no deadline** - first-run AppImage/FUSE extraction or a slow disk can push emulator startup past any small timeout - and polls a cancel flag every 500 ms, so the user can always back out via the in-game menu (Guide → Exit game); a cancel also sweeps any emulator process that appeared in the race window. The emulator's own stdout/stderr are captured and written to the log, so a boot that fails immediately - missing BIOS, an unreadable disc image, or an AppImage/FUSE error - is visible in the log rather than silent.

@@ -46,6 +46,12 @@ pub struct GameProcessManager {
     /// the orphan-process case the previous implementation could not
     /// recover from.
     pub(super) current_steam_app_id: Arc<Mutex<Option<u64>>>,
+    /// The `NAME=value` environment entry of the running executable / Proton
+    /// launch (see [`game_tag_entry`]). [`stop`] kills every process started
+    /// with it: Wine double-forks and `setsid`s wineserver and the Windows
+    /// game itself, so they are in neither the game's process group nor its
+    /// process tree, and quitting used to leave them running behind the menu.
+    pub(super) game_tag: Arc<Mutex<Option<String>>>,
     /// Set by [`stop`] to tell long-running watcher threads to abort early.
     /// The Steam and iso-scan discovery loops (both unbounded) poll this
     /// every iteration, so a user cancelling a launch is honoured within
@@ -74,6 +80,7 @@ impl GameProcessManager {
             watched_pid: Arc::new(Mutex::new(None)),
             process_group: Arc::new(Mutex::new(None)),
             current_steam_app_id: Arc::new(Mutex::new(None)),
+            game_tag: Arc::new(Mutex::new(None)),
             stop_requested: Arc::new(AtomicBool::new(false)),
             game_started_at: Arc::new(Mutex::new(None)),
             session_credited_secs: Arc::new(Mutex::new(0)),
@@ -115,6 +122,15 @@ impl GameProcessManager {
         // watcher's pgrp-drain loop checks it each second. Cleared again at
         // the start of the next launch (see `clear_stale_stop_request`).
         self.stop_requested.store(true, Ordering::SeqCst);
+
+        if let Some(tag) = self
+            .game_tag
+            .lock()
+            .map_err(|_| LauncherError::LockPoisoned)?
+            .clone()
+        {
+            kill_tagged_processes(&tag);
+        }
 
         *self
             .game_paused
@@ -372,6 +388,60 @@ pub(super) fn kill_process_tree(root_pid: u32) {
     log::debug!("SIGKILL process tree rooted at {root_pid}: {pids:?}");
 }
 
+/// Environment variable carrying a launch's tag, inherited by everything the
+/// game starts.
+const GAME_TAG_VAR: &str = "SIDELAUNCHER_GAME";
+
+/// Grace period between SIGTERM and SIGKILL when stopping a game. wineserver
+/// writes the prefix's registry (where many Windows games keep their
+/// settings) on SIGTERM; a SIGKILL right away would lose it.
+const STOP_GRACE: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// A fresh `NAME=value` environment entry identifying one launch.
+pub(super) fn game_tag_entry() -> String {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or_default();
+    format!("{GAME_TAG_VAR}={}-{nanos}", std::process::id())
+}
+
+/// SIGTERMs every process started with the environment entry `tag`, then,
+/// after [`STOP_GRACE`] on a spawned thread, SIGKILLs whatever still carries
+/// it. Processes are found by a fresh `/proc` scan each time, so nothing a
+/// recycled PID points at is signalled. Returns without waiting, like
+/// [`kill_steam_app`].
+pub(super) fn kill_tagged_processes(tag: &str) {
+    let src = crate::proc::LinuxProcSource;
+    let pids = crate::proc::find_processes_by_environ(&src, tag);
+    if pids.is_empty() {
+        return;
+    }
+    log::info!("Stopping {} process(es) of the game: {pids:?}", pids.len());
+    for pid in &pids {
+        let _ = crate::util::signal_pid(*pid, libc::SIGTERM);
+    }
+    let tag = tag.to_string();
+    std::thread::spawn(move || {
+        std::thread::sleep(STOP_GRACE);
+        // A few rounds: a process can fork between a scan and its SIGKILL.
+        for _ in 0..5 {
+            let left = crate::proc::find_processes_by_environ(&src, &tag);
+            if left.is_empty() {
+                return;
+            }
+            log::info!(
+                "SIGKILL {} game process(es) left after SIGTERM: {left:?}",
+                left.len()
+            );
+            for pid in &left {
+                let _ = crate::util::signal_pid(*pid, libc::SIGKILL);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+    });
+}
+
 /// Kills every Steam helper / reaper process associated with `app_id` plus
 /// all of their descendants and process groups. Uses two passes (SIGTERM →
 /// SIGKILL) so well-behaved processes (most Steam Linux Runtime helpers)
@@ -572,6 +642,57 @@ mod tests {
             inner_gone,
             "grandchild pid={inner_pid} should have been SIGKILLed with the tree"
         );
+    }
+
+    // Quitting a Proton game left it running: Wine `setsid`s and double-forks
+    // wineserver and the game, out of the process group and tree the stop
+    // path killed. The escapee here does the same and ignores SIGTERM too.
+    #[test]
+    fn tagged_processes_are_killed_outside_the_group_and_tree() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let pidfile = dir.path().join("escaped.pid");
+        let tag = game_tag_entry();
+        let (name, value) = tag.split_once('=').unwrap();
+        let mut wrapper = std::process::Command::new("setsid")
+            .arg("sh")
+            .arg("-c")
+            .arg(format!(
+                "trap '' TERM; (sleep 30 & echo $! > {}) ; exit 0",
+                pidfile.display()
+            ))
+            .env(name, value)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("spawn setsid sh");
+        let _ = wrapper.wait();
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        let escaped = loop {
+            if let Some(pid) = std::fs::read_to_string(&pidfile)
+                .ok()
+                .and_then(|s| s.trim().parse::<u32>().ok())
+            {
+                break pid;
+            }
+            assert!(std::time::Instant::now() < deadline, "no pid written");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        };
+        let src = crate::proc::LinuxProcSource;
+        assert_eq!(
+            crate::proc::find_processes_by_environ(&src, &tag),
+            vec![escaped]
+        );
+
+        kill_tagged_processes(&tag);
+
+        let deadline = std::time::Instant::now() + STOP_GRACE + std::time::Duration::from_secs(3);
+        while crate::proc::process_exists(&src, escaped) && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let gone = !crate::proc::process_exists(&src, escaped);
+        let _ = crate::util::signal_pid(escaped, libc::SIGKILL);
+        assert!(gone, "escaped pid={escaped} survived the stop");
     }
 
     #[test]

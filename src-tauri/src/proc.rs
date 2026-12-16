@@ -40,6 +40,13 @@ pub trait ProcSource {
         let _ = pid;
         None
     }
+
+    /// Returns the raw bytes of `/proc/<pid>/environ`: the environment the
+    /// process was started with, `NAME=value` entries separated by NULs.
+    fn read_environ(&self, pid: u32) -> Option<Vec<u8>> {
+        let _ = pid;
+        None
+    }
 }
 
 /// Real `/proc` source backed by `std::fs`. Zero-sized - construct it
@@ -76,6 +83,10 @@ impl ProcSource for LinuxProcSource {
 
     fn read_stat(&self, pid: u32) -> Option<String> {
         std::fs::read_to_string(format!("/proc/{}/stat", pid)).ok()
+    }
+
+    fn read_environ(&self, pid: u32) -> Option<Vec<u8>> {
+        std::fs::read(format!("/proc/{}/environ", pid)).ok()
     }
 }
 
@@ -135,6 +146,22 @@ pub fn find_processes_by_cmdline<S: ProcSource + ?Sized>(src: &S, needle: &str) 
         }
     }
     matches
+}
+
+/// Returns every PID started with the environment entry `entry`
+/// (`NAME=value`, matched whole). Environment variables are inherited across
+/// `fork`, `setsid` and double-forks alike, so this finds what a game started
+/// even when it left the game's process group and process tree - Wine does
+/// both for wineserver and for every Windows program it runs.
+pub fn find_processes_by_environ<S: ProcSource + ?Sized>(src: &S, entry: &str) -> Vec<u32> {
+    let entry = entry.as_bytes();
+    src.list_pids()
+        .into_iter()
+        .filter(|pid| {
+            src.read_environ(*pid)
+                .is_some_and(|env| env.split(|b| *b == 0).any(|e| e == entry))
+        })
+        .collect()
 }
 
 /// Returns `root` plus every descendant in BFS order from a single
@@ -231,6 +258,7 @@ mod tests {
         cmdlines: HashMap<u32, Vec<u8>>,
         statuses: HashMap<u32, String>,
         stats: HashMap<u32, String>,
+        environs: HashMap<u32, Vec<u8>>,
     }
 
     impl FakeProc {
@@ -239,7 +267,19 @@ mod tests {
                 cmdlines: HashMap::new(),
                 statuses: HashMap::new(),
                 stats: HashMap::new(),
+                environs: HashMap::new(),
             }
+        }
+
+        fn with_environ(mut self, pid: u32, vars: &[&str]) -> Self {
+            let mut bytes = Vec::new();
+            for var in vars {
+                bytes.extend_from_slice(var.as_bytes());
+                bytes.push(0);
+            }
+            self.environs.insert(pid, bytes);
+            self.cmdlines.entry(pid).or_default();
+            self
         }
 
         fn with_cmdline(mut self, pid: u32, args: &[&str]) -> Self {
@@ -271,6 +311,23 @@ mod tests {
         fn read_stat(&self, pid: u32) -> Option<String> {
             self.stats.get(&pid).cloned()
         }
+        fn read_environ(&self, pid: u32) -> Option<Vec<u8>> {
+            self.environs.get(&pid).cloned()
+        }
+    }
+
+    #[test]
+    fn find_processes_by_environ_matches_whole_entries_only() {
+        let src = FakeProc::new()
+            .with_environ(100, &["HOME=/home/p", "SIDELAUNCHER_GAME=1-2"])
+            .with_environ(101, &["SIDELAUNCHER_GAME=1-2"])
+            .with_environ(102, &["SIDELAUNCHER_GAME=1-23"])
+            .with_environ(103, &["X_SIDELAUNCHER_GAME=1-2"])
+            .with_cmdline(104, &["no-environ-readable"]);
+        assert_eq!(
+            find_processes_by_environ(&src, "SIDELAUNCHER_GAME=1-2"),
+            vec![100, 101]
+        );
     }
 
     #[test]
@@ -392,6 +449,7 @@ mod tests {
                 m.insert(101u32, "101 (my game (rc1)) S 1 222 0 0".to_string());
                 m
             },
+            environs: std::collections::HashMap::new(),
         };
         assert_eq!(read_pgid(&src, 101), Some(222));
     }
