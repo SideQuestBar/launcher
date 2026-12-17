@@ -18,6 +18,7 @@ import { dispatchPlayingSubViewInput } from '../playingViewEvents';
 import { dispatchSettingsInput } from '../settingsEvents';
 import type { LauncherActions, LauncherState } from '../store';
 import type { ControllerAction, Game, PlayerUiState, PlayingPhase, PlayingSubView } from '../types';
+import { dispatch } from './eventBus';
 import { launchTiles } from './launchTiles';
 import { log } from './log';
 
@@ -278,9 +279,9 @@ export function dispatchAction(
 
   // Launch-options picker: modal over the carousel. Left/right pick, A
   // launches (or, on a personal-save tile while nobody is signed in, opens
-  // the sign-in panel over the picker), B or up backs out; everything else
-  // is swallowed so a stray bumper can't switch the game out from under the
-  // open picker.
+  // the sign-in panel over the picker), B or up backs out, LB / RB switch the
+  // leaderboard's period; everything else is swallowed so a stray bumper
+  // can't switch the game out from under the open picker.
   if (state.view === 'main' && state.launchPickerOpen) {
     switch (action) {
       case 'nav_left':
@@ -304,6 +305,12 @@ export function dispatchAction(
       case 'b':
       case 'nav_up':
         actions.closeLaunchPicker();
+        break;
+      case 'lb':
+        dispatch('leaderboard_input', 'prev');
+        break;
+      case 'rb':
+        dispatch('leaderboard_input', 'next');
         break;
     }
     return;

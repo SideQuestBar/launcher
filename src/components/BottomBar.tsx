@@ -9,6 +9,7 @@ import { useLauncherStore } from '../store';
 import type { TimeFormat } from '../types';
 import s from './BottomBar.module.css';
 import ControlHint from './ControlHint';
+import { leaderboardPeriodsSwitchable } from './LeaderboardPanel';
 
 const GAMEPAD_IMAGES = [gamepad1, gamepad2, gamepad3, gamepad4];
 
@@ -63,6 +64,9 @@ export default function BottomBar() {
         <Show when={state.view === 'main' && state.launchPickerOpen}>
           <ControlHint controls="a" label={t('hints.launch')} />
           <ControlHint controls={['ls-h', 'dpad-h']} label={t('hints.navigate')} />
+          <Show when={leaderboardPeriodsSwitchable()}>
+            <ControlHint controls={['lb', 'rb']} label={t('hints.leaderboardPeriod')} />
+          </Show>
           <ControlHint controls="b" label={t('hints.back')} />
         </Show>
         <Show when={state.view !== 'media' && state.view !== 'account' && !state.launchPickerOpen}>

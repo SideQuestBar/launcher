@@ -87,7 +87,8 @@
     "favorite": "Favourite",
     "unfavorite": "Remove favourite",
     "signIn": "Sign in",
-    "account": "Account"
+    "account": "Account",
+    "leaderboardPeriod": "Leaderboard"
   },
   "game": {
     "currentlyPlaying": "Currently playing",
@@ -216,6 +217,17 @@
       "web": "Signed out from the website.",
       "expired": "Your session expired - sign in again.",
       "other": "You were signed out."
+    }
+  },
+  "leaderboard": {
+    "title": "Leaderboard",
+    "empty": "No scores yet – be the first!",
+    "you": "You",
+    "period": {
+      "day": "Today",
+      "month": "This month",
+      "year": "This year",
+      "all": "All time"
     }
   }
 }

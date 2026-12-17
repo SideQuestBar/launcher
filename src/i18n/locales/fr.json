@@ -87,7 +87,8 @@
     "favorite": "Favori",
     "unfavorite": "Retirer des favoris",
     "signIn": "Se connecter",
-    "account": "Compte"
+    "account": "Compte",
+    "leaderboardPeriod": "Classement"
   },
   "game": {
     "currentlyPlaying": "En train de jouer",
@@ -216,6 +217,17 @@
       "web": "Déconnecté depuis le site web.",
       "expired": "Ta session a expiré - reconnecte-toi.",
       "other": "Tu as été déconnecté."
+    }
+  },
+  "leaderboard": {
+    "title": "Classement",
+    "empty": "Aucun score pour l’instant – à vous de jouer !",
+    "you": "Vous",
+    "period": {
+      "day": "Aujourd’hui",
+      "month": "Ce mois-ci",
+      "year": "Cette année",
+      "all": "Depuis toujours"
     }
   }
 }

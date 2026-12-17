@@ -87,7 +87,8 @@
     "favorite": "Favorit",
     "unfavorite": "Favorit entfernen",
     "signIn": "Anmelden",
-    "account": "Konto"
+    "account": "Konto",
+    "leaderboardPeriod": "Bestenliste"
   },
   "game": {
     "currentlyPlaying": "Wird gespielt",
@@ -216,6 +217,17 @@
       "web": "Über die Website abgemeldet.",
       "expired": "Deine Sitzung ist abgelaufen - bitte melde dich erneut an.",
       "other": "Du wurdest abgemeldet."
+    }
+  },
+  "leaderboard": {
+    "title": "Bestenliste",
+    "empty": "Noch keine Ergebnisse – leg los!",
+    "you": "Du",
+    "period": {
+      "day": "Heute",
+      "month": "Diesen Monat",
+      "year": "Dieses Jahr",
+      "all": "Allzeit"
     }
   }
 }

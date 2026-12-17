@@ -37,6 +37,8 @@ export type LaunchOption = Launcher & {
    * player's own save when signed in, the station's otherwise.
    */
   save?: 'own' | 'new' | 'shared' | 'preset' | null;
+  /** Id of the SideQuest platform leaderboard shown next to this option. */
+  leaderboard?: string | null;
 };
 
 /**

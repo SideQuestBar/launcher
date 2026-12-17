@@ -24,6 +24,7 @@ import {
   type UiConfig,
 } from '../types';
 import { type DispatchContext, dispatchAction } from './dispatchAction';
+import { subscribe } from './eventBus';
 
 const makeUiConfig = (): UiConfig => ({ ...DEFAULT_UI_CONFIG });
 
@@ -681,6 +682,19 @@ describe('launch-options picker', () => {
     expect(actions.setView).not.toHaveBeenCalled();
     expect(openSettingsAt).not.toHaveBeenCalled();
     expect(actions.openLaunchPicker).not.toHaveBeenCalled();
+  });
+
+  it('LB / RB switch the leaderboard period while open', () => {
+    const { ctx } = makeCtx({
+      currentGame: multiOptionGame(),
+      state: { launchPickerOpen: true },
+    });
+    const seen: string[] = [];
+    const unsubscribe = subscribe('leaderboard_input', (a) => seen.push(a));
+    dispatchAction('lb', 'pad', ctx);
+    dispatchAction('rb', 'pad', ctx);
+    unsubscribe();
+    expect(seen).toEqual(['prev', 'next']);
   });
 
   it('keyboard Enter/Backspace map onto the same picker actions', () => {

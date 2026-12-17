@@ -166,8 +166,21 @@
 
 /* ── QR code ── */
 
-.qrSection {
+/* Right column: the leaderboard at the top (below the player badge), the QR
+   code at the bottom. Only the leaderboard shrinks, so the two never meet. */
+.panelRight {
   margin-left: auto;
+  align-self: stretch;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.qrSection {
+  margin-top: auto;
   flex: 0 0 auto;
   display: flex;
   flex-direction: column;

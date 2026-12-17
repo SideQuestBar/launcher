@@ -8,6 +8,7 @@ import { subscribe } from '../lib/eventBus';
 import { registerPanelScroller } from '../panelEvents';
 import { useLauncherStore } from '../store';
 import s from './CenterPanel.module.css';
+import LeaderboardPanel from './LeaderboardPanel';
 
 function formatPlaytime(seconds: number): string | null {
   if (seconds <= 0) return null;
@@ -156,20 +157,23 @@ export default function CenterPanel() {
               </Show>
             </div>
 
-            <Show when={game().qrUrl}>
-              {(qrUrl) => (
-                <div class={s.qrSection}>
-                  <QrCode.Root value={qrUrl()} class={s.qrCode}>
-                    <QrCode.Frame>
-                      <QrCode.Pattern />
-                    </QrCode.Frame>
-                  </QrCode.Root>
-                  <Show when={game().qrLabel}>
-                    {(label) => <span class={s.qrLabel}>{label()}</span>}
-                  </Show>
-                </div>
-              )}
-            </Show>
+            <div class={s.panelRight}>
+              <LeaderboardPanel />
+              <Show when={game().qrUrl}>
+                {(qrUrl) => (
+                  <div class={s.qrSection}>
+                    <QrCode.Root value={qrUrl()} class={s.qrCode}>
+                      <QrCode.Frame>
+                        <QrCode.Pattern />
+                      </QrCode.Frame>
+                    </QrCode.Root>
+                    <Show when={game().qrLabel}>
+                      {(label) => <span class={s.qrLabel}>{label()}</span>}
+                    </Show>
+                  </div>
+                )}
+              </Show>
+            </div>
           </div>
         )}
       </Show>

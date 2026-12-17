@@ -16,6 +16,8 @@
 
 export type PanelAction = 'scroll_up' | 'scroll_down';
 export type PlayingSubViewAction = 'scroll_up' | 'scroll_down';
+/** LB / RB in the launch-options picker: the leaderboard's previous / next period. */
+export type LeaderboardAction = 'prev' | 'next';
 
 /**
  * Map of every event name we dispatch to its `detail.action` payload type.
@@ -25,6 +27,7 @@ export type PlayingSubViewAction = 'scroll_up' | 'scroll_down';
 export interface EventMap {
   panel_input: PanelAction;
   playing_subview_input: PlayingSubViewAction;
+  leaderboard_input: LeaderboardAction;
 }
 
 /**
