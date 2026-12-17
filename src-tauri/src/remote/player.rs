@@ -585,6 +585,52 @@ impl Players {
         true
     }
 
+    /// The game API token for a launch of `game` (0-based `option`): the
+    /// signed-in player's, or a guest's. `None` when the platform has none to
+    /// give (not its package, unreachable, …): the game starts without one.
+    /// Logs at most at warn level - it runs on a launch path.
+    pub fn game_token(&self, game: &str, option: usize) -> Option<super::game_api::GameToken> {
+        let active = self.token();
+        let player = active.as_ref().map(|(token, _)| token.as_str());
+        match self.client.game_token(player, game, option + 1) {
+            Ok(Some(token)) => Some(token),
+            Ok(None) => {
+                log::info!("remote: '{game}' is not a platform game - started without a token");
+                None
+            }
+            Err(ApiError::PlayerSessionEnded(reason)) => {
+                if let Some((_, session_id)) = &active {
+                    self.end_local(session_id, reason.as_deref().unwrap_or("ended"));
+                }
+                log::info!("remote: player session ended - '{game}' started without a token");
+                None
+            }
+            Err(e) => {
+                log::warn!("remote: no game API token for '{game}': {e}");
+                None
+            }
+        }
+    }
+
+    /// One period of platform leaderboard `id`, with the signed-in player's
+    /// rank when somebody is signed in.
+    pub fn leaderboard(
+        &self,
+        id: &str,
+        period: Option<&str>,
+    ) -> Result<serde_json::Value, LauncherError> {
+        let player = self.token().map(|(token, _)| token);
+        match self.client.leaderboard(player.as_deref(), id, period, 10) {
+            Ok(board) => Ok(board),
+            // The heartbeat signs the player out; a guest's view still works.
+            Err(ApiError::PlayerSessionEnded(_)) => self
+                .client
+                .leaderboard(None, id, period, 10)
+                .map_err(|e| LauncherError::Player(e.to_string())),
+            Err(e) => Err(LauncherError::Player(e.to_string())),
+        }
+    }
+
     /// Adds or removes `game` from the favourites; returns the new list.
     pub fn toggle_favorite(&self, game: &str) -> Result<Vec<String>, LauncherError> {
         let Some((token, session_id)) = self.token() else {

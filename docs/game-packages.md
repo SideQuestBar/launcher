@@ -215,8 +215,22 @@ Every entry has these common fields plus the fields of its `type`:
 | `description` | text | when there are several options | One or two sentences explaining the option. |
 | `save` | `own`, `new` or `shared` | no | Where progress starts, in a game with [`saves`](#saved-progression-saves). See [New game, shared game, presets](#new-game-shared-game-presets). |
 | `preset` | text (folder) | no | Starts from the save in this folder of the package, instead of `save`. |
+| `leaderboard` | text (id) | no | A SideQuest leaderboard shown next to this option. See [Leaderboards](#leaderboards). |
 
 The *n*-th entry (counting from 1) uses `launch/<n>.jpg` as its picture.
+
+### Leaderboards
+
+`leaderboard` is the id of a leaderboard created on the game's **Leaderboards** tab of the
+SideQuest platform (it gives the id to copy). On a station managed by the platform with player
+sign-in, the launcher shows that leaderboard on the right of the screen while the option is
+focused in the row of tiles (and, for the game's first option that has one, while the game is
+selected); **LB / RB** switch between today, this month, this year and all time. The game itself
+gets the id in `SIDEQUEST_LEADERBOARD`, next to a token for the platform's game API
+(`SIDEQUEST_API_URL`, `SIDEQUEST_TOKEN`, `SIDEQUEST_USERNAME`, …) - see the platform's developer
+guide. Those variables reach every game the launcher starts itself (`executable`, `proton`,
+`pcsx2`, `duckstation`), not `steam` games: Steam starts those. Elsewhere the key is ignored, and a
+malformed id only drops the leaderboard (with a warning).
 
 ### `type: executable` - a native Linux binary or script
 
@@ -257,7 +271,7 @@ Steam must be installed and logged in on the cabinet; the game must be installed
 
 ### `type: personal-save` - the player's own memory cards
 
-Only `label` and `description`. Starts the game exactly like its **first** `pcsx2` /
+Only `label`, `description` and `leaderboard` (the first option's when unset). Starts the game exactly like its **first** `pcsx2` /
 `duckstation` option (same disc and arguments, never that option's preset), but on one of
 the signed-in player's own memory cards. See [Memory cards](#memory-cards).
 

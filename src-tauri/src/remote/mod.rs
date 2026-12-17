@@ -27,6 +27,7 @@
 
 pub mod apply;
 pub mod client;
+pub mod game_api;
 pub mod incidents;
 pub mod metrics;
 pub mod model;
@@ -860,6 +861,29 @@ fn with_remote(app: &tauri::AppHandle, f: impl FnOnce(&crate::AppState, &Remote)
             f(&state, remote);
         }
     }
+}
+
+/// The `SIDEQUEST_*` environment a launch of `game_id` with `launch` (0-based
+/// `option`) starts with: a game API token from the platform when player
+/// sign-in is on. Blocks up to a few seconds - call it off the UI thread.
+/// Steam games get nothing: Steam starts them, not the launcher.
+pub fn launch_env(
+    app: &tauri::AppHandle,
+    game_id: &str,
+    option: Option<usize>,
+    launch: &crate::types::LaunchOption,
+) -> Vec<(String, String)> {
+    if matches!(launch.launcher, crate::types::Launcher::Steam { .. }) {
+        return Vec::new();
+    }
+    let option = option.unwrap_or(0);
+    let token = players(app).and_then(|p| p.game_token(game_id, option));
+    game_api::game_env(
+        game_id,
+        option,
+        launch.leaderboard.as_deref(),
+        token.as_ref(),
+    )
 }
 
 /// A launch of `game_id` with the 0-based launch option `option` succeeded.

@@ -142,6 +142,10 @@ struct LaunchOptionManifest {
     /// A folder of the package with a save to start from.
     #[serde(default)]
     preset: Option<String>,
+    /// Id of a SideQuest platform leaderboard. Any YAML value is accepted
+    /// here so a malformed one only drops the leaderboard, not the game.
+    #[serde(default)]
+    leaderboard: Option<serde_norway::Value>,
     #[serde(flatten)]
     launcher: serde_norway::Mapping,
 }
@@ -276,8 +280,9 @@ pub fn load_game(dir: &Path) -> Result<LoadedGame, String> {
     // up before a personal-save entry is resolved (or dropped).
     let mut launch_options = Vec::new();
     let mut personal = None;
-    for (i, opt) in manifest.launchers.into_iter().enumerate() {
+    for (i, mut opt) in manifest.launchers.into_iter().enumerate() {
         let n = i + 1;
+        let leaderboard = leaderboard_id(opt.leaderboard.take(), n, &mut warnings);
         let image_url = launch_images
             .get(&(n as u32))
             .map(|name| asset_url(&id, &format!("launch/{name}")));
@@ -295,6 +300,7 @@ pub fn load_game(dir: &Path) -> Result<LoadedGame, String> {
                 image_url,
                 personal_save: true,
                 save: None,
+                leaderboard,
                 // Placeholder until the emulator option is known.
                 launcher: Launcher::Steam {
                     app_id: 0,
@@ -313,6 +319,7 @@ pub fn load_game(dir: &Path) -> Result<LoadedGame, String> {
             image_url,
             personal_save: false,
             save,
+            leaderboard,
             launcher: resolve_launcher_paths(launcher, dir)
                 .map_err(|e| format!("'{id}': launchers[{n}]: {e}"))?,
         });
@@ -320,12 +327,18 @@ pub fn load_game(dir: &Path) -> Result<LoadedGame, String> {
     if let Some((index, n)) = personal {
         let emulator = launch_options.iter().find_map(|o| match &o.launcher {
             Launcher::Pcsx2 { .. } | Launcher::DuckStation { .. } if !o.personal_save => {
-                Some(o.launcher.clone())
+                Some((o.launcher.clone(), o.leaderboard.clone()))
             }
             _ => None,
         });
         match emulator {
-            Some(launcher) => launch_options[index].launcher = without_preset(launcher),
+            Some((launcher, leaderboard)) => {
+                let personal = &mut launch_options[index];
+                personal.launcher = without_preset(launcher);
+                if personal.leaderboard.is_none() {
+                    personal.leaderboard = leaderboard;
+                }
+            }
             None => {
                 warnings.push(format!(
                     "launchers[{n}]: `{PERSONAL_SAVE_TYPE}` needs a `pcsx2` or `duckstation` \
@@ -498,6 +511,34 @@ fn save_rules(
         ));
     }
     Ok(Some(rules))
+}
+
+/// A launch option's `leaderboard`: the id of a platform leaderboard,
+/// `[A-Za-z0-9-]{1,64}`. Anything else is ignored with a warning.
+fn leaderboard_id(
+    raw: Option<serde_norway::Value>,
+    n: usize,
+    warnings: &mut Vec<String>,
+) -> Option<String> {
+    let raw = raw?;
+    if raw.is_null() {
+        return None;
+    }
+    match raw.as_str().map(str::trim) {
+        Some(id) if is_leaderboard_id(id) => Some(id.to_string()),
+        Some("") => None,
+        _ => {
+            warnings.push(format!(
+                "launchers[{n}]: `leaderboard` must be a leaderboard id (letters, digits and \
+                 '-', at most 64) - ignored"
+            ));
+            None
+        }
+    }
+}
+
+pub fn is_leaderboard_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
 }
 
 fn non_blank(s: Option<String>) -> Option<String> {
@@ -1532,6 +1573,69 @@ launchers:
             )
             .is_err());
         }
+    }
+
+    #[test]
+    fn leaderboard_ids_are_kept_and_malformed_ones_ignored() {
+        let root = TempDir::new().unwrap();
+        let manifest = r#"
+title: T
+developer: D
+players: "1"
+releaseDate: "2024"
+launchers:
+  - label: Race
+    type: executable
+    path: "true"
+    leaderboard: 3f2b8c1e-0d4a-4b7e-9f00-123456789abc
+  - label: Bad
+    type: executable
+    path: "true"
+    leaderboard: "../../etc"
+  - label: Number
+    type: executable
+    path: "true"
+    leaderboard: 12
+  - label: None
+    type: executable
+    path: "true"
+"#;
+        let dir = package(&root, "lb", manifest);
+        let loaded = load_game(&dir).unwrap();
+        let opts = &loaded.game.launch_options;
+        assert_eq!(opts.len(), 4, "a bad leaderboard never drops the option");
+        assert_eq!(
+            opts[0].leaderboard.as_deref(),
+            Some("3f2b8c1e-0d4a-4b7e-9f00-123456789abc")
+        );
+        assert_eq!(opts[1].leaderboard, None);
+        assert_eq!(opts[2].leaderboard, None);
+        assert_eq!(opts[3].leaderboard, None);
+        let text = loaded.warnings.join("\n");
+        assert!(text.contains("launchers[2]: `leaderboard`"), "{text}");
+        assert!(text.contains("launchers[3]: `leaderboard`"), "{text}");
+        let v = serde_json::to_value(&opts[0]).unwrap();
+        assert_eq!(v["leaderboard"], "3f2b8c1e-0d4a-4b7e-9f00-123456789abc");
+    }
+
+    #[test]
+    fn personal_save_inherits_the_emulator_options_leaderboard() {
+        let root = TempDir::new().unwrap();
+        let manifest = format!(
+            "{PS2}  - type: pcsx2\n    isoPath: ico.iso\n    leaderboard: board-1\n\
+             \x20 - type: personal-save\n"
+        );
+        let dir = package(&root, "ico", &manifest);
+        let opts = load_game(&dir).unwrap().game.launch_options;
+        assert_eq!(opts[1].leaderboard.as_deref(), Some("board-1"));
+
+        let own = format!(
+            "{PS2}  - type: pcsx2\n    isoPath: ico.iso\n    leaderboard: board-1\n\
+             \x20 - type: personal-save\n    leaderboard: board-2\n"
+        );
+        let dir = package(&root, "ico2", &own);
+        let opts = load_game(&dir).unwrap().game.launch_options;
+        assert_eq!(opts[1].leaderboard.as_deref(), Some("board-2"));
     }
 
     #[test]

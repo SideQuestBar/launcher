@@ -78,6 +78,9 @@ export type LauncherType = (typeof LAUNCHER_TYPES)[number];
  */
 export const PERSONAL_SAVE_TYPE = 'personal-save';
 
+/** A launch option's `leaderboard`: the platform's id (the launcher's `is_leaderboard_id`). */
+const LEADERBOARD_ID = /^[A-Za-z0-9-]{1,64}$/;
+
 /** Fields each launcher `type` understands (besides `type`, `label`, `description`). */
 export const LAUNCHER_FIELDS: Record<LauncherType, { required: string[]; optional: string[] }> = {
   executable: { required: ['path'], optional: ['args', 'workingDir'] },
@@ -484,9 +487,20 @@ function validateLaunchOption(
       warnings.push(`${where} has no 'description'`);
   }
 
+  // The launcher ignores a malformed id (games.rs `leaderboard_id`).
+  const leaderboard = opt.leaderboard;
+  if (
+    leaderboard !== undefined &&
+    leaderboard !== null &&
+    !(typeof leaderboard === 'string' && LEADERBOARD_ID.test(leaderboard.trim()))
+  )
+    warnings.push(
+      `${where}.leaderboard must be a leaderboard id from the SideQuest platform (letters, digits and '-') - ignored`,
+    );
+
   if (type === PERSONAL_SAVE_TYPE) {
     for (const key of Object.keys(opt)) {
-      if (!['type', 'label', 'description'].includes(key))
+      if (!['type', 'label', 'description', 'leaderboard'].includes(key))
         warnings.push(`${where}: '${key}' is not used by type '${type}'`);
     }
     return;
@@ -504,6 +518,7 @@ function validateLaunchOption(
     'description',
     'save',
     'preset',
+    'leaderboard',
     ...spec.required,
     ...spec.optional,
   ]);

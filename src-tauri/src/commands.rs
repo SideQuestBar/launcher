@@ -113,9 +113,19 @@ pub async fn launch_game(
         let shared = state.shared.clone();
         let runners = state.runners.clone();
         blocking(move || {
+            let env = crate::remote::launch_env(&app, &id, option, &launch_option);
             game_process.launch_exclusive(
                 || crate::memory_cards::prepare_launch(&app, &id, &launch_option, slot),
-                || game_process.launch(&launch_option.launcher, &id, app.clone(), shared, &runners),
+                || {
+                    game_process.launch(
+                        &launch_option.launcher,
+                        &id,
+                        app.clone(),
+                        shared,
+                        &runners,
+                        &env,
+                    )
+                },
                 || crate::memory_cards::launch_failed(&app),
             )
         })
@@ -149,6 +159,32 @@ fn players(
 ) -> Result<std::sync::Arc<crate::remote::player::Players>, LauncherError> {
     crate::remote::players(app)
         .ok_or_else(|| LauncherError::Player("player sign-in is not enabled".into()))
+}
+
+/// One period of a platform leaderboard (a launch option's `leaderboard`):
+/// `period` is `day`, `month`, `year` or `all`; `None` = its first enabled
+/// period. The platform's JSON is passed through as is. Needs player sign-in.
+#[tauri::command]
+pub async fn get_leaderboard(
+    id: String,
+    period: Option<String>,
+    app_handle: tauri::AppHandle,
+) -> Result<serde_json::Value, LauncherError> {
+    if !crate::games::is_leaderboard_id(&id) {
+        return Err(LauncherError::Other(format!(
+            "invalid leaderboard id '{id}'"
+        )));
+    }
+    if let Some(p) = period
+        .as_deref()
+        .filter(|p| !crate::remote::game_api::PERIODS.contains(p))
+    {
+        return Err(LauncherError::Other(format!(
+            "unknown leaderboard period '{p}'"
+        )));
+    }
+    let p = players(&app_handle)?;
+    blocking(move || p.leaderboard(&id, period.as_deref())).await
 }
 
 #[tauri::command]

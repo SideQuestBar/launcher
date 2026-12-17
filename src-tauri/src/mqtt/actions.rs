@@ -340,6 +340,8 @@ pub(super) fn dispatch_action(
                         reset_launch_request();
                         return;
                     }
+                    let env =
+                        crate::remote::launch_env(app_handle, &game_id, option, launch_option);
                     let launched = launch_with_status_rollback(shared, || {
                         game_process.launch_exclusive(
                             || {
@@ -357,6 +359,7 @@ pub(super) fn dispatch_action(
                                     app_handle.clone(),
                                     Arc::clone(shared),
                                     runners,
+                                    &env,
                                 )
                             },
                             || crate::memory_cards::launch_failed(app_handle),

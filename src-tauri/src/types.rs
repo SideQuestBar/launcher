@@ -204,6 +204,10 @@ pub struct LaunchOption {
     /// in, the station's files otherwise.
     #[serde(serialize_with = "save_start_name")]
     pub save: Option<SaveStart>,
+    /// The SideQuest platform leaderboard shown next to this option
+    /// (`leaderboard` in the manifest), and handed to the game as
+    /// `SIDEQUEST_LEADERBOARD`.
+    pub leaderboard: Option<String>,
     #[serde(flatten)]
     pub launcher: Launcher,
 }
@@ -325,6 +329,7 @@ pub(crate) fn sample_game(id: &str, launchers: Vec<Launcher>) -> Game {
                 image_url: None,
                 personal_save: false,
                 save: None,
+                leaderboard: None,
                 launcher,
             })
             .collect(),
@@ -360,6 +365,7 @@ mod tests {
                 "imageUrl": null,
                 "personalSave": false,
                 "save": null,
+                "leaderboard": null,
                 "type": "steam",
                 "appId": 42
             })

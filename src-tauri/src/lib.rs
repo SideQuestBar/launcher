@@ -568,6 +568,7 @@ pub fn run() {
             commands::set_vibration_enabled,
             commands::set_vibration_suppressed,
             commands::get_player_state,
+            commands::get_leaderboard,
             commands::player_login_start,
             commands::player_login_poll,
             commands::player_sign_out,

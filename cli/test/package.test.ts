@@ -75,6 +75,24 @@ describe('validatePackage', () => {
     expect(noIso.errors).toEqual(["launchers[1] (pcsx2) needs 'isoPath'"]);
   });
 
+  it('takes a leaderboard id on any launch option, warning about a malformed one', () => {
+    const board = (leaderboard: unknown) =>
+      check(
+        makePackage(root, `lb-${String(leaderboard).length}`, {
+          ...MINIMAL,
+          launchers: [{ type: 'steam', appId: 1, leaderboard }],
+        }),
+      );
+    const ok = board('3f2b8c1e-0d4a-4b7e-9f00-123456789abc');
+    expect(ok.errors).toEqual([]);
+    expect(ok.warnings.join('\n')).not.toContain('leaderboard');
+    for (const bad of ['../x', 12, 'a'.repeat(65)]) {
+      const report = board(bad);
+      expect(report.errors).toEqual([]);
+      expect(report.warnings).toContainEqual(expect.stringContaining('launchers[1].leaderboard'));
+    }
+  });
+
   it('takes launch parameters on a Steam option', () => {
     const steam = (args: unknown) =>
       check(

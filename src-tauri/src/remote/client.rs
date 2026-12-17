@@ -32,6 +32,10 @@ pub const MAX_UPLOAD_BYTES: u64 = 64 * 1024 * 1024;
 /// venue network without letting a stalled transfer hang the queue forever.
 const TRANSFER_TIMEOUT: Duration = Duration::from_secs(300);
 const PLAYER_TOKEN_HEADER: &str = "x-player-token";
+/// A launch waits for its game API token: a dead platform must not hold it up.
+const GAME_TOKEN_TIMEOUT: Duration = Duration::from_secs(3);
+/// The leaderboard next to a launch option; the panel just stays hidden.
+const LEADERBOARD_TIMEOUT: Duration = Duration::from_secs(8);
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum ApiError {
@@ -331,6 +335,61 @@ impl StationClient {
             .send()
             .map_err(network)?;
         check(resp).map(|_| ())
+    }
+
+    /// `POST /game-token`: the game API token for a launch of `game`
+    /// (1-based `option`), for the signed-in player when `player_token` is
+    /// given. `Ok(None)`: the platform doesn't deploy that package here
+    /// (`404 not_a_platform_game`). Short timeout: a launch waits for it.
+    pub fn game_token(
+        &self,
+        player_token: Option<&str>,
+        game: &str,
+        option: usize,
+    ) -> Result<Option<super::game_api::GameToken>, ApiError> {
+        let mut req = self
+            .http
+            .post(self.url("game-token"))
+            .bearer_auth(&self.token)
+            .timeout(GAME_TOKEN_TIMEOUT)
+            .json(&serde_json::json!({ "gameId": game, "launchOption": option }));
+        if let Some(t) = player_token {
+            req = req.header(PLAYER_TOKEN_HEADER, player_header(t)?);
+        }
+        let resp = req.send().map_err(network)?;
+        if resp.status().as_u16() == 404 {
+            let mut body = String::new();
+            let _ = resp.take(4096).read_to_string(&mut body);
+            return match error_code(&body).0.as_deref() {
+                Some("not_a_platform_game") => Ok(None),
+                _ => Err(ApiError::Status(404, String::new())),
+            };
+        }
+        read_json(check(resp)?).map(Some)
+    }
+
+    /// `GET /leaderboards/{id}`: the top entries of one period (the
+    /// leaderboard's first enabled one when `period` is `None`).
+    pub fn leaderboard(
+        &self,
+        player_token: Option<&str>,
+        id: &str,
+        period: Option<&str>,
+        limit: u32,
+    ) -> Result<serde_json::Value, ApiError> {
+        let mut path = format!("leaderboards/{}?limit={limit}", path_segment(id));
+        if let Some(p) = period {
+            path.push_str(&format!("&period={}", path_segment(p)));
+        }
+        let mut req = self
+            .http
+            .get(self.url(&path))
+            .bearer_auth(&self.token)
+            .timeout(LEADERBOARD_TIMEOUT);
+        if let Some(t) = player_token {
+            req = req.header(PLAYER_TOKEN_HEADER, player_header(t)?);
+        }
+        read_json(check(req.send().map_err(network)?)?)
     }
 
     /// Adds or removes a favourite; returns the full list.

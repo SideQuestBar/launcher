@@ -358,6 +358,9 @@ fn steam_command(app_id: u64, args: &[String]) -> (&'static str, Vec<String>) {
 }
 
 impl GameProcessManager {
+    /// Starts `launcher`. `sidequest_env` (the game API variables, see
+    /// [`crate::remote::launch_env`]) is set on every process the launcher
+    /// spawns itself; a Steam game is started by Steam and never sees it.
     pub fn launch(
         &self,
         launcher: &Launcher,
@@ -365,6 +368,7 @@ impl GameProcessManager {
         app_handle: tauri::AppHandle,
         shared: Arc<SharedLauncherState>,
         runners: &RunnersConfig,
+        sidequest_env: &[(String, String)],
     ) -> Result<(), LauncherError> {
         let mut running = self
             .game_running
@@ -385,7 +389,7 @@ impl GameProcessManager {
                 working_dir,
             } => {
                 let mut cmd = Command::new(path);
-                cmd.args(args);
+                cmd.args(args).envs(sidequest_env.iter().cloned());
                 if let Some(dir) = working_dir {
                     cmd.current_dir(dir);
                 }
@@ -399,7 +403,9 @@ impl GameProcessManager {
                 let bin = expand_tilde(&runners.pcsx2.app_image);
                 let args = extra_args.as_ref().unwrap_or(&runners.pcsx2.default_args);
                 let mut cmd = Command::new(&bin);
-                cmd.args(args).arg(iso_path);
+                cmd.args(args)
+                    .arg(iso_path)
+                    .envs(sidequest_env.iter().cloned());
                 self.launch_with_iso_scan(
                     cmd,
                     &bin,
@@ -420,7 +426,8 @@ impl GameProcessManager {
                     .as_ref()
                     .unwrap_or(&runners.duckstation.default_args);
                 let mut cmd = Command::new(&bin);
-                cmd.args(duckstation_args(args, iso_path));
+                cmd.args(duckstation_args(args, iso_path))
+                    .envs(sidequest_env.iter().cloned());
                 self.launch_with_iso_scan(
                     cmd,
                     &bin,
@@ -442,6 +449,7 @@ impl GameProcessManager {
                 extra_env,
                 extra_args.as_ref().map(Vec::as_slice),
                 runners,
+                sidequest_env,
                 game_id,
                 app_handle,
                 &mut running,
@@ -887,6 +895,7 @@ impl GameProcessManager {
         extra_env: &std::collections::HashMap<String, String>,
         extra_args: Option<&[String]>,
         runners: &RunnersConfig,
+        sidequest_env: &[(String, String)],
         game_id: &str,
         app_handle: tauri::AppHandle,
         running: &mut std::sync::MutexGuard<bool>,
@@ -914,7 +923,8 @@ impl GameProcessManager {
             cmd.args(args);
         }
         cmd.env("STEAM_COMPAT_DATA_PATH", &prefix_path)
-            .env("STEAM_COMPAT_CLIENT_INSTALL_PATH", &steam_root);
+            .env("STEAM_COMPAT_CLIENT_INSTALL_PATH", &steam_root)
+            .envs(sidequest_env.iter().cloned());
         for (k, v) in extra_env {
             if proton_env_allowed(k) {
                 cmd.env(k, v);
