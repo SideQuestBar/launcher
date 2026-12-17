@@ -17,6 +17,7 @@ mod launchers;
 
 use crate::playtime::PlaytimeStore;
 use crate::types::LauncherError;
+use crate::util::lock_or_recover;
 use std::{
     process::Child,
     sync::{
@@ -68,6 +69,9 @@ pub struct GameProcessManager {
     pub(super) playtime: Arc<PlaytimeStore>,
     /// Held for a whole launch, see [`Self::launch_exclusive`].
     launch_lock: Mutex<()>,
+    /// Held while game packages change on disk ([`Self::while_idle`]); a
+    /// launch waits for it, so it never starts from a half-swapped package.
+    packages_lock: Mutex<()>,
 }
 
 impl GameProcessManager {
@@ -86,7 +90,23 @@ impl GameProcessManager {
             session_credited_secs: Arc::new(Mutex::new(0)),
             playtime,
             launch_lock: Mutex::new(()),
+            packages_lock: Mutex::new(()),
         }
+    }
+
+    /// Runs `f` while no game is running or being launched, holding off any
+    /// launch until it returns. `None`, without running `f`, when a game is
+    /// running or a launch is under way.
+    pub fn while_idle<T>(&self, f: impl FnOnce() -> T) -> Option<T> {
+        let _packages = lock_or_recover(&self.packages_lock);
+        match self.launch_lock.try_lock() {
+            Ok(_) | Err(std::sync::TryLockError::Poisoned(_)) => {}
+            Err(std::sync::TryLockError::WouldBlock) => return None,
+        }
+        if self.is_running() {
+            return None;
+        }
+        Some(f())
     }
 
     /// Runs a whole launch as one step: the running check, `prepare`
@@ -106,6 +126,7 @@ impl GameProcessManager {
             Err(std::sync::TryLockError::Poisoned(p)) => p.into_inner(),
             Err(std::sync::TryLockError::WouldBlock) => return Err(LauncherError::AlreadyRunning),
         };
+        drop(lock_or_recover(&self.packages_lock));
         if self.is_running() {
             return Err(LauncherError::AlreadyRunning);
         }
@@ -738,5 +759,72 @@ mod tests {
         );
         assert!(r.is_err());
         assert!(cleaned_up.get());
+    }
+
+    #[test]
+    fn packages_change_only_while_idle() {
+        let m = Arc::new(dummy_manager());
+        assert_eq!(m.while_idle(|| 7), Some(7));
+
+        *m.game_running.lock().unwrap() = true;
+        assert_eq!(m.while_idle(|| panic!("a game is running")), None::<()>);
+        *m.game_running.lock().unwrap() = false;
+
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let launch = {
+            let m = Arc::clone(&m);
+            std::thread::spawn(move || {
+                m.launch_exclusive(
+                    || {
+                        entered_tx.send(()).unwrap();
+                        release_rx.recv().unwrap();
+                        Ok(())
+                    },
+                    || Ok(()),
+                    || {},
+                )
+            })
+        };
+        entered_rx.recv().unwrap();
+        assert_eq!(m.while_idle(|| panic!("a launch is under way")), None::<()>);
+        release_tx.send(()).unwrap();
+        launch.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn a_launch_waits_for_packages_to_change() {
+        let m = Arc::new(dummy_manager());
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let applied = Arc::new(AtomicBool::new(false));
+        let apply = {
+            let (m, applied) = (Arc::clone(&m), Arc::clone(&applied));
+            std::thread::spawn(move || {
+                m.while_idle(|| {
+                    entered_tx.send(()).unwrap();
+                    release_rx.recv().unwrap();
+                    applied.store(true, Ordering::SeqCst);
+                })
+            })
+        };
+        entered_rx.recv().unwrap();
+        let launch = {
+            let (m, applied) = (Arc::clone(&m), Arc::clone(&applied));
+            std::thread::spawn(move || {
+                m.launch_exclusive(
+                    || {
+                        assert!(applied.load(Ordering::SeqCst), "launched mid-change");
+                        Ok(())
+                    },
+                    || Ok(()),
+                    || {},
+                )
+            })
+        };
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        release_tx.send(()).unwrap();
+        assert_eq!(apply.join().unwrap(), Some(()));
+        launch.join().unwrap().unwrap();
     }
 }

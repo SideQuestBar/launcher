@@ -342,7 +342,8 @@ fn prepare_save_files(
     let Some(state) = app.try_state::<crate::AppState>() else {
         return Ok(());
     };
-    let Some(game) = state.games.iter().find(|g| g.id == game_id) else {
+    let library = state.library.snapshot();
+    let Some(game) = library.games.iter().find(|g| g.id == game_id) else {
         return Ok(());
     };
     let Some(rules) = game.saves.as_ref() else {

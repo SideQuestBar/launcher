@@ -185,7 +185,7 @@ games/celeste/
     └── 2.jpg
 ```
 
-After adding a package, list its id in a category and restart the launcher:
+After adding a package, list its id in a category. The launcher watches its games folder, so the game shows up a moment later; the category takes effect at the next start:
 
 ```yaml
 categories:

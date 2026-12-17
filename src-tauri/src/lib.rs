@@ -27,6 +27,8 @@ mod controller;
 mod effects;
 pub mod game_process;
 pub mod games;
+pub mod library;
+mod library_watch;
 mod logging;
 pub mod memory_cards;
 mod mqtt;
@@ -371,8 +373,9 @@ const SCREENSHOT_FLAG: &str = "--screenshot";
 pub struct AppState {
     pub controller_count: std::sync::atomic::AtomicUsize,
     pub game_process: Arc<GameProcessManager>,
-    pub games: Vec<Game>,
-    pub categories: Vec<Category>,
+    /// The installed games and their categories, reloaded while the launcher
+    /// runs ([`library`]).
+    pub library: Arc<library::LibraryStore>,
     pub shared: Arc<mqtt_state::SharedLauncherState>,
     pub runners: config::RunnersConfig,
     pub app_data_dir: PathBuf,
@@ -639,29 +642,20 @@ pub fn run() {
             if let Some(boot) = remote_boot.as_mut() {
                 boot.manage_config(&config_path, &launcher_config);
             }
-            let categories =
-                remote::effective_categories(remote_boot.as_ref(), &launcher_config.categories);
-            let mut library = games::load_library(&games_dir, &categories);
-            remote::mark_previews(remote_boot.as_ref(), &mut library.games);
+            let library = library::LibraryStore::load(
+                &games_dir,
+                launcher_config.categories.clone(),
+                remote::boot_deployment(remote_boot.as_ref()),
+            );
             let memory_cards =
                 memory_cards::MemoryCards::new(&app_data_dir, &launcher_config.runners);
+            let playtime = Arc::new(PlaytimeStore::load(app_data_dir.join("playtime.json")));
+            let game_process = Arc::new(GameProcessManager::new(Arc::clone(&playtime)));
             let remote = remote_boot.map(|boot| {
                 let mqtt = launcher_config.mqtt.as_ref().and_then(mqtt::status_identity);
                 let emit_handle = app.handle().clone();
                 let player_hooks = remote::PlayerHooks {
-                    personal_games: library
-                        .games
-                        .iter()
-                        .filter(|g| !g.preview)
-                        .filter_map(|g| {
-                            if g.saves.is_some() {
-                                return Some((g.id.clone(), remote::saves::SaveKind::Files));
-                            }
-                            let option = g.launch_options.iter().find(|o| o.personal_save)?;
-                            let emulator = memory_cards::Emulator::of(&option.launcher)?;
-                            Some((g.id.clone(), remote::saves::SaveKind::Cards(emulator)))
-                        })
-                        .collect(),
+                    personal_games: remote::personal_games(&library.snapshot().games),
                     memory_cards: Arc::clone(&memory_cards),
                     emit: Box::new(move |event| {
                         use tauri::Emitter;
@@ -676,7 +670,28 @@ pub fn run() {
                         .running_game()?;
                     Some(remote::metrics::RunningGame { id, secs })
                 });
-                remote::Remote::start(boot, mqtt, &library.report, player_hooks, running_game)
+                let (idle_handle, idle_process) = (app.handle().clone(), Arc::clone(&game_process));
+                let packages_idle: remote::PackagesIdle = Box::new(move |change| {
+                    idle_process.while_idle(|| {
+                        // An exited game's saved files are still being put
+                        // back into its package.
+                        let mounted = idle_handle
+                            .try_state::<AppState>()
+                            .is_some_and(|s| s.saves.is_mounted());
+                        if !mounted {
+                            change();
+                        }
+                        !mounted
+                    }) == Some(true)
+                });
+                remote::Remote::start(
+                    boot,
+                    mqtt,
+                    Arc::clone(&library),
+                    player_hooks,
+                    running_game,
+                    packages_idle,
+                )
             });
             // Presets and new games work without players (and without remote).
             let saves = match remote.as_ref().and_then(|r| r.players()) {
@@ -700,11 +715,6 @@ pub fn run() {
             let (publish_tx, publish_rx) = std::sync::mpsc::channel::<()>();
             let shared = mqtt_state::SharedLauncherState::new(publish_tx);
             let mqtt_config = launcher_config.mqtt.clone();
-            // Previews are only for the players the platform names: MQTT
-            // (Home Assistant, the platform's remote control) never sees them.
-            let games_for_mqtt: Vec<_> =
-                library.games.iter().filter(|g| !g.preview).cloned().collect();
-            let categories_for_mqtt = library.categories.clone();
             let runners_for_mqtt = Arc::new(launcher_config.runners.clone());
             let controller_deadzone = launcher_config.controller.deadzone;
             let vibration_enabled = Arc::new(AtomicBool::new(launcher_config.controller.vibration));
@@ -718,15 +728,13 @@ pub fn run() {
             let autostart_for_setup = launcher_config.autostart.clone();
             let share_button_enabled = launcher_config.remote.player.share_button;
 
-            let playtime = Arc::new(PlaytimeStore::load(app_data_dir.join("playtime.json")));
             let effects: Arc<dyn effects::ActionEffects> =
                 Arc::new(effects::RealActionEffects::new(app.handle().clone()));
 
             let state = AppState {
                 controller_count: std::sync::atomic::AtomicUsize::new(0),
-                game_process: Arc::new(GameProcessManager::new(Arc::clone(&playtime))),
-                games: library.games,
-                categories: library.categories,
+                game_process,
+                library: Arc::clone(&library),
                 shared: Arc::clone(&shared),
                 runners: launcher_config.runners,
                 app_data_dir: app_data_dir.clone(),
@@ -770,13 +778,25 @@ pub fn run() {
                 );
             }
 
+            {
+                let emit_handle = app_handle.clone();
+                library.on_change(move |_| {
+                    use tauri::Emitter;
+                    let _ = emit_handle.emit(library::LIBRARY_CHANGED_EVENT, ());
+                });
+            }
+            if let Some(remote) = app_state.remote.as_ref() {
+                let remote = Arc::clone(remote);
+                library.on_change(move |now| remote.library_changed(now));
+            }
+            library_watch::spawn(Arc::clone(&library), Arc::clone(&shutdown));
+
             if let Some(mqtt_cfg) = mqtt_config {
                 mqtt::spawn_mqtt_thread(
                     mqtt_cfg,
                     Arc::clone(&app_state.shared),
-                    app_handle,
-                    games_for_mqtt,
-                    categories_for_mqtt,
+                    app_handle.clone(),
+                    Arc::clone(&library),
                     Arc::clone(&app_state.game_process),
                     publish_rx,
                     runners_for_mqtt,

@@ -264,7 +264,7 @@ pub fn load_game(dir: &Path) -> Result<LoadedGame, String> {
             id.to_ascii_lowercase()
         ));
     }
-    let image = |stem: &str| find_image(&files, stem).map(|name| asset_url(&id, &name));
+    let image = |stem: &str| find_image(&files, stem).map(|name| asset_url(dir, &id, &name));
 
     let launch_images = numbered_images(&dir.join("launch"));
     let option_count = manifest.launchers.len();
@@ -285,7 +285,7 @@ pub fn load_game(dir: &Path) -> Result<LoadedGame, String> {
         let leaderboard = leaderboard_id(opt.leaderboard.take(), n, &mut warnings);
         let image_url = launch_images
             .get(&(n as u32))
-            .map(|name| asset_url(&id, &format!("launch/{name}")));
+            .map(|name| asset_url(dir, &id, &format!("launch/{name}")));
         if opt.is_personal_save() {
             if personal.is_some() {
                 warnings.push(format!(
@@ -356,7 +356,7 @@ pub fn load_game(dir: &Path) -> Result<LoadedGame, String> {
 
     let screenshot_urls = numbered_images(&dir.join("screenshots"))
         .values()
-        .map(|name| asset_url(&id, &format!("screenshots/{name}")))
+        .map(|name| asset_url(dir, &id, &format!("screenshots/{name}")))
         .collect();
 
     let (controller_layout, layout_warnings) =
@@ -545,10 +545,24 @@ fn non_blank(s: Option<String>) -> Option<String> {
     s.filter(|s| !s.trim().is_empty())
 }
 
-fn asset_url(id: &str, relative: &str) -> String {
+/// `relative` inside package `dir` as a `game-asset://` URL. The query names
+/// the file's version: the library reloads while the launcher runs, and a
+/// replaced image must not come out of the webview's cache.
+fn asset_url(dir: &Path, id: &str, relative: &str) -> String {
     // `games` is a placeholder authority: `game-asset://` resolves the path
     // part under the games directory (see `serve_app_data_file` in lib.rs).
-    format!("game-asset://games/{id}/{relative}")
+    let url = format!("game-asset://games/{id}/{relative}");
+    match std::fs::metadata(dir.join(relative)) {
+        Ok(meta) => {
+            let modified = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_nanos());
+            format!("{url}?v={:x}-{:x}", meta.len(), modified)
+        }
+        Err(_) => url,
+    }
 }
 
 /// Regular files in `dir`, by their exact names. Artwork, `help.md` and the
@@ -1121,6 +1135,24 @@ launchers:
         );
     }
 
+    /// An asset URL without its version query.
+    fn unversioned(url: &str) -> &str {
+        url.split('?').next().unwrap_or(url)
+    }
+
+    #[test]
+    fn a_replaced_image_gets_a_new_url() {
+        let root = TempDir::new().unwrap();
+        let dir = package(&root, "celeste", MINIMAL);
+        std::fs::write(dir.join("cover.jpg"), b"old").unwrap();
+        let before = load_game(&dir).unwrap().game.cover_url.unwrap();
+        assert!(before.starts_with("game-asset://games/celeste/cover.jpg?v="));
+        assert_eq!(load_game(&dir).unwrap().game.cover_url.unwrap(), before);
+
+        std::fs::write(dir.join("cover.jpg"), b"newer").unwrap();
+        assert_ne!(load_game(&dir).unwrap().game.cover_url.unwrap(), before);
+    }
+
     #[test]
     fn assets_are_discovered_by_convention() {
         let root = TempDir::new().unwrap();
@@ -1135,20 +1167,23 @@ launchers:
         touch(&dir, "screenshots/title.jpg");
         let g = load_game(&dir).unwrap().game;
         assert_eq!(
-            g.cover_url.as_deref(),
+            g.cover_url.as_deref().map(unversioned),
             Some("game-asset://games/celeste/cover.jpg")
         );
         assert_eq!(
-            g.background_url.as_deref(),
+            g.background_url.as_deref().map(unversioned),
             Some("game-asset://games/celeste/background.jpg")
         );
         assert_eq!(
-            g.logo_url.as_deref(),
+            g.logo_url.as_deref().map(unversioned),
             Some("game-asset://games/celeste/logo.png")
         );
         // Numeric, not lexicographic, order.
         assert_eq!(
-            g.screenshot_urls,
+            g.screenshot_urls
+                .iter()
+                .map(|u| unversioned(u))
+                .collect::<Vec<_>>(),
             vec![
                 "game-asset://games/celeste/screenshots/1.png",
                 "game-asset://games/celeste/screenshots/2.jpg",
@@ -1211,7 +1246,7 @@ launchers:
         assert_eq!(opts[0].description.as_deref(), Some("Campaign"));
         assert_eq!(opts[0].image_url, None);
         assert_eq!(
-            opts[1].image_url.as_deref(),
+            opts[1].image_url.as_deref().map(unversioned),
             Some("game-asset://games/multi/launch/2.jpg")
         );
         assert!(loaded.warnings.iter().any(|w| w.contains("launch/3")));
@@ -1656,7 +1691,7 @@ launchers:
         assert!(personal.personal_save);
         assert_eq!(personal.label.as_deref(), Some("My saves"));
         assert_eq!(
-            personal.image_url.as_deref(),
+            personal.image_url.as_deref().map(unversioned),
             Some("game-asset://games/ico/launch/2.jpg"),
             "images keep the manifest position"
         );

@@ -233,7 +233,7 @@ impl Limiter {
 /// The station's incident queue.
 pub struct Incidents {
     outbox: Arc<Outbox>,
-    revision: Option<String>,
+    revision: Mutex<Option<String>>,
     limiter: Mutex<Limiter>,
     /// Wakes the uploader.
     notify: Box<dyn Fn() + Send + Sync>,
@@ -260,10 +260,15 @@ impl Incidents {
     ) -> Self {
         Self {
             outbox,
-            revision,
+            revision: Mutex::new(revision),
             limiter: Mutex::new(Limiter::default()),
             notify,
         }
+    }
+
+    /// The deployment revision the station now runs.
+    pub fn set_revision(&self, revision: Option<String>) {
+        *lock_or_recover(&self.revision) = revision;
     }
 
     pub fn report(&self, kind: IncidentKind, message: &str, details: Details) {
@@ -280,7 +285,7 @@ impl Incidents {
             at,
             game_id: details.game_id,
             launch_option: details.launch_option,
-            revision: self.revision.clone(),
+            revision: lock_or_recover(&self.revision).clone(),
             message: truncate_chars(message, MAX_MESSAGE_CHARS),
             exit_code: details.exit_code,
             signal: details.signal,

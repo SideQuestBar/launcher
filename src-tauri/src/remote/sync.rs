@@ -64,10 +64,12 @@ pub fn sync(
     applied: Option<&AppliedDeployment>,
     progress: &mut dyn FnMut(u64, u64),
 ) -> Result<SyncOutcome, String> {
-    // An apply that failed at boot left its journal; it refers to the staged
+    // An apply that failed left its journal; it refers to the staged
     // trees, so they must stay exactly as they are until it is finished.
     if paths.journal_json().exists() {
-        return Err("the last apply did not finish - restart the launcher to complete it".into());
+        return Err(
+            "the last apply did not finish - it is completed once no game is being played".into(),
+        );
     }
     let staged: Option<StagedDeployment> = read_json(&paths.staged_json()).unwrap_or_else(|e| {
         log::warn!("remote: {e} - re-staging");
@@ -695,7 +697,7 @@ pub(crate) mod tests {
         std::fs::write(p.journal_json(), "{}").unwrap();
         let src = FakeSource::new("r1", &[("g", &[("manifest.yaml", b"x", 0o644)])]);
         let err = sync(&src, &p, None, &mut |_, _| {}).unwrap_err();
-        assert!(err.contains("restart"), "{err}");
+        assert!(err.contains("did not finish"), "{err}");
         assert!(!p.staging.exists());
     }
 

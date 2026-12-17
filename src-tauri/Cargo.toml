@@ -59,6 +59,9 @@ sha2 = "0.10"
 uuid = { version = "1", features = ["v4"] }
 # The toast helper window (toast.rs); the same GTK 3 bindings Tauri links.
 gtk = "0.18"
+# Watches the games folder so new or changed packages load without a restart
+# (library_watch.rs).
+inotify = { version = "0.11", default-features = false }
 
 [dev-dependencies]
 # Tempfiles for `config::load_config` round-trip tests, etc.

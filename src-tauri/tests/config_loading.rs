@@ -111,7 +111,10 @@ categories:
     assert_eq!(lib.categories[1].game_ids, vec!["hades", "celeste"]);
     let celeste = lib.games.iter().find(|g| g.id == "celeste").unwrap();
     assert_eq!(
-        celeste.cover_url.as_deref(),
+        celeste
+            .cover_url
+            .as_deref()
+            .and_then(|u| u.split('?').next()),
         Some("game-asset://games/celeste/cover.jpg")
     );
     assert_eq!(celeste.screenshot_urls.len(), 1);

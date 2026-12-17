@@ -580,3 +580,83 @@ describe('Preview category', () => {
     expect(state.selectedCategoryId).toBe('arcade');
   });
 });
+
+describe('LauncherStore reloadData', () => {
+  const ids = (games: Game[]) => games.map((g) => g.id);
+
+  it('keeps the selected tab and game when packages come and go', () => {
+    const [state, actions] = mountStore();
+    actions.setData(
+      [makeGame({ id: 'a' }), makeGame({ id: 'b' }), makeGame({ id: 'c' })],
+      [
+        { id: 'one', label: 'One', gameIds: ['a'] },
+        { id: 'two', label: 'Two', gameIds: ['b', 'c'] },
+      ],
+    );
+    actions.setSelectedCategory('two');
+    actions.setSelectedGameIndex(1);
+    expect(actions.currentGame()?.id).toBe('c');
+
+    actions.reloadData(
+      [makeGame({ id: 'a' }), makeGame({ id: 'b' }), makeGame({ id: 'c' }), makeGame({ id: 'n' })],
+      [
+        { id: 'one', label: 'One', gameIds: ['a'] },
+        { id: 'two', label: 'Two', gameIds: ['n', 'b', 'c'] },
+      ],
+    );
+    expect(state.selectedCategoryId).toBe('two');
+    expect(ids(actions.filteredGames())).toEqual(['n', 'b', 'c']);
+    expect(actions.currentGame()?.id).toBe('c');
+  });
+
+  it('falls back to the tab start when the selected game or tab is gone', () => {
+    const [state, actions] = mountStore();
+    actions.setData(
+      [makeGame({ id: 'a' }), makeGame({ id: 'b' })],
+      [
+        { id: 'one', label: 'One', gameIds: ['a'] },
+        { id: 'two', label: 'Two', gameIds: ['b'] },
+      ],
+    );
+    actions.setSelectedCategory('two');
+    actions.reloadData([makeGame({ id: 'a' })], [{ id: 'one', label: 'One', gameIds: ['a'] }]);
+    expect(state.selectedCategoryId).toBe('one');
+    expect(actions.currentGame()?.id).toBe('a');
+  });
+
+  it('shows the first package of a launcher that started with none', () => {
+    const [state, actions] = mountStore();
+    actions.setData([], []);
+    expect(state.selectedCategoryId).toBe('');
+    actions.reloadData([makeGame({ id: 'a' })], []);
+    expect(state.selectedCategoryId).toBe(ALL_GAMES_CATEGORY_ID);
+    expect(actions.currentGame()?.id).toBe('a');
+  });
+
+  it('keeps the launch picker open on an unchanged game only', () => {
+    const [state, actions] = mountStore();
+    const two = [launchOption(), launchOption()];
+    actions.setData([makeGame({ id: 'a', launchOptions: two })], []);
+    actions.openLaunchPicker();
+    actions.navigateLaunchOption('right');
+
+    actions.reloadData(
+      [makeGame({ id: 'a', title: 'A, renamed', launchOptions: two }), makeGame({ id: 'b' })],
+      [],
+    );
+    expect(state.launchPickerOpen).toBe(true);
+    expect(state.selectedLaunchOptionIndex).toBe(1);
+
+    actions.reloadData([makeGame({ id: 'a', launchOptions: [...two, launchOption()] })], []);
+    expect(state.launchPickerOpen).toBe(false);
+  });
+
+  it('drops a locked category the reload removed', () => {
+    const [state, actions] = mountStore();
+    actions.setData([makeGame({ id: 'a' })], [{ id: 'one', label: 'One', gameIds: ['a'] }]);
+    actions.setLockedCategoryId('one');
+    actions.reloadData([makeGame({ id: 'a' })], [{ id: 'other', label: 'Other', gameIds: ['a'] }]);
+    expect(state.lockedCategoryId).toBeNull();
+    expect(state.selectedCategoryId).toBe('other');
+  });
+});

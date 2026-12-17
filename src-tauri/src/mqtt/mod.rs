@@ -20,8 +20,8 @@ mod topics;
 use crate::config::{MqttConfig, RunnersConfig};
 use crate::effects::ActionEffects;
 use crate::game_process::GameProcessManager;
+use crate::library::LibraryStore;
 use crate::mqtt_state::SharedLauncherState;
-use crate::types::{Category, Game};
 use rumqttc::{Client, Event, LastWill, MqttOptions, Packet, QoS, TlsConfiguration, Transport};
 use std::sync::Arc;
 use std::time::Duration;
@@ -80,8 +80,7 @@ pub fn spawn_mqtt_thread(
     mut config: MqttConfig,
     shared: Arc<SharedLauncherState>,
     app_handle: tauri::AppHandle,
-    games: Vec<Game>,
-    categories: Vec<Category>,
+    library: Arc<LibraryStore>,
     game_process: Arc<GameProcessManager>,
     publish_rx: std::sync::mpsc::Receiver<()>,
     runners: Arc<RunnersConfig>,
@@ -219,12 +218,38 @@ pub fn spawn_mqtt_thread(
         let (client, mut connection) = Client::new(mqttoptions, REQUEST_CHANNEL_CAP);
         let publisher = client.clone();
 
+        // The library reloaded: Home Assistant's game and category selects
+        // follow. Never blocks the reloading thread: while the broker is
+        // away the messages are dropped, and the next ConnAck publishes them.
+        if config.discovery {
+            let (cfg, machine_id, topics, client) = (
+                config.clone(),
+                machine_id.clone(),
+                topics.clone(),
+                client.clone(),
+            );
+            library.on_change(move |now| {
+                for (topic, payload) in build_discovery_messages(
+                    &cfg,
+                    &machine_id,
+                    &topics,
+                    &now.listed_games(),
+                    &now.categories,
+                    remote_enabled,
+                ) {
+                    if let Err(e) = client.try_publish(topic, QoS::AtLeastOnce, true, payload) {
+                        log::warn!("MQTT discovery update not sent: {e}");
+                        break;
+                    }
+                }
+            });
+        }
+
         // Network/action thread: drives the event loop and handles incoming messages.
         let cfg_net = config.clone();
         let shared_net = Arc::clone(&shared);
         let app_handle_net = app_handle.clone();
-        let games_net = games.clone();
-        let categories_net = categories.clone();
+        let library_net = Arc::clone(&library);
         let game_process_net = Arc::clone(&game_process);
         let runners_net = Arc::clone(&runners);
         let machine_id_net = machine_id.clone();
@@ -252,12 +277,16 @@ pub fn spawn_mqtt_thread(
                         // Home Assistant has the entity definitions in hand
                         // by the time the online state lands.
                         if cfg_net.discovery {
+                            // Previews are only for the players the platform
+                            // names: MQTT (Home Assistant, the platform's
+                            // remote control) never sees them.
+                            let library = library_net.snapshot();
                             for (topic, payload) in build_discovery_messages(
                                 &cfg_net,
                                 &machine_id_net,
                                 &topics_net,
-                                &games_net,
-                                &categories_net,
+                                &library.listed_games(),
+                                &library.categories,
                                 remote_enabled,
                             ) {
                                 if let Err(e) =
@@ -281,14 +310,15 @@ pub fn spawn_mqtt_thread(
                         publish_state(&client_net, &topics_net, qos, &payload);
                     }
                     Ok(Event::Incoming(Packet::Publish(p))) => {
+                        let library = library_net.snapshot();
                         handle_message(
                             &p.topic,
                             &p.payload,
                             p.retain,
                             &shared_net,
                             &app_handle_net,
-                            &games_net,
-                            &categories_net,
+                            &library.listed_games(),
+                            &library.categories,
                             &game_process_net,
                             &runners_net,
                             &cfg_net,

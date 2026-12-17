@@ -27,6 +27,7 @@ const makeActions = (): LauncherActions =>
   ({
     setView: vi.fn(),
     setData: vi.fn(),
+    reloadData: vi.fn(),
     setUiConfig: vi.fn(),
     setSelectedCategory: vi.fn(),
     setSelectedGameIndex: vi.fn(),

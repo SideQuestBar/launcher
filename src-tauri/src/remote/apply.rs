@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Boot-time apply of a staged deployment, run before the game library loads.
+//! Apply of a staged deployment: at boot, before the game library loads, and
+//! while the launcher runs as soon as no game is being played (the remote
+//! thread, `Worker::apply_staged`, which then reloads the library).
 //!
 //! The plan (which packages to replace, remove, keep) is written to
 //! `apply-journal.json` before `games/` is touched. Every step is idempotent
 //! and decided from what is on disk, so a launcher killed mid-apply finishes
-//! the same plan on the next boot:
+//! the same plan on the next boot (or the next sync):
 //!
 //! - **replace `id`**: if `pkgs/<id>` exists, move `games/<id>` (if any) to
 //!   `trash/<id>`, then move `pkgs/<id>` to `games/<id>`. If `pkgs/<id>` is
@@ -27,21 +29,21 @@ use super::model::{
 };
 use std::path::Path;
 
-/// Result of the boot-time apply step.
+/// Result of an apply.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ApplyResult {
     /// The deployment now in effect (the freshly applied one, or the one
     /// applied at an earlier boot). `None` when nothing was ever applied.
     pub applied: Option<AppliedDeployment>,
-    /// Revision applied during *this* boot, if any.
+    /// Revision applied by this call, if any.
     pub newly_applied: Option<String>,
     /// Problem that stopped a staged deployment from being applied.
     pub error: Option<String>,
 }
 
-/// Applies `staged.json` (or finishes an interrupted apply). Never fails the
-/// boot: errors are reported in [`ApplyResult::error`] and the launcher keeps
-/// running with whatever `games/` holds.
+/// Applies `staged.json` (or finishes an interrupted apply). Never fails:
+/// errors are reported in [`ApplyResult::error`] and the launcher keeps
+/// running with whatever `games/` holds. No game may run meanwhile.
 pub fn apply_pending(paths: &RemotePaths) -> ApplyResult {
     let applied: Option<AppliedDeployment> = match read_json(&paths.applied_json()) {
         Ok(a) => a,
@@ -130,7 +132,7 @@ pub fn apply_pending(paths: &RemotePaths) -> ApplyResult {
             }
         }
         Err(e) => {
-            // The journal stays: the next boot retries the remaining steps.
+            // The journal stays: the next sync (or boot) retries the remaining steps.
             log::error!("remote: applying revision failed: {e}");
             ApplyResult {
                 applied,

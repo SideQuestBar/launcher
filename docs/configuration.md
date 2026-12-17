@@ -590,7 +590,7 @@ Each game is a self-contained folder in `games/` next to `config.yaml`:
 
 The folder name is the game id. Images are picked up automatically by file name - there are no URL fields to fill in. The complete specification (every manifest field, image sizes, launch options, controller layouts, zip rules) is in **[game-packages.md](game-packages.md)**; launcher types are detailed in [game-launchers.md](game-launchers.md).
 
-Packages are read once at startup - restart the launcher after adding or editing one. A broken package is skipped (the reason is logged) without affecting the others.
+The launcher watches the games folder: a package added, edited or removed shows up a moment later, without a restart (its artwork too). A game being played is never disturbed. Categories in this file are read at startup only. A broken package is skipped (the reason is logged) without affecting the others.
 
 Useful commands (`side-launcher-cli` is the package CLI - a single binary from the [releases page](https://github.com/SideQuestBar/launcher/releases), or `bun run cli` from the repository; see [cli/README.md](../cli/README.md)):
 

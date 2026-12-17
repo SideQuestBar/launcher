@@ -57,6 +57,12 @@ export interface LauncherState {
 export interface LauncherActions {
   setView: (view: LauncherView) => void;
   setData: (games: Game[], categories: Category[]) => void;
+  /**
+   * The library changed while the launcher runs (`library_changed`): the new
+   * games and categories, keeping the selected tab, game and launch option
+   * wherever they still exist.
+   */
+  reloadData: (games: Game[], categories: Category[]) => void;
   setUiConfig: (cfg: UiConfig) => void;
   setSelectedCategory: (id: string) => void;
   setSelectedGameIndex: (idx: number) => void;
@@ -159,6 +165,23 @@ export function withoutPreviews(categories: Category[], games: Game[]): Category
   const previews = new Set(games.filter((g) => g.preview).map((g) => g.id));
   if (previews.size === 0) return categories;
   return categories.map((c) => ({ ...c, gameIds: c.gameIds.filter((id) => !previews.has(id)) }));
+}
+
+/**
+ * The tabs of the loaded `categories`, previews left out. No categories
+ * configured: one implicit tab with every game, so a fresh install shows its
+ * packages without any config editing.
+ */
+function loadedCategories(games: Game[], categories: Category[]): Category[] {
+  const listed = games.filter((g) => !g.preview);
+  if (categories.length > 0 || listed.length === 0) return withoutPreviews(categories, games);
+  return [
+    {
+      id: ALL_GAMES_CATEGORY_ID,
+      label: t('categories.all'),
+      gameIds: [...listed].sort((a, b) => a.title.localeCompare(b.title)).map((g) => g.id),
+    },
+  ];
 }
 
 /** Games of `categoryId`, in category order. Unknown ids yield `[]`. */
@@ -340,21 +363,7 @@ export function LauncherStoreProvider(props: { children: JSX.Element }) {
     },
 
     setData(games, categories) {
-      const listed = games.filter((g) => !g.preview);
-      // No categories configured: one implicit tab with every game, so a
-      // fresh install shows its packages without any config editing.
-      const sorted =
-        categories.length > 0 || listed.length === 0
-          ? withoutPreviews(categories, games)
-          : [
-              {
-                id: ALL_GAMES_CATEGORY_ID,
-                label: t('categories.all'),
-                gameIds: [...listed]
-                  .sort((a, b) => a.title.localeCompare(b.title))
-                  .map((g) => g.id),
-              },
-            ];
+      const sorted = loadedCategories(games, categories);
       baseCategories = sorted;
       setState(
         produce((s) => {
@@ -375,6 +384,37 @@ export function LauncherStoreProvider(props: { children: JSX.Element }) {
             s.selectedCategoryId = s.categories[0]?.id ?? '';
           }
           s.selectedGameIndex = 0;
+        }),
+      );
+    },
+
+    reloadData(games, categories) {
+      const keptGameId = currentGame()?.id;
+      const keptTiles = currentLaunchTiles().length;
+      baseCategories = loadedCategories(games, categories);
+      setState(
+        produce((s) => {
+          s.games = games;
+          applyFavorites(s);
+          if (s.lockedCategoryId && !s.categories.some((c) => c.id === s.lockedCategoryId)) {
+            s.lockedCategoryId = null;
+          }
+          // The launcher may have started with no game at all.
+          if (!s.categories.some((c) => c.id === s.selectedCategoryId)) {
+            s.selectedCategoryId = s.categories[0]?.id ?? '';
+            s.selectedGameIndex = 0;
+          }
+          // Solid recomputes stale memos on read even mid-`produce`.
+          const idx = filteredGames().findIndex((g) => g.id === keptGameId);
+          if (idx < 0) {
+            s.selectedScreenshotIndex = 0;
+            resetLaunchPicker(s);
+            return;
+          }
+          s.selectedGameIndex = idx;
+          const screenshots = currentGame()?.screenshotUrls.length ?? 0;
+          if (s.selectedScreenshotIndex >= screenshots) s.selectedScreenshotIndex = 0;
+          if (currentLaunchTiles().length !== keptTiles) resetLaunchPicker(s);
         }),
       );
     },

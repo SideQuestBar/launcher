@@ -766,7 +766,10 @@ temporary folder first; nothing inside them is executed, and Unix permission bit
 restored so packaged executables stay executable.
 
 An installed game appears in the carousel once its id is listed in a category in
-`config.yaml` (`--category` does that for you), then restart the launcher:
+`config.yaml` (`--category` does that for you) and the launcher has restarted. A
+running launcher picks up new and changed packages by itself, but reads
+`config.yaml` only at startup. Without any category configured, every installed
+game is listed under **All games** and shows up without a restart:
 
 ```yaml
 categories:

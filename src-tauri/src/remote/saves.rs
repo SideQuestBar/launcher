@@ -375,7 +375,7 @@ pub struct Saves {
     uploads: Arc<Uploads>,
     cards: Arc<MemoryCards>,
     /// Installed games that keep a player's progress.
-    personal_games: HashMap<String, SaveKind>,
+    personal_games: Mutex<HashMap<String, SaveKind>>,
     /// Serialises every change to the folders and state files.
     lock: Mutex<()>,
     /// Slots whose copy here was the platform's newest version when last
@@ -415,12 +415,26 @@ impl Saves {
             cloud_saves,
             uploads,
             cards,
-            personal_games,
+            personal_games: Mutex::new(personal_games),
             lock: Mutex::new(()),
             known: Mutex::new(HashSet::new()),
             active: Mutex::new(None),
             signed_in: Mutex::new(None),
         })
+    }
+
+    /// The installed games that keep a player's progress, after the library
+    /// changed.
+    pub fn set_personal_games(&self, games: HashMap<String, SaveKind>) {
+        *lock_or_recover(&self.personal_games) = games;
+    }
+
+    /// Whether a game's save is mounted: between [`Self::prepare`] (or its
+    /// file counterpart) and [`Self::finish`], which still has to put the
+    /// station's files back into the package.
+    pub fn is_mounted(&self) -> bool {
+        let _guard = lock_or_recover(&self.lock);
+        lock_or_recover(&self.active).is_some()
     }
 
     pub fn cloud_saves(&self) -> bool {
@@ -574,8 +588,7 @@ impl Saves {
         slot: u8,
         remote: Option<&RemoteSave>,
     ) -> Result<(), String> {
-        let kind = *self
-            .personal_games
+        let kind = *lock_or_recover(&self.personal_games)
             .get(game)
             .ok_or("the game keeps no player saves")?;
         let dir = self.slot_dir(player_id, game, slot);
@@ -1332,7 +1345,10 @@ impl Saves {
                     return true;
                 }
                 let dir = self.slot_dir(id, game, *slot);
-                let kind = self.personal_games.get(game).unwrap_or(&SaveKind::Files);
+                let kind = lock_or_recover(&self.personal_games)
+                    .get(game)
+                    .copied()
+                    .unwrap_or(SaveKind::Files);
                 let uploaded = kind.snapshot(&dir).is_ok_and(|now| {
                     now.is_empty() || record.files.as_ref().is_none_or(|f| *f == hashes(&now))
                 });

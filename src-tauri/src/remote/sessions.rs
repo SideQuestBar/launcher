@@ -54,7 +54,7 @@ struct Pending {
 /// runs one game.
 pub struct SessionTracker {
     current: Mutex<Option<Pending>>,
-    revision: Option<String>,
+    revision: Mutex<Option<String>>,
 }
 
 fn clamp_u32(n: usize) -> u32 {
@@ -65,8 +65,13 @@ impl SessionTracker {
     pub fn new(revision: Option<String>) -> Self {
         Self {
             current: Mutex::new(None),
-            revision,
+            revision: Mutex::new(revision),
         }
+    }
+
+    /// The deployment revision sessions are now played on.
+    pub fn set_revision(&self, revision: Option<String>) {
+        *lock_or_recover(&self.revision) = revision;
     }
 
     /// A launch succeeded. `option` is the 0-based launch-option index;
@@ -130,7 +135,7 @@ impl SessionTracker {
             duration_secs,
             controllers_at_start: pending.controllers_at_start,
             controllers_max: pending.controllers_max,
-            revision: self.revision.clone(),
+            revision: lock_or_recover(&self.revision).clone(),
             session_id: pending.session_id,
         })
     }

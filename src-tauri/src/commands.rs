@@ -42,12 +42,12 @@ where
 
 #[tauri::command]
 pub async fn get_games(state: State<'_, AppState>) -> Result<Vec<Game>, LauncherError> {
-    Ok(state.games.clone())
+    Ok(state.library.snapshot().games.clone())
 }
 
 #[tauri::command]
 pub async fn get_categories(state: State<'_, AppState>) -> Result<Vec<Category>, LauncherError> {
-    Ok(state.categories.clone())
+    Ok(state.library.snapshot().categories.clone())
 }
 
 #[tauri::command]
@@ -97,7 +97,7 @@ pub async fn launch_game(
     app_handle: tauri::AppHandle,
     state: State<'_, AppState>,
 ) -> Result<(), LauncherError> {
-    let launch_option = find_option(&state.games, &id, option)?.clone();
+    let launch_option = find_option(&state.library.snapshot().games, &id, option)?.clone();
     if crate::remote::is_preview(&state, &id)
         && !crate::remote::players(&app_handle).is_some_and(|p| p.may_preview(&id))
     {

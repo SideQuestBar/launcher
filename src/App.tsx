@@ -41,6 +41,7 @@ import { showPlayerNotice, signOutPlayer, toggleFavorite, usePlayer } from './ho
 import { usePlaytime } from './hooks/usePlaytime';
 import { t } from './i18n';
 import { type DispatchContext, dispatchAction } from './lib/dispatchAction';
+import { createLibraryReloader } from './lib/libraryReload';
 import { log, logError } from './lib/log';
 import { renderMarkdown } from './lib/markdown';
 import { resolveGameAssetUrls, resolveUiConfigAssetUrls, tileImageUrl } from './lib/media';
@@ -322,6 +323,22 @@ function LauncherApp() {
     };
 
     void (async () => {
+      // Games added, changed or removed while the launcher runs: a package
+      // copied into the games folder or a deployment remote management
+      // applied. The new artwork loads before the carousel shows it.
+      const libraryReloader = createLibraryReloader(async () => {
+        const [rawGames, categories] = await Promise.all([
+          invoke<Game[]>('get_games'),
+          invoke<Category[]>('get_categories'),
+        ]);
+        const games = rawGames.map((g) => resolveGameAssetUrls(g));
+        await preloadImages(games);
+        actions.reloadData(games, categories);
+      });
+      await registerStep('library listener', () =>
+        listen('library_changed', () => libraryReloader.request()),
+      );
+
       try {
         const [rawGames, categories, rawUiConfig] = await Promise.all([
           invoke<Game[]>('get_games'),
@@ -338,6 +355,7 @@ function LauncherApp() {
         refetchPlaytimes();
         await preloadImages(games);
         actions.setView('main');
+        libraryReloader.start();
       } catch (err) {
         logError('Failed to load launcher data', err);
       }

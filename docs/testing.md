@@ -606,6 +606,7 @@ For each of KDE Plasma (Wayland) and X11 (XFCE or i3):
 **Game packages and launch options**
 
 - `side-launcher-cli install` a zipped package; it appears in its category after a restart, with cover, background, logo and screenshots.
+- With the launcher running (no categories configured): copy a package folder into `games/`; it appears under **All games** within a few seconds, the selected game stays selected. Replace its `cover.jpg`; the carousel shows the new cover. Delete the folder; the game disappears.
 - A game with one launch option starts directly on **A**.
 - A game with several launch options: **A** and **down** open the picker; left/right move, the focused option's picture/label/description show; **A** launches that option; **B** and **up** close it. A long description scrolls first, then **down** opens the picker.
 - A packaged executable with a relative `path` starts with its own folder as working directory.

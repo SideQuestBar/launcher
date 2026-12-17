@@ -63,7 +63,8 @@ the flag; they live until the process exits.
 | **gilrs controller polling** | `src-tauri/src/controller.rs::spawn_controller_thread` | Forever (one per launcher boot) | The `gilrs::Gilrs` handle and the per-pad rumble effect state. | Emits `controller_input`, `controller_connected`, `controller_disconnected` Tauri events on a 8 ms tick. | Checks `shutdown` between polls and exits the loop. |
 | **MQTT client thread** | `src-tauri/src/mqtt/mod.rs::spawn_mqtt_thread` | Forever, but **conditional** - only spawned if `config.mqtt` is set. | The `rumqttc` synchronous `Client` / `Connection` pair, reconnect/backoff state (2, 4, 8, …, 60 s cap), and the outbound publish queue. | Mutates `SharedLauncherState` on inbound commands; emits Tauri events for frontend-facing effects (`ActionEffects`); publishes retained state, command acks, and the LWT availability topic. | Does **not** check `shutdown` - the thread runs until the process exits; the broker's LWT flips availability to `offline`. |
 | **Foreground enforcement loop** | Closure inside `setup()` in `src-tauri/src/lib.rs` (release builds only) | Forever, but **release-only** - gated by `cfg(not(debug_assertions))` at the call site so dev builds never refocus your editor. | A reference to the shared state plus the compositor-specific focus helpers in `window_utils.rs`. | No frontend traffic - it operates on the OS window directly. | Sleeps 5 s between iterations, checks `shutdown` on every wake. Skips refocus while `gameRunning` is true (the game owns the foreground while it's up). |
-| **Remote management** | `src-tauri/src/remote/mod.rs::Remote::start` | Forever, but **conditional** - only spawned when `remote.enabled: true` (and `url` / `token` are set). | The blocking reqwest client, the sync schedule (`syncIntervalMins`, retry backoff 30 s → 30 min) and the session-upload backoff. Spawns `remote-metrics` (system stats every `metricsIntervalSecs`, `remote/metrics.rs`). Also uploads the incident outbox (`remote/incidents.rs`: failed launches, game crashes, launcher errors - appended where they happen, never from this thread). | Talks to the web platform only (`GET /deployment`, `GET /blobs/…`, `POST /status`, `POST /sessions`, `POST /metrics`, `POST /incidents`); writes under `<appdata>/remote/` and `games/.remote-staging/`. Nothing in `games/` or `AppState` changes at runtime - a staged deployment is applied at the next boot. | Does **not** check `shutdown`; it blocks on its command channel between jobs and dies with the process. A download cut off this way resumes from its `.part` file next time. |
+| **Remote management** | `src-tauri/src/remote/mod.rs::Remote::start` | Forever, but **conditional** - only spawned when `remote.enabled: true` (and `url` / `token` are set). | The blocking reqwest client, the sync schedule (`syncIntervalMins`, retry backoff 30 s → 30 min) and the session-upload backoff. Spawns `remote-metrics` (system stats every `metricsIntervalSecs`, `remote/metrics.rs`). Also uploads the incident outbox (`remote/incidents.rs`: failed launches, game crashes, launcher errors - appended where they happen, never from this thread). | Talks to the web platform only (`GET /deployment`, `GET /blobs/…`, `POST /status`, `POST /sessions`, `POST /metrics`, `POST /incidents`); writes under `<appdata>/remote/` and `games/.remote-staging/`. Applies a staged deployment to `games/` as soon as no game is being played (`GameProcessManager::while_idle`, which holds launches off meanwhile) and reloads the library. | Does **not** check `shutdown`; it blocks on its command channel between jobs and dies with the process. A download cut off this way resumes from its `.part` file next time. |
+| **Library watch** | `src-tauri/src/library_watch.rs::spawn` | Forever (one per launcher boot). | An inotify instance on `games/`, each package folder and its `screenshots/` / `launch/` folders, rebuilt after every reload. | `LibraryStore::reload` once the folder has been still for 1.5 s (10 s at most); the store tells its listeners - `library_changed` to the frontend, MQTT discovery, the remote status report - only when something changed. | Checks `shutdown` every second. |
 | **Auto-updater check** | `src-tauri/src/updater.rs::spawn_auto_check` | **One-shot** Tokio task, spawned in dev and release builds alike; a no-op unless `updater.enabled: true`. | The Tauri updater handle and the channel-aware endpoint URL. | Nothing - progress and results are only logged; there is no frontend updater UI. | No loop to shut down - the task finishes naturally after the check (or after applying an update, which restarts the process). |
 
 The Tauri UI thread owns everything else: every `#[tauri::command]` runs
@@ -85,7 +86,7 @@ games.rs         scan games/<id>/manifest.yaml next to the config,
                  auto-detect cover/background/logo/screenshots/launch
                  images, resolve category game ids
   ↓
-lib.rs           seed AppState (games, categories, games_dir, ui_config)
+lib.rs           seed AppState (library: LibraryStore, games_dir, ui_config)
   ↓
 commands.rs      get_games / get_categories / get_ui_config
   ↓
@@ -93,6 +94,24 @@ App.tsx          setData(), setUiConfig()
   ↓
 store/           reactive state drives the carousel render
 ```
+
+### Library reload
+
+```
+library_watch.rs   a package folder changed in games/ (inotify, debounced)
+   or remote/      a staged deployment was applied while the launcher runs
+  ↓
+library.rs         LibraryStore::reload: scan again (games.rs), compare
+  ↓                with the last scan - nothing more if nothing changed
+listeners          frontend `library_changed`, MQTT discovery republished,
+                   remote status report + players' personal games
+  ↓
+App.tsx            get_games / get_categories, preload the new artwork,
+                   reloadData() - the selected tab, game and picker stay
+```
+
+Asset URLs carry `?v=<size>-<mtime>` (`games.rs::asset_url`), so an image
+replaced under the same name is never served from the webview's cache.
 
 ### Game launch
 
@@ -128,7 +147,7 @@ App.tsx          dispatch action → store mutations
 
 ### Remote management (opt-in)
 
-`src-tauri/src/remote/` connects the cabinet to the SideQuest Launcher Web platform (SideQuest-only, not open source): it stages deployed packages in the background, applies them before `load_library` on the next start, and reports status and game sessions. Its design and configuration are documented with the platform; with `remote.enabled` off (the default) none of it runs.
+`src-tauri/src/remote/` connects the cabinet to the SideQuest Launcher Web platform (SideQuest-only, not open source): it stages deployed packages in the background, applies them before `load_library` at startup or, while the launcher runs, as soon as no game is being played (then reloads the library), and reports status and game sessions. Its design and configuration are documented with the platform; with `remote.enabled` off (the default) none of it runs.
 
 ### MQTT remote control
 
@@ -192,7 +211,7 @@ SVG is in the allowlist even though an SVG can carry `<script>`. That is safe be
 
 WebKitGTK 2.54+ refuses to display a custom-scheme image on a page served over `http://` ("Unsafe attempt to load URL … Domains, protocols and ports must match"; [tauri#16201](https://github.com/tauri-apps/tauri/issues/16201)). Under `tauri dev` the page comes from the Vite server at `http://localhost:1420`, so every `game-asset://` / `app-asset://` image would be blocked before the request reached the Rust handler. No `WebKitSecurityManager` registration lifts the check.
 
-In dev builds only, the frontend therefore rewrites asset URLs onto a same-origin route (`resolveAssetUrl` in `src/lib/media.ts`, applied to games and the UI config when they load at boot and to `<img>` sources in rendered markdown):
+In dev builds only, the frontend therefore rewrites asset URLs onto a same-origin route (`resolveAssetUrl` in `src/lib/media.ts`, applied to games and the UI config when they load, at boot and on every library reload, and to `<img>` sources in rendered markdown):
 
 ```
 game-asset://games/<game-id>/<filename>  →  /__app-data/games/<game-id>/<filename>

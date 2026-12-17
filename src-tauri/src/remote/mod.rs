@@ -11,7 +11,9 @@
 //!   deployment ([`apply`]); [`effective_categories`] then swaps in the
 //!   deployment's categories.
 //! - [`Remote::start`] spawns one std thread that syncs at boot, every
-//!   `syncIntervalMins` and on MQTT `cmd/sync` ([`sync`]), reports status,
+//!   `syncIntervalMins` and on MQTT `cmd/sync` ([`sync`]), applies what a
+//!   sync staged as soon as no game is being played and reloads the library
+//!   ([`crate::library`]), reports status,
 //!   and uploads finished game sessions from the outbox ([`sessions`]) along
 //!   with what went wrong - failed launches, crashes, launcher errors
 //!   ([`incidents`]).
@@ -42,6 +44,7 @@ pub mod uploads;
 
 use crate::config::{CategoryConfig, RemoteConfig};
 use crate::games::PackageReport;
+use crate::library::{Deployment, LibrarySnapshot, LibraryStore};
 use crate::util::lock_or_recover;
 use client::{ApiError, StationClient};
 use incidents::{GameExit, IncidentKind, IncidentRecord, Incidents};
@@ -70,6 +73,9 @@ const RETRY_MIN: Duration = Duration::from_secs(30);
 const RETRY_MAX: Duration = Duration::from_secs(30 * 60);
 /// While downloading, push progress to the platform at most this often.
 const PROGRESS_STATUS_EVERY: Duration = Duration::from_secs(30);
+/// While a staged deployment waits for the game being played, how often the
+/// remote thread looks again.
+const APPLY_RETRY: Duration = Duration::from_secs(10);
 
 /// What [`boot`] hands to [`Remote::start`].
 pub struct RemoteBoot {
@@ -128,14 +134,10 @@ pub fn boot(cfg: &RemoteConfig, app_data_dir: &Path, games_dir: &Path) -> Option
     })
 }
 
-/// The categories to load: the applied deployment's while remote management
-/// is active and something was applied, otherwise `config.yaml`'s.
-pub fn effective_categories(
-    boot: Option<&RemoteBoot>,
-    configured: &[CategoryConfig],
-) -> Vec<CategoryConfig> {
-    match boot.and_then(RemoteBoot::applied) {
-        Some(applied) => applied
+/// What `applied` decides about the library: its categories and previews.
+pub fn deployment(applied: &AppliedDeployment) -> Deployment {
+    Deployment {
+        categories: applied
             .categories
             .iter()
             .map(|c| CategoryConfig {
@@ -144,22 +146,34 @@ pub fn effective_categories(
                 games: c.games.clone(),
             })
             .collect(),
+        previews: applied.previews.clone(),
+    }
+}
+
+/// The deployment the library loads with: the applied one while remote
+/// management is active and something was applied.
+pub fn boot_deployment(boot: Option<&RemoteBoot>) -> Option<Deployment> {
+    boot.and_then(RemoteBoot::applied).map(deployment)
+}
+
+/// The categories to load: the applied deployment's while remote management
+/// is active and something was applied, otherwise `config.yaml`'s.
+pub fn effective_categories(
+    boot: Option<&RemoteBoot>,
+    configured: &[CategoryConfig],
+) -> Vec<CategoryConfig> {
+    match boot_deployment(boot) {
+        Some(d) => d.categories,
         None => configured.to_vec(),
     }
 }
 
-/// Flags the applied deployment's previews among the loaded `games`. A
+/// Flags the `previews` (the applied deployment's) among the loaded `games`. A
 /// preview keeps nobody's progress: its personal-save options are dropped and
 /// `save: own` starts from the station's files, so nothing is ever uploaded
 /// for a package the platform only knows as a draft.
-pub fn mark_previews(boot: Option<&RemoteBoot>, games: &mut [crate::types::Game]) {
-    let Some(applied) = boot.and_then(RemoteBoot::applied) else {
-        return;
-    };
-    for game in games
-        .iter_mut()
-        .filter(|g| applied.previews.contains(&g.id))
-    {
+pub fn mark_previews(previews: &[String], games: &mut [crate::types::Game]) {
+    for game in games.iter_mut().filter(|g| previews.contains(&g.id)) {
         game.preview = true;
         game.saved_progress = false;
         game.launch_options.retain(|o| !o.personal_save);
@@ -173,7 +187,31 @@ pub fn mark_previews(boot: Option<&RemoteBoot>, games: &mut [crate::types::Game]
 
 /// Whether `game_id` is a preview package ([`mark_previews`]).
 pub fn is_preview(state: &crate::AppState, game_id: &str) -> bool {
-    state.games.iter().any(|g| g.id == game_id && g.preview)
+    state
+        .library
+        .snapshot()
+        .games
+        .iter()
+        .any(|g| g.id == game_id && g.preview)
+}
+
+/// The installed games that keep a player's progress, and how. Previews keep
+/// nobody's.
+pub fn personal_games(
+    games: &[crate::types::Game],
+) -> std::collections::HashMap<String, saves::SaveKind> {
+    games
+        .iter()
+        .filter(|g| !g.preview)
+        .filter_map(|g| {
+            if g.saves.is_some() {
+                return Some((g.id.clone(), saves::SaveKind::Files));
+            }
+            let option = g.launch_options.iter().find(|o| o.personal_save)?;
+            let emulator = crate::memory_cards::Emulator::of(&option.launcher)?;
+            Some((g.id.clone(), saves::SaveKind::Cards(emulator)))
+        })
+        .collect()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -290,12 +328,18 @@ enum Command {
     Sync,
     /// Upload the outboxes (sessions, incidents).
     Flush,
+    /// The library was reloaded: report the packages again.
+    Library,
 }
+
+/// Runs the closure it is given, holding launches off, unless a game is
+/// being played (or its save is still being put away). Returns whether it ran.
+pub type PackagesIdle = Box<dyn Fn(&mut dyn FnMut()) -> bool + Send>;
 
 /// Handle kept in `AppState` while remote management is active.
 pub struct Remote {
     tx: Mutex<Sender<Command>>,
-    tracker: SessionTracker,
+    tracker: Arc<SessionTracker>,
     outbox: Arc<Outbox>,
     incidents: Arc<Incidents>,
     /// `Some` with `remote.player.enabled`.
@@ -337,12 +381,14 @@ fn start_players(boot: &RemoteBoot, hooks: PlayerHooks) -> Option<Arc<Players>> 
 
 impl Remote {
     /// Spawns the remote management thread (and the player threads).
+    /// `packages_idle` guards applying a deployment while the launcher runs.
     pub fn start(
         boot: RemoteBoot,
         mqtt: Option<MqttIdentity>,
-        library_report: &[PackageReport],
+        library: Arc<LibraryStore>,
         player_hooks: PlayerHooks,
         running_game: metrics::RunningGameFn,
+        packages_idle: PackagesIdle,
     ) -> Arc<Remote> {
         let (tx, rx) = mpsc::channel();
         let applied_revision = boot.applied().map(|a| a.revision.clone());
@@ -359,11 +405,12 @@ impl Remote {
         incidents::install(&incidents);
         let players = start_players(&boot, player_hooks);
         let worker_players = players.clone();
+        let tracker = Arc::new(SessionTracker::new(applied_revision.clone()));
         let remote = Arc::new(Remote {
             tx: Mutex::new(tx),
-            tracker: SessionTracker::new(applied_revision.clone()),
+            tracker: Arc::clone(&tracker),
             outbox: Arc::clone(&outbox),
-            incidents,
+            incidents: Arc::clone(&incidents),
             players,
         });
 
@@ -390,7 +437,7 @@ impl Remote {
             },
             mqtt,
             steam_app_ids: Vec::new(),
-            games: game_statuses(library_report, boot.applied()),
+            games: game_statuses(&library.snapshot().report, boot.applied()),
             config: None,
             sent_at: None,
         };
@@ -436,6 +483,11 @@ impl Remote {
                     status_failing: false,
                     players: worker_players,
                     config: boot.config,
+                    library,
+                    tracker,
+                    incidents,
+                    packages_idle,
+                    apply_waiting: false,
                 }
                 .run(rx);
             });
@@ -452,6 +504,16 @@ impl Remote {
     /// Queues a sync. `false` when the remote thread isn't running.
     pub fn request_sync(&self) -> bool {
         self.send(Command::Sync)
+    }
+
+    /// The library was reloaded ([`LibraryStore::on_change`]).
+    pub fn library_changed(&self, library: &LibrarySnapshot) {
+        if let Some(players) = &self.players {
+            players
+                .saves()
+                .set_personal_games(personal_games(&library.games));
+        }
+        self.send(Command::Library);
     }
 
     pub fn players(&self) -> Option<&Arc<Players>> {
@@ -552,6 +614,12 @@ struct Worker {
     /// stats changed.
     players: Option<Arc<Players>>,
     config: Option<station_config::ConfigSync>,
+    library: Arc<LibraryStore>,
+    tracker: Arc<SessionTracker>,
+    incidents: Arc<Incidents>,
+    packages_idle: PackagesIdle,
+    /// A staged deployment waits for the game being played to end.
+    apply_waiting: bool,
 }
 
 impl Worker {
@@ -565,7 +633,8 @@ impl Worker {
 
         loop {
             let now = Instant::now();
-            let wake = [next_sync, next_flush]
+            let next_apply = self.apply_waiting.then_some(now + APPLY_RETRY);
+            let wake = [next_sync, next_flush, next_apply]
                 .into_iter()
                 .flatten()
                 .min()
@@ -575,13 +644,24 @@ impl Worker {
                 Err(RecvTimeoutError::Timeout) => None,
                 Err(RecvTimeoutError::Disconnected) => return,
             };
-            let mut want_sync = matches!(cmd, Some(Command::Sync));
-            let mut want_flush = matches!(cmd, Some(Command::Flush));
-            while let Ok(more) = rx.try_recv() {
-                match more {
+            let mut want_sync = false;
+            let mut want_flush = false;
+            let mut library_changed = false;
+            for c in cmd
+                .into_iter()
+                .chain(std::iter::from_fn(|| rx.try_recv().ok()))
+            {
+                match c {
                     Command::Sync => want_sync = true,
                     Command::Flush => want_flush = true,
+                    Command::Library => library_changed = true,
                 }
+            }
+            if self.apply_waiting && !want_sync && self.apply_staged() {
+                self.post_status();
+            }
+            if library_changed {
+                self.report_library();
             }
             let now = Instant::now();
             if want_sync || next_sync.is_some_and(|t| t <= now) {
@@ -668,6 +748,10 @@ impl Worker {
 
     /// One sync attempt followed by a status report. Returns success.
     fn sync_once(&mut self) -> bool {
+        // An interrupted apply has to finish before anything new is staged.
+        if self.paths.journal_json().exists() {
+            self.apply_staged();
+        }
         self.report.sync.state = SyncState::Syncing;
         self.report.sync.bytes_done = 0;
         self.report.sync.bytes_total = 0;
@@ -704,8 +788,7 @@ impl Worker {
                         downloaded_bytes,
                     } => log::info!(
                         "remote: revision {revision} staged ({packages} package(s), \
-                         {downloaded_bytes} bytes downloaded in {}s) - it is applied on the \
-                         next launcher start",
+                         {downloaded_bytes} bytes downloaded in {}s)",
                         started.elapsed().as_secs()
                     ),
                     sync::SyncOutcome::UpToDate => log::info!("remote: deployment is up to date"),
@@ -722,9 +805,58 @@ impl Worker {
                 false
             }
         };
+        self.apply_staged();
         self.sync_config();
         self.post_status();
         ok
+    }
+
+    /// Applies a staged deployment (or finishes an interrupted apply) and
+    /// reloads the library - unless a game is being played, in which case
+    /// [`Self::run`] tries again every [`APPLY_RETRY`]. Returns whether
+    /// anything was applied or failed (the status report changed).
+    fn apply_staged(&mut self) -> bool {
+        if !self.paths.staged_json().exists() && !self.paths.journal_json().exists() {
+            self.apply_waiting = false;
+            return false;
+        }
+        let mut result = None;
+        let (library, paths) = (Arc::clone(&self.library), &self.paths);
+        (self.packages_idle)(&mut || {
+            let _hold = library.hold();
+            let applied = apply::apply_pending(paths);
+            library.set_deployment(applied.applied.as_ref().map(deployment));
+            result = Some(applied);
+        });
+        let Some(result) = result else {
+            if !self.apply_waiting {
+                log::info!("remote: a staged deployment waits for the game being played to end");
+            }
+            self.apply_waiting = true;
+            return false;
+        };
+        self.apply_waiting = false;
+        if let Some(e) = &result.error {
+            self.report.sync.state = SyncState::Error;
+            self.report.sync.error = Some(truncate_chars(e, MAX_ERROR_CHARS));
+        }
+        let revision = result.applied.as_ref().map(|a| a.revision.clone());
+        self.tracker.set_revision(revision.clone());
+        self.incidents.set_revision(revision.clone());
+        self.report.applied_revision = revision;
+        self.applied = result.applied;
+        self.library.reload();
+        self.report.games = game_statuses(&self.library.snapshot().report, self.applied.as_ref());
+        true
+    }
+
+    /// The library was reloaded: report its packages if they changed.
+    fn report_library(&mut self) {
+        let games = game_statuses(&self.library.snapshot().report, self.applied.as_ref());
+        if games != self.report.games {
+            self.report.games = games;
+            self.post_status();
+        }
     }
 
     /// Fetches the config the platform keeps for this station and writes it
@@ -998,6 +1130,96 @@ pub(crate) fn run_sync_action(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::AtomicBool;
+
+    fn idle_worker(
+        paths: RemotePaths,
+        library: Arc<LibraryStore>,
+        idle: Arc<AtomicBool>,
+    ) -> Worker {
+        let outbox = Arc::new(Outbox::new(paths.outbox()));
+        let incident_outbox = Arc::new(incidents::Outbox::new(paths.incidents_outbox()));
+        Worker {
+            client: StationClient::new(&enabled_cfg()).unwrap(),
+            applied: None,
+            interval: None,
+            report: StatusReport {
+                launcher_version: "test".into(),
+                booted_at: model::now_iso(),
+                applied_revision: None,
+                staged_revision: None,
+                sync: SyncStatus {
+                    state: SyncState::Idle,
+                    error: None,
+                    last_sync_at: None,
+                    bytes_done: 0,
+                    bytes_total: 0,
+                },
+                mqtt: None,
+                steam_app_ids: vec![],
+                games: game_statuses(&library.snapshot().report, None),
+                config: None,
+                sent_at: None,
+            },
+            outbox,
+            incidents: Arc::new(Incidents::new(
+                Arc::clone(&incident_outbox),
+                None,
+                Box::new(|| {}),
+            )),
+            incident_outbox,
+            status_failing: false,
+            players: None,
+            config: None,
+            tracker: Arc::new(SessionTracker::new(None)),
+            packages_idle: Box::new(move |change| {
+                let idle = idle.load(Ordering::SeqCst);
+                if idle {
+                    change();
+                }
+                idle
+            }),
+            apply_waiting: false,
+            library,
+            paths,
+        }
+    }
+
+    #[test]
+    fn a_staged_deployment_is_applied_and_loaded_once_no_game_is_played() {
+        use sync::tests::{paths, FakeSource};
+        let dir = tempfile::TempDir::new().unwrap();
+        let p = paths(&dir);
+        let manifest: &[u8] = b"title: Celeste\ndeveloper: D\nplayers: 1\nreleaseDate: 2018\n\
+            launchers:\n  - type: steam\n    appId: 504230\n";
+        let mut src = FakeSource::new("r1", &[("celeste", &[("manifest.yaml", manifest, 0o644)])]);
+        src.dep.categories.push(model::CategoryEntry {
+            id: "party".into(),
+            label: "Party".into(),
+            games: vec!["celeste".into()],
+        });
+        sync::sync(&src, &p, None, &mut |_, _| {}).unwrap();
+
+        let library = LibraryStore::load(&p.games, vec![], None);
+        let idle = Arc::new(AtomicBool::new(false));
+        let mut worker = idle_worker(p.clone(), Arc::clone(&library), Arc::clone(&idle));
+
+        assert!(!worker.apply_staged(), "a game is being played");
+        assert!(worker.apply_waiting);
+        assert!(library.snapshot().games.is_empty());
+        assert!(p.staged_json().exists());
+
+        idle.store(true, Ordering::SeqCst);
+        assert!(worker.apply_staged());
+        assert!(!worker.apply_waiting);
+        assert_eq!(worker.report.applied_revision.as_deref(), Some("r1"));
+        let now = library.snapshot();
+        assert_eq!(now.games[0].id, "celeste");
+        assert_eq!(now.categories[0].id, "party");
+        assert!(worker.report.games[0].managed);
+
+        assert!(!worker.apply_staged(), "nothing left to apply");
+    }
 
     fn enabled_cfg() -> RemoteConfig {
         RemoteConfig {
@@ -1157,9 +1379,9 @@ mod tests {
         preview.launch_options[1].personal_save = true;
         let mut games = vec![sample_game("ico", vec![exe()]), preview];
 
-        mark_previews(None, &mut games);
+        mark_previews(&[], &mut games);
         assert!(!games[1].preview);
-        mark_previews(Some(&b), &mut games);
+        mark_previews(&boot_deployment(Some(&b)).unwrap().previews, &mut games);
         assert!(!games[0].preview);
         let p = &games[1];
         assert!(p.preview && !p.saved_progress);

@@ -13,7 +13,7 @@ Built with [Tauri](https://tauri.app), [SolidJS](https://solidjs.com), and Rust.
 ## Features
 
 - **Game carousel** - browse by category with cover art, screenshots, description, and metadata. It also includes a screenshot viewer. A game can sit in several categories.
-- **Drop-in game packages** - each game is a folder (`games/<id>/`) with a `manifest.yaml` and conventionally named images; developers can send a zip that is validated and installed with one command. See [docs/game-packages.md](docs/game-packages.md).
+- **Drop-in game packages** - each game is a folder (`games/<id>/`) with a `manifest.yaml` and conventionally named images; developers can send a zip that is validated and installed with one command. The launcher watches its games folder, so a package added, updated or removed shows up without a restart. See [docs/game-packages.md](docs/game-packages.md).
 - **Multi-source launcher** - Steam, standalone executables, Proton (Windows), PCSX2 (PS2), DuckStation (PS1).
 - **Multiple launch options** - a game can offer several ways to start (modes, builds, emulator setups), picked from a scrollable row of tiles.
 - **In-game menu** - Pauses the game (if supported) and gives quick access to settings, help (the game's controller layout and rules) or to exit the game.
