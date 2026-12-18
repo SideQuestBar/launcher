@@ -231,6 +231,7 @@ mod tests {
             id: Some("local".into()),
             label: "Local".into(),
             games: vec!["celeste".into()],
+            launch_options: Default::default(),
         };
         let store = LibraryStore::load(dir.path(), vec![local], None);
         assert_eq!(store.snapshot().categories[0].id, "local");
@@ -241,6 +242,7 @@ mod tests {
                 id: Some("party".into()),
                 label: "Party".into(),
                 games: vec!["celeste".into()],
+                launch_options: Default::default(),
             }],
             previews: vec!["ico.preview".into()],
         }));

@@ -82,6 +82,8 @@ Launches any binary directly.
 
 The process is spawned directly into its own process group. stdout and stderr are captured and written to the shared log pipeline (visible in the terminal during dev). The launcher monitors the process and emits `game_stopped` when it exits. `SIGSTOP`/`SIGCONT` are sent to the whole process group for in-game menu pause/resume, so wrapper-script launches freeze the actual game rather than just the wrapper.
 
+The program gets the paths of the station's emulators as `SIDELAUNCHER_PCSX2`, `SIDELAUNCHER_PCSX2_INI`, `SIDELAUNCHER_DUCKSTATION` and `SIDELAUNCHER_DUCKSTATION_INI` (`runners.*.appImage` / `settingsIni`, `~` expanded), next to the `SIDEQUEST_*` variables: a script can so run an emulator on its own terms, with its own data folder, and report a score through the game API.
+
 ---
 
 ## `proton`

@@ -105,6 +105,8 @@ export interface LauncherActions {
   currentGame: () => Game | undefined;
   /** Derived accessor: the launch-options picker tiles of `currentGame()`. */
   currentLaunchTiles: () => LaunchTile[];
+  /** The selected game's launch options on offer in the selected category; `undefined`: all. */
+  currentShownOptions: () => number[] | undefined;
 }
 
 type LauncherStore = [LauncherState, LauncherActions];
@@ -182,6 +184,29 @@ function loadedCategories(games: Game[], categories: Category[]): Category[] {
       gameIds: [...listed].sort((a, b) => a.title.localeCompare(b.title)).map((g) => g.id),
     },
   ];
+}
+
+/**
+ * The launch options of `gameId` on offer in `categoryId`, as indices into
+ * its `launchOptions`; `undefined` for all of them. The player's own tabs
+ * (Favourites, Preview) and a game shown outside its category offer what the
+ * categories listing it do between them.
+ */
+export function shownOptions(
+  categories: Category[],
+  categoryId: string | null,
+  gameId: string,
+): number[] | undefined {
+  const loaded = categories.filter(
+    (c) => c.id !== FAVORITES_CATEGORY_ID && c.id !== PREVIEW_CATEGORY_ID,
+  );
+  const own = loaded.find((c) => c.id === categoryId);
+  if (own?.gameIds.includes(gameId)) return own.shownOptions?.[gameId];
+  const lists = loaded
+    .filter((c) => c.gameIds.includes(gameId))
+    .map((c) => c.shownOptions?.[gameId]);
+  if (lists.length === 0 || lists.some((l) => l === undefined)) return undefined;
+  return [...new Set(lists.flatMap((l) => l ?? []))].sort((a, b) => a - b);
 }
 
 /** Games of `categoryId`, in category order. Unknown ids yield `[]`. */
@@ -312,9 +337,13 @@ export function LauncherStoreProvider(props: { children: JSX.Element }) {
   });
 
   const currentGame = createMemo(() => filteredGames()[state.selectedGameIndex]);
+  const currentShownOptions = createMemo(() => {
+    const game = currentGame();
+    return game ? shownOptions(state.categories, state.selectedCategoryId, game.id) : undefined;
+  });
   const currentLaunchTiles = createMemo(() => {
     const game = currentGame();
-    return game ? launchTiles(game, state.player) : [];
+    return game ? launchTiles(game, state.player, currentShownOptions()) : [];
   });
 
   /**
@@ -656,6 +685,7 @@ export function LauncherStoreProvider(props: { children: JSX.Element }) {
     filteredGames,
     currentGame,
     currentLaunchTiles,
+    currentShownOptions,
   };
 
   // Expose the store on window in dev/test builds for manual inspection

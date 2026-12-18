@@ -216,6 +216,17 @@ categories:
   - id: ps2
     label: PlayStation 2
     games: [thps4]
+    # Optional: which launch options of a game this tab offers, by their
+    # position in the game's manifest (1 = the first). Without an entry a game
+    # offers all of them. One package can so be the game in one tab and its
+    # challenges in another; a game left with one option starts straight away.
+    launchOptions:
+      thps4: [1]
+  - id: challenges
+    label: Challenges
+    games: [thps4]
+    launchOptions:
+      thps4: [2]
   - id: ps1
     label: PlayStation 1
     games: [crash-bandicoot]

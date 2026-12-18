@@ -112,6 +112,11 @@ export interface Category {
   label: string;
   /** Games in carousel order. A game may appear in several categories. */
   gameIds: string[];
+  /**
+   * Game id → the launch options this category shows for it, as indices into
+   * `game.launchOptions`, in display order. No entry: all of them.
+   */
+  shownOptions?: Record<string, number[]>;
 }
 
 export type ControllerAction =

@@ -14,6 +14,7 @@
 //!    `get_ui_config` or any other Tauri command.
 
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct MqttConfig {
@@ -769,6 +770,11 @@ pub struct CategoryConfig {
     pub label: String,
     #[serde(default)]
     pub games: Vec<String>,
+    /// Game id → the launch options this tab shows for it, by their
+    /// 1-based position in the game's manifest, in the order given. A game
+    /// without an entry shows all of its options.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub launch_options: BTreeMap<String, Vec<usize>>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

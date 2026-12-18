@@ -107,6 +107,7 @@ const makeActions = (): LauncherActions => ({
   filteredGames: vi.fn(() => []),
   currentGame: vi.fn(() => undefined),
   currentLaunchTiles: vi.fn(() => []),
+  currentShownOptions: vi.fn(() => undefined),
 });
 
 interface CtxBag {
@@ -512,6 +513,16 @@ const multiOptionGame = (): Game => ({
 });
 
 describe('launch-options picker', () => {
+  it('A launches the one option the category shows, without the picker', () => {
+    const { ctx, actions, startLaunchOrCountdown } = makeCtx({ currentGame: multiOptionGame() });
+    ctx.shownOptions = () => [1];
+    dispatchAction('a', 'pad', ctx);
+    expect(actions.openLaunchPicker).not.toHaveBeenCalled();
+    expect(startLaunchOrCountdown).toHaveBeenCalledWith(ctx.currentGame(), 1, null);
+    dispatchAction('nav_down', 'pad', ctx);
+    expect(actions.openLaunchPicker).not.toHaveBeenCalled();
+  });
+
   it('A opens the picker instead of launching a multi-option game', () => {
     const { ctx, actions, startLaunchOrCountdown } = makeCtx({ currentGame: multiOptionGame() });
     dispatchAction('a', 'pad', ctx);

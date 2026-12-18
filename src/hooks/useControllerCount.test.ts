@@ -53,6 +53,7 @@ const makeActions = (): LauncherActions =>
     filteredGames: vi.fn(() => []),
     currentGame: vi.fn(() => undefined),
     currentLaunchTiles: vi.fn(() => []),
+    currentShownOptions: vi.fn(() => undefined),
   }) as LauncherActions;
 
 interface Wired {

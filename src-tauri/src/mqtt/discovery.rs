@@ -359,6 +359,7 @@ mod tests {
             id: id.into(),
             label: id.into(),
             game_ids: vec![],
+            shown_options: Default::default(),
         }
     }
 

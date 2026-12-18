@@ -272,6 +272,11 @@ pub struct Category {
     pub label: String,
     /// Games in display order. A game may appear in several categories.
     pub game_ids: Vec<String>,
+    /// Game id → the launch options this category shows for it, as indices
+    /// into [`Game::launch_options`], in display order. A game without an
+    /// entry shows all of its options.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub shown_options: BTreeMap<String, Vec<usize>>,
 }
 
 #[derive(Debug, Clone, Serialize)]

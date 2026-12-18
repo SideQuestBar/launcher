@@ -14,6 +14,7 @@ import {
   FAVORITES_CATEGORY_ID,
   LauncherStoreProvider,
   PREVIEW_CATEGORY_ID,
+  shownOptions,
   slideshowGames,
   useLauncherStore,
   withFavorites,
@@ -463,6 +464,27 @@ describe('LauncherStore reducers', () => {
     mountStore();
     expect((window as unknown as { __APP_STATE__?: unknown }).__APP_STATE__).toBeDefined();
     expect((window as unknown as { __APP_ACTIONS__?: unknown }).__APP_ACTIONS__).toBeDefined();
+  });
+});
+
+describe('shownOptions', () => {
+  const categories: Category[] = [
+    { id: FAVORITES_CATEGORY_ID, label: 'Favourites', gameIds: ['thps4'] },
+    { id: 'ps2', label: 'PS2', gameIds: ['thps4', 'ico'], shownOptions: { thps4: [0] } },
+    { id: 'challenges', label: 'Challenges', gameIds: ['thps4'], shownOptions: { thps4: [2, 1] } },
+    { id: 'all', label: 'All', gameIds: ['ico'] },
+  ];
+
+  it("is the selected category's list, or everything without one", () => {
+    expect(shownOptions(categories, 'challenges', 'thps4')).toEqual([2, 1]);
+    expect(shownOptions(categories, 'ps2', 'thps4')).toEqual([0]);
+    expect(shownOptions(categories, 'ps2', 'ico')).toBeUndefined();
+  });
+
+  it('is what the categories offer between them in the Favourites tab', () => {
+    expect(shownOptions(categories, FAVORITES_CATEGORY_ID, 'thps4')).toEqual([0, 1, 2]);
+    expect(shownOptions(categories, FAVORITES_CATEGORY_ID, 'ico')).toBeUndefined();
+    expect(shownOptions(categories, null, 'unlisted')).toBeUndefined();
   });
 });
 

@@ -144,6 +144,7 @@ pub fn deployment(applied: &AppliedDeployment) -> Deployment {
                 id: Some(c.id.clone()),
                 label: c.label.clone(),
                 games: c.games.clone(),
+                launch_options: c.launch_options.clone(),
             })
             .collect(),
         previews: applied.previews.clone(),
@@ -1197,6 +1198,7 @@ mod tests {
             id: "party".into(),
             label: "Party".into(),
             games: vec!["celeste".into()],
+            launch_options: Default::default(),
         });
         sync::sync(&src, &p, None, &mut |_, _| {}).unwrap();
 
@@ -1310,6 +1312,7 @@ mod tests {
             id: None,
             label: "Local".into(),
             games: vec!["a".into()],
+            launch_options: Default::default(),
         }];
         assert_eq!(effective_categories(None, &configured).len(), 1);
 
@@ -1330,6 +1333,7 @@ mod tests {
                 id: "party".into(),
                 label: "Party".into(),
                 games: vec!["celeste".into()],
+                launch_options: Default::default(),
             }],
             games: vec![],
             rejected: vec![],

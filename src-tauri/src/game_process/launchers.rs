@@ -336,6 +336,23 @@ fn proton_env_allowed(name: &str) -> bool {
 /// leading dash be treated as the disc to boot rather than as an unknown
 /// switch (which leaves DuckStation sitting on its own UI instead of starting
 /// the game). The separator is harmless for plain paths, so it's always added.
+/// Where this station's emulators are, for an `executable` option that
+/// starts one itself (a challenge script around a PlayStation game).
+fn runner_env(runners: &RunnersConfig) -> Vec<(String, String)> {
+    [
+        ("SIDELAUNCHER_PCSX2", &runners.pcsx2.app_image),
+        ("SIDELAUNCHER_PCSX2_INI", &runners.pcsx2.settings_ini),
+        ("SIDELAUNCHER_DUCKSTATION", &runners.duckstation.app_image),
+        (
+            "SIDELAUNCHER_DUCKSTATION_INI",
+            &runners.duckstation.settings_ini,
+        ),
+    ]
+    .into_iter()
+    .map(|(name, path)| (name.to_string(), expand_tilde(path)))
+    .collect()
+}
+
 fn duckstation_args(args: &[String], iso_path: &str) -> Vec<String> {
     let mut argv: Vec<String> = args.to_vec();
     argv.push("--".to_string());
@@ -389,7 +406,9 @@ impl GameProcessManager {
                 working_dir,
             } => {
                 let mut cmd = Command::new(path);
-                cmd.args(args).envs(sidequest_env.iter().cloned());
+                cmd.args(args)
+                    .envs(runner_env(runners))
+                    .envs(sidequest_env.iter().cloned());
                 if let Some(dir) = working_dir {
                     cmd.current_dir(dir);
                 }
@@ -1376,6 +1395,19 @@ mod tests {
 
     // LAUNCH-40: the disc path is appended after a `--` separator so paths with
     // spaces (or a leading dash) are parsed by DuckStation as the boot file.
+    #[test]
+    fn an_executable_learns_where_the_emulators_are() {
+        let mut runners = RunnersConfig::default();
+        runners.pcsx2.app_image = "/opt/pcsx2.AppImage".into();
+        runners.pcsx2.settings_ini = "/cfg/PCSX2.ini".into();
+        let env = runner_env(&runners);
+        let get = |k: &str| env.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
+        assert_eq!(get("SIDELAUNCHER_PCSX2"), Some("/opt/pcsx2.AppImage"));
+        assert_eq!(get("SIDELAUNCHER_PCSX2_INI"), Some("/cfg/PCSX2.ini"));
+        assert!(get("SIDELAUNCHER_DUCKSTATION").is_some());
+        assert!(get("SIDELAUNCHER_DUCKSTATION_INI").is_some());
+    }
+
     #[test]
     fn duckstation_args_places_disc_after_separator() {
         let defaults = ["-batch".to_string(), "-fullscreen".to_string()];

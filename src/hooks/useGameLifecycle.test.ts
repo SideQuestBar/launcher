@@ -102,6 +102,7 @@ const makeActions = (): LauncherActions =>
     filteredGames: vi.fn(() => []),
     currentGame: vi.fn(() => undefined),
     currentLaunchTiles: vi.fn(() => []),
+    currentShownOptions: vi.fn(() => undefined),
   }) as LauncherActions;
 
 type Handler = (e: { payload: unknown }) => void;

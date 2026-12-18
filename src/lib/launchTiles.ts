@@ -23,9 +23,20 @@ export interface LaunchTile {
  * The picker's tiles: one per launch option, except that a personal-save
  * option becomes one tile per slot for a signed-in player - and is hidden
  * on a station without personal saves (its index still counts, so option
- * numbers match the manifest everywhere).
+ * numbers match the manifest everywhere). `shown` narrows them down to the
+ * options a category lists for the game, in its order.
  */
 export function launchTiles(
+  game: Game,
+  player: Pick<PlayerUiState, 'info' | 'saves' | 'personalSaves'>,
+  shown?: number[],
+): LaunchTile[] {
+  const tiles = allLaunchTiles(game, player);
+  if (!shown) return tiles;
+  return shown.flatMap((index) => tiles.filter((tile) => tile.optionIndex === index));
+}
+
+function allLaunchTiles(
   game: Game,
   player: Pick<PlayerUiState, 'info' | 'saves' | 'personalSaves'>,
 ): LaunchTile[] {

@@ -20,6 +20,7 @@
 
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 
@@ -53,6 +54,10 @@ pub struct CategoryEntry {
     pub label: String,
     #[serde(default)]
     pub games: Vec<String>,
+    /// Game id → the launch options the category shows for it, 1-based, as
+    /// in `config.yaml` ([`crate::config::CategoryConfig::launch_options`]).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub launch_options: BTreeMap<String, Vec<usize>>,
 }
 
 /// `GET /deployment` response body.
@@ -659,6 +664,7 @@ mod tests {
             id: "party".into(),
             label: "Party".into(),
             games: vec!["celeste".into()],
+            launch_options: Default::default(),
         }];
         // The same id as a game: refused as listed twice.
         d.previews = vec![d.games[0].clone()];
@@ -721,11 +727,13 @@ mod tests {
                 id: "x".into(),
                 label: "X".into(),
                 games: vec![],
+                launch_options: Default::default(),
             },
             CategoryEntry {
                 id: "x".into(),
                 label: "Y".into(),
                 games: vec![],
+                launch_options: Default::default(),
             },
         ];
         assert!(screen_deployment(d, None).is_err());
@@ -740,6 +748,7 @@ mod tests {
             id: "party".into(),
             label: "Party games".into(),
             games: vec!["celeste".into()],
+            launch_options: Default::default(),
         });
         let staged = StagedDeployment {
             deployment: dep.clone(),

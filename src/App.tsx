@@ -410,6 +410,7 @@ function LauncherApp() {
         playingSubView,
         playingPhase,
         currentGame,
+        shownOptions: actions.currentShownOptions,
         playingMenuItems,
         panelAtBottom: isPanelScrolledToBottom,
         setCloseConfirmActive,

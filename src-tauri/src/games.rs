@@ -983,7 +983,6 @@ fn scan_package_dirs(games_dir: &Path) -> Vec<(PathBuf, bool)> {
 }
 
 pub fn resolve_categories(configs: &[CategoryConfig], games: &[Game]) -> Vec<Category> {
-    let known: HashSet<&str> = games.iter().map(|g| g.id.as_str()).collect();
     let mut seen_ids = HashSet::new();
     let mut out = Vec::new();
     for (i, cfg) in configs.iter().enumerate() {
@@ -1005,20 +1004,60 @@ pub fn resolve_categories(configs: &[CategoryConfig], games: &[Game]) -> Vec<Cat
             continue;
         }
         let mut game_ids = Vec::new();
+        let mut shown_options = BTreeMap::new();
         for gid in &cfg.games {
-            if !known.contains(gid.as_str()) {
+            let Some(game) = games.iter().find(|g| &g.id == gid) else {
                 log::warn!("category '{id}': game '{gid}' is not installed - skipped");
-            } else if game_ids.contains(gid) {
+                continue;
+            };
+            if game_ids.contains(gid) {
                 log::warn!("category '{id}': game '{gid}' is listed twice");
-            } else {
-                game_ids.push(gid.clone());
+                continue;
+            }
+            if let Some(numbers) = cfg.launch_options.get(gid) {
+                let shown = shown_option_indices(numbers, game.launch_options.len());
+                if shown.len() < numbers.len() {
+                    log::warn!(
+                        "category '{id}': game '{gid}' has {} launch option(s) - of {numbers:?} only those are shown",
+                        game.launch_options.len()
+                    );
+                }
+                // Showing every option instead would put the ones this tab
+                // leaves out back in it.
+                if shown.is_empty() {
+                    log::warn!("category '{id}': game '{gid}' has none of the launch options listed - skipped");
+                    continue;
+                }
+                shown_options.insert(gid.clone(), shown);
+            }
+            game_ids.push(gid.clone());
+        }
+        for gid in cfg.launch_options.keys() {
+            if !cfg.games.contains(gid) {
+                log::warn!(
+                    "category '{id}': launchOptions names '{gid}', which is not in its games"
+                );
             }
         }
         out.push(Category {
             id,
             label: cfg.label.clone(),
             game_ids,
+            shown_options,
         });
+    }
+    out
+}
+
+/// A category's 1-based launch option numbers as indices into a game's
+/// `count` options: in the order given, without repeats or numbers the game
+/// doesn't have.
+fn shown_option_indices(numbers: &[usize], count: usize) -> Vec<usize> {
+    let mut out = Vec::new();
+    for n in numbers {
+        if (1..=count).contains(n) && !out.contains(&(n - 1)) {
+            out.push(n - 1);
+        }
     }
     out
 }
@@ -1057,6 +1096,7 @@ launchers:
             id: id.map(String::from),
             label: label.into(),
             games: games.iter().map(|s| s.to_string()).collect(),
+            launch_options: Default::default(),
         }
     }
 
@@ -1728,6 +1768,36 @@ launchers:
 
         let dir = package(&root, "h", &format!("{PS2}  - type: personal-save\n"));
         assert!(load_game(&dir).unwrap_err().contains("at least one"));
+    }
+
+    #[test]
+    fn a_category_shows_only_the_launch_options_it_lists() {
+        let root = TempDir::new().unwrap();
+        let two =
+            format!("{MINIMAL}  - type: steam\n    appId: 2\n  - type: steam\n    appId: 3\n");
+        package(&root, "thps4", &two);
+        package(&root, "celeste", MINIMAL);
+        let pinned = |numbers: &[usize]| CategoryConfig {
+            launch_options: BTreeMap::from([("thps4".to_string(), numbers.to_vec())]),
+            ..category(None, "Challenges", &["thps4", "celeste"])
+        };
+
+        let lib = load_library(root.path(), &[pinned(&[3, 2, 3, 9, 0])]);
+        let cat = &lib.categories[0];
+        assert_eq!(cat.game_ids, vec!["thps4", "celeste"]);
+        // 1-based in the config, indices here, in the order given.
+        assert_eq!(cat.shown_options["thps4"], vec![2, 1]);
+        assert!(!cat.shown_options.contains_key("celeste"));
+
+        // None of the listed options exists: the game is left out rather
+        // than shown with every option.
+        let lib = load_library(root.path(), &[pinned(&[7])]);
+        assert_eq!(lib.categories[0].game_ids, vec!["celeste"]);
+        assert!(lib.categories[0].shown_options.is_empty());
+
+        let yaml = "label: Challenges\ngames: [thps4]\nlaunchOptions:\n  thps4: [2]\n";
+        let cfg: CategoryConfig = serde_norway::from_str(yaml).unwrap();
+        assert_eq!(cfg.launch_options["thps4"], vec![2]);
     }
 
     #[test]

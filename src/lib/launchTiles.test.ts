@@ -14,6 +14,22 @@ const game = makeGame({
 });
 
 describe('launchTiles', () => {
+  it("keeps to the options a category lists, in the category's order", () => {
+    const game = makeGame({
+      launchOptions: [
+        launchOption({ label: 'Play' }),
+        launchOption({ label: 'Alcatraz' }),
+        launchOption({ label: 'London' }),
+      ],
+    });
+    const labels = (shown?: number[]) =>
+      launchTiles(game, DEFAULT_PLAYER_STATE, shown).map((tile) => tile.option.label);
+    expect(labels()).toEqual(['Play', 'Alcatraz', 'London']);
+    expect(labels([2, 1])).toEqual(['London', 'Alcatraz']);
+    expect(launchTiles(game, DEFAULT_PLAYER_STATE, [1])[0].optionIndex).toBe(1);
+    expect(labels([7])).toEqual([]);
+  });
+
   it('hides personal-save on a station without personal saves', () => {
     const tiles = launchTiles(game, DEFAULT_PLAYER_STATE);
     expect(tiles.map((t) => t.optionIndex)).toEqual([0, 2]);

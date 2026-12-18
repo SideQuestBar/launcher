@@ -202,6 +202,9 @@ exactly one. Use several when the same game can be started in different ways, e.
 "Story mode" and "Arcade mode", or a 2-player and a 4-player build.
 
 - **One entry**: pressing **A** on the cabinet starts the game straight away.
+- A cabinet's category can offer only some of a game's entries (`launchOptions` in its
+  configuration, or the category's settings on the SideQuest platform): the game in one tab, its
+  challenges in another. They are named by their position in this list, so keep the order stable.
 - **Several entries**: pressing **A** (or **down**) opens a scrollable row of tiles, one per
   option, showing its picture (`launch/<n>.jpg`), `label` and `description`. The player
   picks with **left / right** and starts with **A**; **B** (or **up**) closes the row.
@@ -242,6 +245,12 @@ malformed id only drops the leaderboard (with a warning).
 
 The process is started directly (no shell), so shell syntax in `args` (`$VAR`, `~`,
 pipes) is not interpreted. Use a small wrapper script if you need it.
+
+A program that starts an emulator itself - a script that runs a challenge around a PlayStation
+game, say - finds the cabinet's emulators in its environment: `SIDELAUNCHER_PCSX2` and
+`SIDELAUNCHER_DUCKSTATION` (the program or AppImage), `SIDELAUNCHER_PCSX2_INI` and
+`SIDELAUNCHER_DUCKSTATION_INI` (their settings files), as the cabinet's `runners` configure them.
+Everything it starts must have ended when it exits, and ends with it when the player closes the game.
 
 ### `type: steam` - a game installed through Steam
 

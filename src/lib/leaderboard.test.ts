@@ -21,6 +21,14 @@ describe('leaderboardToShow', () => {
     expect(leaderboardToShow(undefined, [], false, 0)).toBeNull();
   });
 
+  it('shows the first leaderboard among the options on offer', () => {
+    const arcadeOnly = launchTiles(game, DEFAULT_PLAYER_STATE, [0, 2]);
+    expect(leaderboardToShow(game, arcadeOnly, false, 0)).toBe('lb-arcade');
+    expect(
+      leaderboardToShow(game, launchTiles(game, DEFAULT_PLAYER_STATE, [0]), false, 0),
+    ).toBeNull();
+  });
+
   it('follows the focused option in the picker, and hides on one without', () => {
     expect(leaderboardToShow(game, tiles, true, 0)).toBeNull();
     expect(leaderboardToShow(game, tiles, true, 1)).toBe('lb-trial');

@@ -89,6 +89,8 @@ export interface DispatchContext {
    * Begin a launch with the given launch option (0-based), either
    * immediately or via the pre-launch countdown.
    */
+  /** The current game's launch options on offer in its category (indices); unset: all. */
+  shownOptions?: () => number[] | undefined;
   /** `slot`: the signed-in player's memory-card slot for a personal-save option. */
   startLaunchOrCountdown: (game: Game, optionIndex: number, slot?: number | null) => void;
   /** Cancel an in-flight pre-launch countdown. */
@@ -293,7 +295,9 @@ export function dispatchAction(
       case 'a': {
         const game = ctx.currentGame();
         const index = state.selectedLaunchOptionIndex;
-        const tile = game ? launchTiles(game, state.player)[index] : undefined;
+        const tile = game
+          ? launchTiles(game, state.player, ctx.shownOptions?.())[index]
+          : undefined;
         if (tile?.signIn) {
           if (state.player.enabled) actions.setView('account');
           break;
@@ -351,7 +355,10 @@ export function dispatchAction(
       else if (state.view === 'main') {
         // Down reads the description first, then continues into the
         // launch options once there's nothing left to scroll.
-        if (hasLaunchChoice(ctx.currentGame(), state.player) && ctx.panelAtBottom())
+        if (
+          hasLaunchChoice(ctx.currentGame(), state.player, ctx.shownOptions?.()) &&
+          ctx.panelAtBottom()
+        )
           actions.openLaunchPicker();
         else dispatchPanelInput('scroll_down');
       }
@@ -374,7 +381,7 @@ export function dispatchAction(
       if (state.view === 'main') {
         const game = ctx.currentGame();
         if (!game) break;
-        const tiles = launchTiles(game, state.player);
+        const tiles = launchTiles(game, state.player, ctx.shownOptions?.());
         if (tiles.length > 1) {
           actions.openLaunchPicker();
           break;
@@ -447,6 +454,10 @@ export function dispatchAction(
 }
 
 /** A game with several picker tiles goes through the picker. */
-function hasLaunchChoice(game: Game | undefined, player: PlayerUiState): boolean {
-  return game !== undefined && launchTiles(game, player).length > 1;
+function hasLaunchChoice(
+  game: Game | undefined,
+  player: PlayerUiState,
+  shown: number[] | undefined,
+): boolean {
+  return game !== undefined && launchTiles(game, player, shown).length > 1;
 }

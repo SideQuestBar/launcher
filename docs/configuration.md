@@ -550,6 +550,14 @@ categories:
   - id: party                 # optional - defaults to a slug of the label
     label: Party games
     games: [overcooked2, towerfall, celeste]
+  - label: PlayStation 2
+    games: [thps4, ico]
+    launchOptions:
+      thps4: [1]              # here THPS4 only offers its 1st launch option
+  - label: Challenges
+    games: [thps4]
+    launchOptions:
+      thps4: [2, 3]           # and here only its 2nd and 3rd
 ```
 
 | Field | Type | Required | Description |
@@ -557,9 +565,11 @@ categories:
 | `label` | string | yes | Display name shown in the category tab bar |
 | `games` | `string[]` | no | Game ids (package folder names under `games/`), in carousel order |
 | `id` | string | no | Stable identifier used by the MQTT `lock_category` action. Defaults to a slug of `label` (`"Party games"` → `party-games`). Set it explicitly if you rename labels but want automations to keep working. |
+| `launchOptions` | map of game id → `number[]` | no | The [launch options](game-packages.md#launch-options-launchers) this tab offers for a game, by their position in the game's `launchers` (1 = the first), in the order given. A game without an entry offers all of its options. |
 
 - The list order is the tab order.
 - A game can appear in **several** categories.
+- With `launchOptions`, one package can be a different thing in each tab: the game itself in one, its challenges or a demo mode in another. A game that is left with a single option starts straight away when the player presses **A**, without the row of options; the leaderboard shown next to the game is the first one among the options on offer. Numbers the game doesn't have are skipped with a warning, and a game left with none isn't shown in that tab. Reordering a game's `launchers` changes what the numbers mean. In a signed-in player's Favourites tab a game offers what its categories offer between them. Launching over MQTT is not affected.
 - An id that doesn't match an installed package is skipped with a warning in the log. Two categories resolving to the same `id` keep the first one.
 - An installed game that isn't listed in any category is hidden from the carousel and the idle slideshow (the log says so at startup) but can still be launched over MQTT.
 - With **no categories at all** (`categories: []` or the key omitted), every installed game is shown under a single "All games" tab, sorted by title - handy while setting up.

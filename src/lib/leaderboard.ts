@@ -44,8 +44,8 @@ export interface LeaderboardPage {
 
 /**
  * The leaderboard on screen: with the launch-options picker open, the
- * focused option's (none if it has none); otherwise the first option of the
- * game that has one.
+ * focused option's (none if it has none); otherwise the first option on
+ * offer that has one.
  */
 export function leaderboardToShow(
   game: Game | undefined,
@@ -55,7 +55,7 @@ export function leaderboardToShow(
 ): string | null {
   if (!game) return null;
   if (pickerOpen) return tiles[selectedIndex]?.option.leaderboard ?? null;
-  return game.launchOptions.find((o) => o.leaderboard)?.leaderboard ?? null;
+  return tiles.find((tile) => tile.option.leaderboard)?.option.leaderboard ?? null;
 }
 
 /** The period after (or before) `current` among the enabled ones, wrapping. */
