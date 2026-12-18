@@ -192,6 +192,11 @@ fn save_start_name<S: serde::Serializer>(
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LaunchOption {
+    /// Its 1-based position among the manifest's `launchers`, which is what a
+    /// category's `launchOptions` names it by. Not always its index + 1: an
+    /// option that can't be used on this system isn't loaded.
+    #[serde(skip)]
+    pub number: usize,
     pub label: Option<String>,
     pub description: Option<String>,
     /// `launch/<n>.jpg` in the game package, where `n` is the 1-based
@@ -328,7 +333,9 @@ pub(crate) fn sample_game(id: &str, launchers: Vec<Launcher>) -> Game {
         tags: vec![],
         launch_options: launchers
             .into_iter()
-            .map(|launcher| LaunchOption {
+            .enumerate()
+            .map(|(i, launcher)| LaunchOption {
+                number: i + 1,
                 label: None,
                 description: None,
                 image_url: None,

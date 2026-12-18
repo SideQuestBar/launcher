@@ -295,6 +295,7 @@ pub fn load_game(dir: &Path) -> Result<LoadedGame, String> {
             }
             personal = Some((launch_options.len(), n));
             launch_options.push(LaunchOption {
+                number: n,
                 label: non_blank(opt.label),
                 description: non_blank(opt.description),
                 image_url,
@@ -314,6 +315,7 @@ pub fn load_game(dir: &Path) -> Result<LoadedGame, String> {
         let launcher = Launcher::deserialize(serde_norway::Value::Mapping(opt.launcher))
             .map_err(|e| format!("'{id}': launchers[{n}]: {e}"))?;
         launch_options.push(LaunchOption {
+            number: n,
             label: non_blank(opt.label),
             description: non_blank(opt.description),
             image_url,
@@ -1015,11 +1017,10 @@ pub fn resolve_categories(configs: &[CategoryConfig], games: &[Game]) -> Vec<Cat
                 continue;
             }
             if let Some(numbers) = cfg.launch_options.get(gid) {
-                let shown = shown_option_indices(numbers, game.launch_options.len());
+                let shown = shown_option_indices(numbers, &game.launch_options);
                 if shown.len() < numbers.len() {
                     log::warn!(
-                        "category '{id}': game '{gid}' has {} launch option(s) - of {numbers:?} only those are shown",
-                        game.launch_options.len()
+                        "category '{id}': game '{gid}' doesn't have every launch option of {numbers:?} - the others are skipped"
                     );
                 }
                 // Showing every option instead would put the ones this tab
@@ -1049,14 +1050,16 @@ pub fn resolve_categories(configs: &[CategoryConfig], games: &[Game]) -> Vec<Cat
     out
 }
 
-/// A category's 1-based launch option numbers as indices into a game's
-/// `count` options: in the order given, without repeats or numbers the game
-/// doesn't have.
-fn shown_option_indices(numbers: &[usize], count: usize) -> Vec<usize> {
+/// A category's launch option numbers (manifest positions) as indices into
+/// a game's loaded `options`: in the order given, without repeats or numbers
+/// the game doesn't have here.
+fn shown_option_indices(numbers: &[usize], options: &[LaunchOption]) -> Vec<usize> {
     let mut out = Vec::new();
     for n in numbers {
-        if (1..=count).contains(n) && !out.contains(&(n - 1)) {
-            out.push(n - 1);
+        if let Some(index) = options.iter().position(|o| o.number == *n) {
+            if !out.contains(&index) {
+                out.push(index);
+            }
         }
     }
     out
@@ -1794,6 +1797,14 @@ launchers:
         let lib = load_library(root.path(), &[pinned(&[7])]);
         assert_eq!(lib.categories[0].game_ids, vec!["celeste"]);
         assert!(lib.categories[0].shown_options.is_empty());
+
+        // An option that isn't loaded (here a personal-save without an
+        // emulator option) doesn't shift what the numbers mean.
+        let dropped = format!("{MINIMAL}  - type: personal-save\n  - type: steam\n    appId: 3\n");
+        package(&root, "thps4", &dropped);
+        let lib = load_library(root.path(), &[pinned(&[3])]);
+        assert_eq!(lib.categories[0].shown_options["thps4"], vec![1]);
+        assert_eq!(lib.games[1].launch_options.len(), 2);
 
         let yaml = "label: Challenges\ngames: [thps4]\nlaunchOptions:\n  thps4: [2]\n";
         let cfg: CategoryConfig = serde_norway::from_str(yaml).unwrap();
