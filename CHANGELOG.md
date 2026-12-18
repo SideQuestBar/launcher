@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.1] - 2026-12-18
+
+### Added
+
+- **Launch options per category** - a category can offer only some of a game's launch options (`launchOptions` in `config.yaml`, or chosen on the SideQuest platform): the game in one tab, its challenges in another. A game left with one option starts straight away.
+- **Emulator paths for executables** - an `executable` launch option gets `SIDELAUNCHER_PCSX2`, `SIDELAUNCHER_PCSX2_INI`, `SIDELAUNCHER_DUCKSTATION` and `SIDELAUNCHER_DUCKSTATION_INI`, so a script can start the station's emulator itself.
+
 ## [1.0.0] - Initial release
 
 ### Added
@@ -32,5 +39,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Multi-compositor window focus** - Hyprland, Sway, KDE Plasma (Wayland), generic Wayland, and X11.
 - **File logging** - every session writes a timestamped `~/.local/share/bar.side-quest.launcher/sidequest-launcher-<timestamp>.log` (path configurable, old logs pruned after `retentionDays`). Log level is set in `config.yaml`, via the `RUST_LOG` env var, or with the `--log-level <LEVEL>` CLI flag.
 
-[Unreleased]: https://github.com/SideQuestBar/launcher/compare/v1.0.0...HEAD
+[Unreleased]: https://github.com/SideQuestBar/launcher/compare/v1.0.1...HEAD
+[1.0.1]: https://github.com/SideQuestBar/launcher/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/SideQuestBar/launcher/releases/tag/v1.0.0
