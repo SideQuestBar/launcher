@@ -39,22 +39,25 @@ export interface RunResult {
   stderr: string;
 }
 
-/** Runs the CLI from source with the given args and optional piped stdin. */
+/**
+ * Runs the CLI with the given args and optional piped stdin: from source, or
+ * the compiled executable that `SIDE_LAUNCHER_CLI_BIN` names.
+ */
 export async function runCli(
   args: string[],
   options: { stdin?: string; cwd?: string } = {},
 ): Promise<RunResult> {
-  const proc = Bun.spawn(['bun', MAIN, ...args], {
+  const bin = process.env.SIDE_LAUNCHER_CLI_BIN;
+  const proc = Bun.spawn([...(bin ? [bin] : ['bun', MAIN]), ...args], {
     cwd: options.cwd,
     stdin: options.stdin === undefined ? 'ignore' : new Response(options.stdin),
     stdout: 'pipe',
     stderr: 'pipe',
     env: { ...process.env, NO_COLOR: '1' },
   });
-  const [stdout, stderr, code] = await Promise.all([
-    new Response(proc.stdout).text(),
-    new Response(proc.stderr).text(),
-    proc.exited,
-  ]);
-  return { code, stdout, stderr };
+  return Promise.allKeyed({
+    code: proc.exited,
+    stdout: new Response(proc.stdout).text(),
+    stderr: new Response(proc.stderr).text(),
+  });
 }

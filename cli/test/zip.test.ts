@@ -4,7 +4,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import fs from 'node:fs';
 import path from 'node:path';
-import { zipSync } from 'fflate';
+import { createZipArchiveSync, ZipEntry } from 'node:zlib';
 import { extractZip, listZip, unsafeZipPaths, writeZip } from '../src/lib/zip';
 import { tempDir, touch } from './helpers';
 
@@ -26,11 +26,12 @@ describe('zip', () => {
     touch(src, 'manifest.yaml', 'title: x');
     touch(src, 'screenshots/1.jpg', new Uint8Array(70_000).fill(7));
     touch(src, 'empty/.keep', '');
+    fs.utimesSync(path.join(src, 'manifest.yaml'), new Date(2020, 0, 1), new Date(2020, 0, 1));
     const out = path.join(root, 'out.zip');
     const count = await writeZip(src, out, { prefix: 'my-game', include: () => true });
     expect(count).toBe(5);
 
-    const entries = await listZip(Bun.file(out));
+    const entries = await listZip(out);
     expect(entries.map((e) => e.name).sort()).toEqual([
       'my-game/empty/',
       'my-game/empty/.keep',
@@ -46,15 +47,16 @@ describe('zip', () => {
     const big = fs.readFileSync(path.join(dest, 'my-game/screenshots/1.jpg'));
     expect(big.length).toBe(70_000);
     expect(big.every((b) => b === 7)).toBe(true);
-    expect(fs.existsSync(path.join(dest, 'my-game/empty/.keep'))).toBe(true);
+    expect(fs.readFileSync(path.join(dest, 'my-game/empty/.keep')).length).toBe(0);
+    expect(fs.statSync(path.join(dest, 'my-game/manifest.yaml')).mtime.getFullYear()).toBe(2020);
   });
 
-  it('stores files uncompressed with level 0', async () => {
+  it('stores files uncompressed with store', async () => {
     const src = path.join(root, 'src');
     touch(src, 'a.bin', new Uint8Array(1000).fill(1));
     const out = path.join(root, 'out.zip');
-    await writeZip(src, out, { prefix: 'p', level: 0 });
-    const [entry] = await listZip(Bun.file(out));
+    await writeZip(src, out, { prefix: 'p', store: true });
+    const [entry] = await listZip(out);
     expect(entry.method).toBe(0);
     const dest = path.join(root, 'dest');
     await extractZip(out, dest);
@@ -69,9 +71,12 @@ describe('zip', () => {
     const out = path.join(root, 'out.zip');
     await writeZip(src, out, { prefix: 'g' });
 
-    const entries = await listZip(Bun.file(out));
-    expect(entries.find((e) => e.name === 'g/bin/game')?.mode & 0o111).toBeTruthy();
-    expect(entries.find((e) => e.name === 'g/bin/alias')?.isSymlink).toBe(true);
+    const entries = await listZip(out);
+    expect((entries.find((e) => e.name === 'g/bin/game')?.mode ?? 0) & 0o111).toBeTruthy();
+    expect(entries.find((e) => e.name === 'g/bin/alias')).toMatchObject({
+      isSymlink: true,
+      target: 'game',
+    });
 
     const dest = path.join(root, 'dest');
     await extractZip(out, dest);
@@ -91,10 +96,11 @@ describe('zip', () => {
 
   it('refuses archives with absolute or parent-hopping paths', async () => {
     const out = path.join(root, 'evil.zip');
-    fs.writeFileSync(
-      out,
-      zipSync({ '../x.txt': new Uint8Array([1]), 'ok.txt': new Uint8Array([2]) }),
-    );
+    const entries = [
+      ZipEntry.createSync('../x.txt', new Uint8Array([1])),
+      ZipEntry.createSync('ok.txt', new Uint8Array([2])),
+    ];
+    fs.writeFileSync(out, Buffer.concat([...createZipArchiveSync(entries)]));
     await expect(extractZip(out, path.join(root, 'dest'))).rejects.toThrow(/unsafe paths/);
     expect(unsafeZipPaths(['a/b', '../x', 'a/../../b', '/etc/passwd', 'C:\\win', 'a..b'])).toEqual([
       '../x',
@@ -106,7 +112,7 @@ describe('zip', () => {
 
   it('rejects files that are not zip archives', async () => {
     const not = touch(root, 'not.zip', 'hello there this is not a zip file at all');
-    await expect(listZip(Bun.file(not))).rejects.toThrow(/not a zip/);
+    await expect(listZip(not)).rejects.toThrow(/invalid ZIP archive/);
   });
 
   it('skips excluded names while packing', async () => {
@@ -119,9 +125,6 @@ describe('zip', () => {
       prefix: 'g',
       include: (_rel, name) => !['.DS_Store', 'Thumbs.db'].includes(name),
     });
-    expect((await listZip(Bun.file(out))).map((e) => e.name).sort()).toEqual([
-      'g/bin/',
-      'g/manifest.yaml',
-    ]);
+    expect((await listZip(out)).map((e) => e.name).sort()).toEqual(['g/bin/', 'g/manifest.yaml']);
   });
 });

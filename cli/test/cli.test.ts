@@ -67,6 +67,7 @@ describe('side-launcher-cli', () => {
     expect(installed.stdout).toContain(`Installed to ${path.join(gamesDir, 'celeste')}`);
     expect(fs.existsSync(path.join(gamesDir, 'celeste', 'cover.jpg'))).toBe(true);
     expect(fs.existsSync(path.join(gamesDir, 'celeste', '.DS_Store'))).toBe(false);
+    expect(`${packed.stderr}${installed.stderr}`).not.toContain('ExperimentalWarning');
 
     const again = await runCli(['install', zip, '--games-dir', gamesDir]);
     expect(again.code).toBe(1);

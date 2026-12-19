@@ -4,7 +4,7 @@
 
 ## Checklist
 
-- [ ] `bun run lint`, `bunx tsc --noEmit`, `cargo fmt --check`, `cargo clippy` pass
+- [ ] `bun run lint`, `bun run typecheck`, `cargo fmt --check`, `cargo clippy` pass
 - [ ] Tests added/updated in the layer that exercises the change (see CLAUDE.md)
 - [ ] `config.yaml.example` + docs updated if config or behavior changed
 - [ ] i18n keys added to en/de/fr together (`bun run i18n:check`)

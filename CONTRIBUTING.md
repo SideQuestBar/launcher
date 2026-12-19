@@ -20,7 +20,7 @@ Run the same checks CI runs:
 
 ```bash
 bun run lint                                   # Biome
-bunx tsc --noEmit                              # TypeScript
+bun run typecheck                              # TypeScript (bun check)
 cargo fmt --manifest-path src-tauri/Cargo.toml --check
 cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
 bun run test:unit                              # Vitest

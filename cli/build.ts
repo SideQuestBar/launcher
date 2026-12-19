@@ -22,6 +22,10 @@ for (const t of targets) {
   }
 }
 
+// `aot` compiles to machine code (a smaller binary that starts twice as fast)
+// but only for the platform the build runs on; other targets are only trimmed.
+const host = `${process.platform === 'win32' ? 'windows' : process.platform}-${process.arch}`;
+
 const dist = path.join(import.meta.dir, 'dist');
 fs.mkdirSync(dist, { recursive: true });
 
@@ -30,10 +34,14 @@ for (const target of targets) {
   const result = await Bun.build({
     entrypoints: [path.join(import.meta.dir, 'src/main.ts')],
     minify: true,
-    define: { 'process.env.NODE_ENV': '"production"' },
     compile: {
       target: `bun-${target}`,
       outfile,
+      aot: target === host,
+      trim: true,
+      // Off with `aot` anyway; a studio's .env or bunfig.toml is none of our business.
+      autoloadDotenv: false,
+      autoloadBunfig: false,
       windows: { title: 'side-launcher-cli', description: pkg.description, hideConsole: false },
     },
   });
@@ -42,6 +50,8 @@ for (const target of targets) {
     process.exit(1);
   }
   for (const out of result.outputs) {
-    console.log(`${target.padEnd(12)} ${out.path} (${(out.size / 1024 / 1024).toFixed(1)} MiB)`);
+    console.log(
+      `${target.padEnd(12)} ${out.path} (${(fs.statSync(out.path).size / 1024 / 1024).toFixed(1)} MiB)`,
+    );
   }
 }

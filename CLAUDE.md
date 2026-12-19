@@ -26,7 +26,7 @@ Format and lint:
 ```bash
 bun run lint               # Biome over src/, scripts/ and cli/
 bun run lint:fix           # same, applying fixes
-bun run typecheck          # tsc for the frontend and for cli
+bun run typecheck          # bun check for the frontend and for cli
 bun run i18n:check         # locale key + placeholder parity (@lingual/i18n-check)
 cargo fmt                  # format Rust
 cargo clippy --all-targets -- -D warnings  # lint Rust (no warnings)

@@ -64,7 +64,7 @@ export async function runPack(argv: string[]): Promise<number> {
   const count = await writeZip(root, out, {
     prefix: id,
     include: includeInPackage,
-    level: values.store ? 0 : 6,
+    store: values.store,
   });
   const size = Bun.file(out).size;
   info(`\nPacked ${count} entries into ${out} (${formatBytes(size)})`);

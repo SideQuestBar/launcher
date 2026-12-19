@@ -64,7 +64,7 @@ Bypass once for WIP commits with `git commit --no-verify`.
 | `bun run prepare` | Regenerate `src-tauri/licenses.json` (auto-runs after `bun install`) |
 | `bun run lint` | Lint TypeScript / SolidJS (Biome, no fixes) |
 | `bun run lint:fix` | Lint and auto-fix with Biome |
-| `bun run typecheck` | TypeScript type-check of the frontend and `cli` (`tsc --noEmit`) |
+| `bun run typecheck` | TypeScript type-check of the frontend and `cli` (`bun check`) |
 | `bun run test:unit` | Run the Vitest suite (frontend) |
 | `bun run test:cli` | Run the `bun:test` suite of the side-launcher-cli CLI |
 | `bun run test:coverage` | Run tests with coverage |

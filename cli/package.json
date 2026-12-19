@@ -11,10 +11,7 @@
   "scripts": {
     "start": "bun run src/main.ts",
     "test": "bun test",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "bun check",
     "build": "bun run build.ts"
-  },
-  "dependencies": {
-    "fflate": "^0.8.3"
   }
 }

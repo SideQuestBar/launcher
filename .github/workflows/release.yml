@@ -96,6 +96,12 @@ jobs:
       - name: Build side-launcher-cli binaries
         run: bun run cli:build
 
+      # The linux-x64 binary is compiled ahead of time and trimmed, both
+      # experimental in Bun: run the command tests against it, not the source.
+      - name: Test the linux-x64 side-launcher-cli binary
+        working-directory: cli
+        run: SIDE_LAUNCHER_CLI_BIN="$PWD/$(ls dist/side-launcher-cli-*-linux-x64)" bun test test/cli.test.ts
+
       - name: Verify AppImage was produced
         run: |
           shopt -s nullglob
