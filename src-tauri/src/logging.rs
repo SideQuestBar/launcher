@@ -588,7 +588,7 @@ mod tests {
 
     fn set_mtime_days_ago(path: &Path, days: u64) {
         let t = SystemTime::now() - Duration::from_secs(days * 86_400);
-        filetime::set_file_mtime(path, filetime::FileTime::from_system_time(t)).unwrap();
+        std::fs::set_times(path, std::fs::FileTimes::new().set_modified(t)).unwrap();
     }
 
     #[test]

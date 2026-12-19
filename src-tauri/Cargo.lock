@@ -3424,7 +3424,6 @@ version = "1.0.1"
 dependencies = [
  "chrono",
  "fern",
- "filetime",
  "gethostname",
  "gilrs",
  "gtk",

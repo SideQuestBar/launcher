@@ -6,7 +6,6 @@ authors = ["Rafael Keramidas <raf@side-quest.bar>"]
 edition = "2021"
 license = "GPL-3.0-or-later"
 repository = "https://github.com/SideQuestBar/launcher"
-homepage = "https://github.com/SideQuestBar/launcher"
 keywords = ["launcher", "games", "tauri", "kiosk", "arcade"]
 categories = ["games"]
 readme = "../README.md"
@@ -71,9 +70,6 @@ inotify = { version = "0.11", default-features = false }
 tempfile = "3"
 # Serialise tests that mutate process-global state (`HOME`, `RUST_LOG`).
 serial_test = "4"
-# Set mtimes on fixture files for `logging::prune_old_logs` tests - the
-# stdlib has no portable way to fake an old mtime.
-filetime = "0.2"
 
 [profile.release]
 # Smaller, faster shipped AppImage. `strip` removes debug symbols the

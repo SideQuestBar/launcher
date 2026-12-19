@@ -28,6 +28,7 @@
   },
   "bundle": {
     "active": true,
+    "homepage": "https://github.com/SideQuestBar/launcher",
     "targets": ["appimage"],
     "createUpdaterArtifacts": true,
     "icon": [
