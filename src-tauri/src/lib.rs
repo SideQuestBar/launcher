@@ -428,6 +428,11 @@ pub fn run() {
         std::process::exit(code);
     }
 
+    // rustls is built with both ring (tauri-plugin-updater asks for it) and
+    // aws-lc-rs (rumqttc's), so it has no default provider of its own: pick
+    // one before the updater, remote management or MQTT over TLS need it.
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+
     // CLI args are parsed up-front so `--log-level` is honoured even if
     // anything that follows panics. The full logger plugin is wired into the
     // Tauri builder a few lines below; we peek the level/file from config

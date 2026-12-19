@@ -228,8 +228,8 @@ fn same_origin_redirects() -> reqwest::redirect::Policy {
 impl StationClient {
     pub fn new(cfg: &RemoteConfig) -> Result<Self, String> {
         // reqwest is built without a bundled crypto provider (same as
-        // tauri-plugin-updater); install ring unless something already did.
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        // tauri-plugin-updater); install aws-lc-rs unless something already did.
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
         let base = api_base(&cfg.url)?;
         if base.starts_with("http://") {

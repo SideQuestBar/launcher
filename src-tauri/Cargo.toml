@@ -51,14 +51,17 @@ gethostname = "1"
 # /usr/bin/kill per signal and surfaces real errno values.
 libc = "0.2"
 # Opt-in remote management (`remote:` in config.yaml). Blocking client on the
-# backend's std threads; same reqwest 0.13 / rustls+ring stack that
+# backend's std threads; same reqwest 0.13 / rustls stack that
 # tauri-plugin-updater already pulls in, so no second TLS implementation.
+# The crypto provider is aws-lc-rs, which rumqttc's `use-rustls` already
+# brings in (ring has no post-quantum key exchange and is deprecated in
+# rustls); `lib::run` installs it as the process default.
 reqwest = { version = "0.13", default-features = false, features = ["blocking", "json", "rustls-no-provider"] }
-rustls = { version = "0.23", default-features = false, features = ["ring"] }
-sha2 = "0.10"
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs"] }
+sha2 = "0.11"
 uuid = { version = "1", features = ["v4"] }
 # The toast helper window (toast.rs); the same GTK 3 bindings Tauri links.
-gtk = "0.18"
+gtk = "0.19"
 # Watches the games folder so new or changed packages load without a restart
 # (library_watch.rs).
 inotify = { version = "0.11", default-features = false }
@@ -67,7 +70,7 @@ inotify = { version = "0.11", default-features = false }
 # Tempfiles for `config::load_config` round-trip tests, etc.
 tempfile = "3"
 # Serialise tests that mutate process-global state (`HOME`, `RUST_LOG`).
-serial_test = "3"
+serial_test = "4"
 # Set mtimes on fixture files for `logging::prune_old_logs` tests - the
 # stdlib has no portable way to fake an old mtime.
 filetime = "0.2"
