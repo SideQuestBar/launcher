@@ -41,13 +41,10 @@ describe('packageImagePath', () => {
     expect(packageImagePath(ref)).toBeNull();
   });
 
-  it.each([
-    'notes.txt',
-    'manifest.yaml',
-    'map.avif',
-    'png',
-    'help/',
-  ])('refuses non-image file %j', (ref) => {
-    expect(packageImagePath(ref)).toBeNull();
-  });
+  it.each(['notes.txt', 'manifest.yaml', 'map.avif', 'png', 'help/'])(
+    'refuses non-image file %j',
+    (ref) => {
+      expect(packageImagePath(ref)).toBeNull();
+    },
+  );
 });

@@ -268,13 +268,7 @@ export interface GameStoppedPayload {
 }
 
 export type LauncherView =
-  | 'loading'
-  | 'main'
-  | 'settings'
-  | 'media'
-  | 'playing'
-  | 'easter-egg'
-  | 'account';
+  'loading' | 'main' | 'settings' | 'media' | 'playing' | 'easter-egg' | 'account';
 
 /** The player signed in on the station (`remote.player` on the backend). */
 export interface PlayerInfo {

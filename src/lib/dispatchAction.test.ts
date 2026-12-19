@@ -677,24 +677,20 @@ describe('launch-options picker', () => {
     expect(startLaunchOrCountdown).not.toHaveBeenCalled();
   });
 
-  it.each([
-    'lb',
-    'rb',
-    'x',
-    'y',
-    'home',
-    'nav_down',
-  ] as const)('%s is swallowed while open', (action) => {
-    const { ctx, actions, openSettingsAt } = makeCtx({
-      currentGame: multiOptionGame(),
-      state: { launchPickerOpen: true },
-    });
-    dispatchAction(action, 'pad', ctx);
-    expect(actions.navigateCategory).not.toHaveBeenCalled();
-    expect(actions.setView).not.toHaveBeenCalled();
-    expect(openSettingsAt).not.toHaveBeenCalled();
-    expect(actions.openLaunchPicker).not.toHaveBeenCalled();
-  });
+  it.each(['lb', 'rb', 'x', 'y', 'home', 'nav_down'] as const)(
+    '%s is swallowed while open',
+    (action) => {
+      const { ctx, actions, openSettingsAt } = makeCtx({
+        currentGame: multiOptionGame(),
+        state: { launchPickerOpen: true },
+      });
+      dispatchAction(action, 'pad', ctx);
+      expect(actions.navigateCategory).not.toHaveBeenCalled();
+      expect(actions.setView).not.toHaveBeenCalled();
+      expect(openSettingsAt).not.toHaveBeenCalled();
+      expect(actions.openLaunchPicker).not.toHaveBeenCalled();
+    },
+  );
 
   it('LB / RB switch the leaderboard period while open', () => {
     const { ctx } = makeCtx({

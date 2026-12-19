@@ -109,11 +109,11 @@ existing id or label, or a new label); restart the launcher afterwards.
 
 ## Exit codes
 
-| Code | Meaning |
-|---|---|
-| `0` | success, every package valid |
-| `1` | a package is invalid, or the command failed |
-| `2` | usage error |
+| Code | Meaning                                     |
+| ---- | ------------------------------------------- |
+| `0`  | success, every package valid                |
+| `1`  | a package is invalid, or the command failed |
+| `2`  | usage error                                 |
 
 ## Development
 

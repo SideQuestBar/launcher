@@ -66,7 +66,7 @@ export function cyclePeriod(
 ): LeaderboardPeriod | null {
   if (periods.length === 0) return current;
   const at = current === null ? 0 : periods.indexOf(current);
-  const from = at < 0 ? 0 : at;
+  const from = Math.max(at, 0);
   const step = dir === 'next' ? 1 : -1;
   return periods[(((from + step) % periods.length) + periods.length) % periods.length] ?? null;
 }

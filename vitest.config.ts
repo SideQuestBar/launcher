@@ -8,7 +8,7 @@ export default defineConfig({
   plugins: [solid()],
   resolve: {
     alias: {
-      '@': path.resolve(__dirname, './src'),
+      '@': path.resolve(import.meta.dirname, './src'),
     },
     conditions: ['development', 'browser'],
   },
@@ -19,7 +19,7 @@ export default defineConfig({
     setupFiles: ['./test-setup.ts'],
     deps: {
       optimizer: {
-        web: {
+        client: {
           include: ['solid-js'],
         },
       },
