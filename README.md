@@ -217,6 +217,7 @@ When MQTT is configured, the launcher publishes retained state, advertises avail
 | `gamestation/<machine_id>/cmd/slideshow` | (ignored) | Start the idle slideshow now (alias: `start_slideshow`); there is no force-off - any input on the cabinet dismisses it |
 | `gamestation/<machine_id>/cmd/easter_egg` | (ignored) | Trigger the easter-egg overlay |
 | `gamestation/<machine_id>/cmd/sync` | (ignored) | Run a SideQuest remote-management sync now (acks `remote disabled` when it is off) |
+| `gamestation/<machine_id>/cmd/upload_logs` | (ignored) | Send the launcher's log files to the SideQuest web platform (acks `remote disabled` when remote management is off) |
 | `gamestation/<machine_id>/cmd/restart` | (ignored) | Restart the launcher process |
 | `gamestation/<machine_id>/cmd/reboot` | (ignored) | Reboot the machine |
 | `gamestation/<machine_id>/cmd/shutdown` | (ignored) | Power off the machine |

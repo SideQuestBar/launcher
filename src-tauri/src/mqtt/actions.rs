@@ -224,6 +224,16 @@ pub(super) fn dispatch_action(
                 &publish_result,
             );
         }
+        "upload_logs" => {
+            use tauri::Manager;
+            let remote = app_handle
+                .try_state::<crate::AppState>()
+                .and_then(|s| s.remote.clone());
+            let (ok, message) = crate::remote::upload_logs_result(
+                remote.map(|r| r.upload_logs(request_id.clone())),
+            );
+            publish_result(ok, &message);
+        }
         "lock" | "lock_toggle" => {
             let new_locked = {
                 let mut lock = lock_or_recover(&shared.locked);

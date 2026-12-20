@@ -545,6 +545,25 @@ impl StationClient {
         check(resp).map(|_| ())
     }
 
+    /// `PUT /uploads/{sha256}` of bytes already in memory.
+    pub fn put_upload_bytes(&self, sha256: &str, data: Vec<u8>) -> Result<(), ApiError> {
+        let resp = self
+            .http
+            .put(self.url(&format!("uploads/{sha256}")))
+            .bearer_auth(&self.token)
+            .header(reqwest::header::CONTENT_TYPE, "application/octet-stream")
+            .timeout(TRANSFER_TIMEOUT)
+            .body(data)
+            .send()
+            .map_err(network)?;
+        check(resp).map(|_| ())
+    }
+
+    /// `POST /logs`: the launcher's log files, uploaded before.
+    pub fn post_logs(&self, report: &super::logs::LogsReport) -> Result<(), ApiError> {
+        self.post("logs", report).map(|_| ())
+    }
+
     pub fn post_screenshot(&self, shot: &ScreenshotUpload) -> Result<(), ApiError> {
         self.post("screenshots", shot).map(|_| ())
     }

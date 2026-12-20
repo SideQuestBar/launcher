@@ -31,6 +31,7 @@ pub mod apply;
 pub mod client;
 pub mod game_api;
 pub mod incidents;
+pub mod logs;
 pub mod metrics;
 pub mod model;
 pub mod outbox;
@@ -354,6 +355,10 @@ pub struct Remote {
     /// Without players: the store of save files (presets, new games, common
     /// saves), with its own upload queue. `None` when the client can't be built.
     saves: Option<Arc<saves::Saves>>,
+    /// Sends the log files (`cmd/upload_logs`); `None` when it can't be built.
+    logs_client: Option<StationClient>,
+    /// An upload of the log files is under way.
+    logs_busy: Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// What the player features need from the launcher at start.
@@ -456,6 +461,8 @@ impl Remote {
             incidents: Arc::clone(&incidents),
             players,
             saves,
+            logs_client: StationClient::new(&boot.cfg).ok(),
+            logs_busy: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         });
 
         let interval = match boot.cfg.sync_interval_mins {
@@ -548,6 +555,38 @@ impl Remote {
     /// Queues a sync. `false` when the remote thread isn't running.
     pub fn request_sync(&self) -> bool {
         self.send(Command::Sync)
+    }
+
+    /// Sends the launcher's log files to the platform in the background
+    /// (`cmd/upload_logs`). Returns how many there are, or why it can't.
+    pub fn upload_logs(&self, request_id: Option<String>) -> Result<usize, &'static str> {
+        let client = self
+            .logs_client
+            .clone()
+            .ok_or("remote client unavailable")?;
+        let files = crate::logging::log_files();
+        if files.is_empty() {
+            return Err("no log files");
+        }
+        if self.logs_busy.swap(true, Ordering::SeqCst) {
+            return Err("already sending the logs");
+        }
+        let count = files.len().min(logs::MAX_FILES);
+        let busy = Arc::clone(&self.logs_busy);
+        let spawned = std::thread::Builder::new()
+            .name("remote-logs".into())
+            .spawn(move || {
+                match logs::upload(&client, files, request_id) {
+                    Ok(n) => log::info!("remote: sent {n} log file(s)"),
+                    Err(e) => log::warn!("remote: sending the log files failed: {e}"),
+                }
+                busy.store(false, Ordering::SeqCst);
+            });
+        if spawned.is_err() {
+            self.logs_busy.store(false, Ordering::SeqCst);
+            return Err("cannot start the upload");
+        }
+        Ok(count)
     }
 
     /// The library was reloaded ([`LibraryStore::on_change`]).
@@ -1167,6 +1206,15 @@ pub fn request_screenshot(app: &tauri::AppHandle) {
     });
 }
 
+/// The ack of `cmd/upload_logs`: `None` when remote management is off.
+pub(crate) fn upload_logs_result(started: Option<Result<usize, &str>>) -> (bool, String) {
+    match started {
+        None => (false, "remote disabled".into()),
+        Some(Ok(n)) => (true, format!("sending {n} log file(s)")),
+        Some(Err(e)) => (false, e.into()),
+    }
+}
+
 /// `cmd/sync` over MQTT. `request` is `None` when remote management is off;
 /// otherwise it queues a sync and reports whether the remote thread took it.
 pub(crate) fn run_sync_action(
@@ -1450,6 +1498,19 @@ mod tests {
         assert_eq!(
             p.launch_options[1].save,
             Some(SaveStart::Preset("/games/ico.preview/presets/all".into()))
+        );
+    }
+
+    #[test]
+    fn upload_logs_acks_by_remote_state() {
+        assert_eq!(upload_logs_result(None), (false, "remote disabled".into()));
+        assert_eq!(
+            upload_logs_result(Some(Ok(3))),
+            (true, "sending 3 log file(s)".into())
+        );
+        assert_eq!(
+            upload_logs_result(Some(Err("already sending the logs"))),
+            (false, "already sending the logs".into())
         );
     }
 

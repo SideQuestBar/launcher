@@ -30,11 +30,15 @@
 use log::LevelFilter;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
+use std::sync::OnceLock;
 use std::time::{Duration, SystemTime};
 use tauri_plugin_log::{Target, TargetKind, TimezoneStrategy};
 
 const DEFAULT_LOG_FILENAME: &str = "sidequest-launcher";
 const DEFAULT_RETENTION_DAYS: u32 = 7;
+
+/// Where [`build_plugin`] writes the log files: their directory and base stem.
+static LOG_LOCATION: OnceLock<(PathBuf, String)> = OnceLock::new();
 
 /// Everything in this module runs *before* `tauri-plugin-log` installs the
 /// `log` facade, so `log::warn!()` here would go nowhere. Startup
@@ -275,6 +279,34 @@ pub fn prune_old_logs(dir: &Path, base_stem: &str, retention_days: u32) {
     }
 }
 
+/// The log files this launcher wrote that retention still keeps, the current
+/// one included (remote management sends them when an admin asks). Empty
+/// before [`build_plugin`] ran.
+pub fn log_files() -> Vec<PathBuf> {
+    LOG_LOCATION
+        .get()
+        .map(|(dir, stem)| launcher_logs_in(dir, stem))
+        .unwrap_or_default()
+}
+
+fn launcher_logs_in(dir: &Path, base_stem: &str) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut files: Vec<PathBuf> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.is_file()
+                && p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| is_launcher_log_name(n, base_stem))
+        })
+        .collect();
+    files.sort();
+    files
+}
+
 /// Build a configured `tauri-plugin-log` builder. The plugin's `Builder`
 /// owns both the stderr sink (so logs show up in `bun run tauri dev` and
 /// `journalctl --user`) and the file sink (so cabinet operators can read
@@ -307,6 +339,7 @@ pub fn build_plugin(
     let log_path = resolve_log_file(cli, config_file, app_data_dir);
     let (log_dir, timestamped_stem, base_stem) = timestamp_log_target(&log_path, app_data_dir);
     let _ = std::fs::create_dir_all(&log_dir);
+    let _ = LOG_LOCATION.set((log_dir.clone(), base_stem.clone()));
 
     // Prune BEFORE the plugin opens the new log file so the file we're
     // about to write isn't a candidate for deletion (same-second launches
@@ -677,5 +710,33 @@ mod tests {
             "sidequest-launcher",
             7,
         );
+    }
+
+    #[test]
+    fn launcher_logs_in_lists_only_the_launchers_files() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in [
+            "sidequest-launcher-20261220-101500.log",
+            "sidequest-launcher-20261219-090000.log",
+            "sidequest-launcher.log",
+            "sidequest-launcher-notes.log",
+            "other.log",
+        ] {
+            std::fs::write(dir.path().join(name), "x").unwrap();
+        }
+        std::fs::create_dir(dir.path().join("sidequest-launcher-20261218-090000.log")).unwrap();
+        let names: Vec<String> = launcher_logs_in(dir.path(), "sidequest-launcher")
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "sidequest-launcher-20261219-090000.log",
+                "sidequest-launcher-20261220-101500.log",
+                "sidequest-launcher.log",
+            ]
+        );
+        assert!(launcher_logs_in(&dir.path().join("missing"), "x").is_empty());
     }
 }
