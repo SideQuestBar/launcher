@@ -142,6 +142,7 @@
     "newGuestHint": "Commence du début. La progression n'est gardée que si tu es connecté.",
     "sharedHint": "Reprends là où la dernière personne s'est arrêtée. Tout le monde joue sur cette partie.",
     "presetHint": "Démarre à chaque fois d'une sauvegarde préparée. La progression n'est pas gardée.",
+    "commonHint": "Reprend une sauvegarde préparée là où la dernière personne s'est arrêtée. Tout le monde joue sur cette partie.",
     "signInRequired": "Connexion requise",
     "signInForLeaderboard": "Connecte-toi pour le classement",
     "signInSuggested": "Connexion conseillée"

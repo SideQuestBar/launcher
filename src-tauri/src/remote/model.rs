@@ -238,6 +238,10 @@ impl RemotePaths {
     pub fn mounted_save(&self) -> PathBuf {
         self.dir.join("mounted-save.json")
     }
+    /// The station's copies of the games' common saves ([`super::saves`]).
+    pub fn common_saves_dir(&self) -> PathBuf {
+        self.dir.join("common-saves")
+    }
     /// The station's own save files, set aside while a player's are in
     /// place ([`super::saves`]).
     pub fn guest_saves_dir(&self) -> PathBuf {

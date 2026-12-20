@@ -142,6 +142,7 @@
     "newGuestHint": "Starts from the beginning. Progress is only kept when you are signed in.",
     "sharedHint": "Pick up where the last player stopped. Everybody plays on this one.",
     "presetHint": "Starts from a prepared save every time. Progress isn't kept.",
+    "commonHint": "Continues a prepared save where the last player stopped. Everybody plays on this one.",
     "signInRequired": "Sign-in required",
     "signInForLeaderboard": "Sign in to get on the leaderboard",
     "signInSuggested": "Sign-in recommended"

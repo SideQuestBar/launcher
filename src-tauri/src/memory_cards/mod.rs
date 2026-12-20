@@ -356,6 +356,12 @@ fn prepare_save_files(
     let source = match &option.save {
         Some(SaveStart::Shared) => return Ok(()),
         Some(SaveStart::Preset(folder)) => FileSource::Preset(folder),
+        // A preview keeps nothing (mark_previews makes it a plain preset).
+        Some(SaveStart::Common { folder, .. }) if game.preview => FileSource::Preset(folder),
+        Some(SaveStart::Common { folder, key }) => FileSource::Common {
+            preset: folder,
+            key,
+        },
         Some(SaveStart::New) => FileSource::New,
         None | Some(SaveStart::Own) if keeps => FileSource::Own,
         Some(SaveStart::Own) if players.as_ref().is_some_and(|p| p.config().cloud_saves) => {
@@ -395,7 +401,9 @@ fn prepare_save_files(
         .launch_options
         .iter()
         .filter_map(|o| match &o.save {
-            Some(SaveStart::Preset(folder)) => Some(folder.clone()),
+            Some(SaveStart::Preset(folder) | SaveStart::Common { folder, .. }) => {
+                Some(folder.clone())
+            }
             _ => None,
         })
         .collect();

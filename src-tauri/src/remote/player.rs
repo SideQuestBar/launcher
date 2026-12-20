@@ -248,6 +248,7 @@ impl Players {
             personal_games,
         );
         uploads.set_versions(saves.clone());
+        saves.set_client(client.clone());
         Arc::new(Self {
             cfg,
             paths,

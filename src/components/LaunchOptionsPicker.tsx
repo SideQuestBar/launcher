@@ -42,6 +42,7 @@ function saveHint(tile: LaunchTile, signedIn: boolean): string | null {
     return signedIn ? t('launchOptions.newHint') : t('launchOptions.newGuestHint');
   if (tile.option.save === 'shared') return t('launchOptions.sharedHint');
   if (tile.option.save === 'preset') return t('launchOptions.presetHint');
+  if (tile.option.save === 'common') return t('launchOptions.commonHint');
   return null;
 }
 

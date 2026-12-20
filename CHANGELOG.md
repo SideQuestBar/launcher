@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Common saves** - a launch option with a prepared save (`preset`) and `keepProgress: true` keeps the progress for the next player: guests and signed-in players alike continue the game's common save of that preset, where the last player stopped, on every station managed by the SideQuest platform (on a station without remote management it stays on that station).
+
 ## [1.0.1] - 2026-12-18
 
 ### Added

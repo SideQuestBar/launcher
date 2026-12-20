@@ -34,9 +34,10 @@ export type LaunchOption = Launcher & {
   personalSave: boolean;
   /**
    * Where progress starts in a game with saved progression; null = the
-   * player's own save when signed in, the station's otherwise.
+   * player's own save when signed in, the station's otherwise. `common`: a
+   * preset with `keepProgress`, the game's common save for everybody.
    */
-  save?: 'own' | 'new' | 'shared' | 'preset' | null;
+  save?: 'own' | 'new' | 'shared' | 'preset' | 'common' | null;
   /** Id of the SideQuest platform leaderboard shown next to this option. */
   leaderboard?: string | null;
   /** Whether a guest is asked to sign in first (`signIn`); absent = `optional`. */

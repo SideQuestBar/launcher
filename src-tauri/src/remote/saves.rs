@@ -51,6 +51,15 @@
 //!
 //! Downloads run without holding the lock; the folder is only replaced if
 //! nothing touched the slot meanwhile.
+//!
+//! ## Common saves
+//!
+//! A prepared save with `keepProgress` is nobody's: one per game and preset,
+//! on every station ([`common`]). It is put in place and collected like a
+//! player's save files - copied, never linked - and queued for upload
+//! (`PUT /common-saves/{slug}`) when it changed.
+
+mod common;
 
 use super::client::{ApiError, StationClient, MAX_UPLOAD_BYTES};
 use super::model::{
@@ -62,10 +71,11 @@ use super::uploads::{SaveFile, SaveUpload, SaveVersions, Uploads};
 use crate::memory_cards::{is_valid_card_name, Emulator, MemoryCards, PERSONAL_SLOTS};
 use crate::save_files::{self, Matcher, OffLimits};
 use crate::util::lock_or_recover;
+pub use common::{encode_preset, is_valid_preset_key};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime};
 
 /// Server-side bound on the files of one save.
@@ -323,6 +333,10 @@ struct ActiveSave {
     /// For save files: where they are in place.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     files: Option<FileMount>,
+    /// For a common save (no player): its preset. Missing in records of
+    /// older launchers, which never mounted one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    common: Option<String>,
 }
 
 /// How far exchanging the station's save files for the player's got. On disk
@@ -384,6 +398,9 @@ pub struct Saves {
     active: Mutex<Option<ActiveSave>>,
     /// Player whose folders must stay (signed in right now).
     signed_in: Mutex<Option<String>>,
+    /// The platform, for common saves; unset without remote management
+    /// (they then stay on the station).
+    client: OnceLock<StationClient>,
 }
 
 fn is_valid_slot(slot: u8) -> bool {
@@ -400,6 +417,10 @@ pub enum FileSource<'a> {
     New,
     /// This folder's files. Never kept.
     Preset(&'a Path),
+    /// The game's common save of this preset (`key`): the station's copy of
+    /// its newest version, or `preset`'s files when there is none. Kept for
+    /// the next player, whoever plays.
+    Common { preset: &'a Path, key: &'a str },
 }
 
 impl Saves {
@@ -420,7 +441,13 @@ impl Saves {
             known: Mutex::new(HashSet::new()),
             active: Mutex::new(None),
             signed_in: Mutex::new(None),
+            client: OnceLock::new(),
         })
+    }
+
+    /// Common saves are synced with the platform through `client`.
+    pub fn set_client(&self, client: StationClient) {
+        let _ = self.client.set(client);
     }
 
     /// The installed games that keep a player's progress, after the library
@@ -648,7 +675,9 @@ impl Saves {
                     }
                 }
             };
-            let incoming = fetch(client, token, &dir, save, &local, kind)?;
+            let incoming = fetch(&dir, &save.files, &local, kind, &|sha, dest| {
+                client.fetch_player_blob(token, sha, dest)
+            })?;
             let _guard = lock_or_recover(&self.lock);
             let mut state = self.load_state(player_id);
             let untouched = !self.in_use(player_id, game, slot)
@@ -662,7 +691,7 @@ impl Saves {
                 discard(&incoming);
                 return Err("the player signed out".into());
             }
-            commit(&dir, &incoming, save, &local)?;
+            commit(&dir, &incoming, &save.files, &local)?;
             state.set(game, slot, Some(save.version), remote_hashes(save));
             self.store_and_mark(&state, player_id, game, slot);
             return Ok(());
@@ -778,6 +807,7 @@ impl Saves {
             emulator: emulator.as_str().to_string(),
             baseline,
             files: None,
+            common: None,
         };
         // On disk before the emulator can write a single byte to the slot.
         self.write_mount(&active)?;
@@ -806,7 +836,13 @@ impl Saves {
             return Err("invalid game".into());
         }
         let slot = 1;
-        let owner = owner.filter(|_| !matches!(source, FileSource::Preset(_)));
+        let owner = owner.filter(|_| matches!(source, FileSource::Own | FileSource::New));
+        if let FileSource::Common { key, .. } = source {
+            if !is_valid_preset_key(key) {
+                return Err("invalid preset".into());
+            }
+            self.ensure_common(game, key);
+        }
         if let Some((client, owner)) = &owner {
             if !is_valid_player_id(owner.player_id) {
                 return Err("invalid player".into());
@@ -823,6 +859,14 @@ impl Saves {
             (FileSource::Own, None) => return Err("nobody is signed in".into()),
             (FileSource::New, _) => None,
             (FileSource::Preset(folder), _) => Some(folder.to_path_buf()),
+            (FileSource::Common { preset, key }, _) => {
+                let copy = self.common_copy(game, key);
+                Some(if copy.is_dir() {
+                    copy
+                } else {
+                    preset.to_path_buf()
+                })
+            }
         };
         let stored = match &dir {
             Some(dir) => snapshot_tree(dir).map_err(|e| format!("{}: {e}", dir.display()))?,
@@ -840,7 +884,12 @@ impl Saves {
             .into_iter()
             .filter(|(rel, _)| matcher.matches(rel) && !target.off_limits.covers(&root.join(rel)))
             .collect();
-        if let (FileSource::Preset(folder), true) = (source, baseline.is_empty()) {
+        let from_package = match source {
+            FileSource::Preset(folder) => Some(folder),
+            FileSource::Common { preset, .. } if dir.as_deref() == Some(preset) => Some(preset),
+            _ => None,
+        };
+        if let (Some(folder), true) = (from_package, baseline.is_empty()) {
             return Err(format!(
                 "the preset {} has no file the save rules include",
                 folder.display()
@@ -862,6 +911,10 @@ impl Saves {
                 off_limits: target.off_limits.clone(),
                 phase: Phase::Stashing,
             }),
+            common: match source {
+                FileSource::Common { key, .. } => Some(key.to_string()),
+                _ => None,
+            },
         };
         self.write_mount(&active)?;
         let stash = self.paths.guest_saves_dir();
@@ -957,7 +1010,9 @@ impl Saves {
         let matcher = Matcher::parse(&mount.rules)?;
         let mut phase = mount.phase;
         if phase == Phase::Mounted {
-            if !active.player_id.is_empty() {
+            if let Some(key) = active.common.clone() {
+                self.collect_common(active, &key, &mount, &matcher, recovered)?;
+            } else if !active.player_id.is_empty() {
                 self.collect_files(active, &mount, &matcher, recovered)?;
             }
             phase = Phase::Clearing;
@@ -1208,11 +1263,16 @@ impl Saves {
                 log::warn!("cannot restore the emulator's memory-card folder: {e}");
             }
         }
-        // Save files nobody owns (a preset, a guest's new game) have no player.
+        // Save files nobody owns (a preset, a guest's new game, a common
+        // save) have no player.
         let ownerless = active.files.is_some() && active.player_id.is_empty();
         if !(ownerless || is_valid_player_id(&active.player_id))
             || !crate::games::is_valid_game_id(&active.game)
             || !is_valid_slot(active.slot)
+            || active
+                .common
+                .as_deref()
+                .is_some_and(|k| !is_valid_preset_key(k))
         {
             log::warn!("remote: ignoring an invalid mounted-save record");
             self.clear_mount();
@@ -1233,8 +1293,10 @@ impl Saves {
 }
 
 impl Saves {
-    /// Download folders a crash left behind (`<game>/.<slot>.incoming-…`).
+    /// Download folders a crash left behind (`<game>/.<slot>.incoming-…`,
+    /// and the same next to the copies of common saves).
     fn remove_stale_downloads(&self) {
+        self.remove_stale_common_downloads();
         let Ok(players) = std::fs::read_dir(self.paths.players_dir()) else {
             return;
         };
@@ -1290,6 +1352,14 @@ impl SaveVersions for Saves {
         let mut state = self.load_state(player_id);
         state.entry(game, slot).version = Some(version);
         self.store_state(player_id, &state);
+    }
+
+    fn common_version(&self, game: &str, preset: &str) -> Option<u64> {
+        self.common_record_version(game, preset)
+    }
+
+    fn common_uploaded(&self, game: &str, preset: &str, version: u64) {
+        self.common_record_uploaded(game, preset, version);
     }
 
     fn sweep(&self) {
@@ -1389,20 +1459,22 @@ impl Saves {
     }
 }
 
-/// Downloads the files of `save` that differ from `local` (the cards in
+/// Downloads one file of a save (sha256, destination).
+type Download<'a> = &'a dyn Fn(&str, &Path) -> Result<(), ApiError>;
+
+/// Downloads the `files` of a save that differ from `local` (the files in
 /// `dir`) into a fresh folder next to `dir`, which isn't touched.
 fn fetch(
-    client: &StationClient,
-    token: &str,
     dir: &Path,
-    save: &RemoteSave,
+    files: &[SaveFile],
     local: &Snapshot,
     kind: SaveKind,
+    download: Download<'_>,
 ) -> Result<PathBuf, String> {
-    if save.files.len() > kind.max_files() {
-        return Err(format!("the save has {} files", save.files.len()));
+    if files.len() > kind.max_files() {
+        return Err(format!("the save has {} files", files.len()));
     }
-    for f in &save.files {
+    for f in files {
         if !kind.accepts(&f.name) || !is_valid_sha256(&f.sha256) {
             return Err(format!("the save has an invalid file entry '{}'", f.name));
         }
@@ -1417,7 +1489,7 @@ fn fetch(
     };
     std::fs::create_dir_all(&incoming).map_err(io_err("cannot create", &incoming))?;
     let fetched = (|| {
-        for f in &save.files {
+        for f in files {
             if local.get(&f.name).is_some_and(|(sha, _)| sha == &f.sha256) {
                 continue;
             }
@@ -1425,9 +1497,7 @@ fn fetch(
             if let Some(parent) = target.parent() {
                 std::fs::create_dir_all(parent).map_err(io_err("cannot create", parent))?;
             }
-            client
-                .fetch_player_blob(token, &f.sha256, &target)
-                .map_err(|e| format!("{}: {e}", f.name))?;
+            download(&f.sha256, &target).map_err(|e| format!("{}: {e}", f.name))?;
             let got = sha256_file(&target).map_err(io_err("cannot read", &target))?;
             if got != f.sha256 {
                 return Err(format!("{} failed its SHA-256 check", f.name));
@@ -1444,12 +1514,12 @@ fn fetch(
     }
 }
 
-/// Makes `dir` (holding `local`) hold `save`: the files fetched into
+/// Makes `dir` (holding `local`) hold `files`: the files fetched into
 /// `incoming` replace theirs, the unchanged ones stay.
-fn commit(dir: &Path, incoming: &Path, save: &RemoteSave, local: &Snapshot) -> Result<(), String> {
+fn commit(dir: &Path, incoming: &Path, files: &[SaveFile], local: &Snapshot) -> Result<(), String> {
     std::fs::create_dir_all(dir).map_err(io_err("cannot create", dir))?;
     for name in local.keys() {
-        if !save.files.iter().any(|f| &f.name == name) {
+        if !files.iter().any(|f| &f.name == name) {
             let p = dir.join(name);
             std::fs::remove_file(&p).map_err(io_err("cannot remove", &p))?;
         }

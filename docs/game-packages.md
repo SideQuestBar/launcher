@@ -218,6 +218,7 @@ Every entry has these common fields plus the fields of its `type`:
 | `description` | text | when there are several options | One or two sentences explaining the option. |
 | `save` | `own`, `new` or `shared` | no | Where progress starts, in a game with [`saves`](#saved-progression-saves). See [New game, shared game, presets](#new-game-shared-game-presets). |
 | `preset` | text (folder) | no | Starts from the save in this folder of the package, instead of `save`. |
+| `keepProgress` | `true` or `false` | no | With `preset`: keeps the progress as the game's **common save** of that preset, for the next player on every cabinet. Default `false`. See [New game, shared game, presets](#new-game-shared-game-presets). |
 | `leaderboard` | text (id) | no | A SideQuest leaderboard shown next to this option. See [Leaderboards](#leaderboards). |
 | `signIn` | `required`, `suggested` or `optional` | no | Whether a guest is asked to sign in before playing. Defaults to `suggested` with a `leaderboard`, `optional` otherwise. See [Asking players to sign in](#asking-players-to-sign-in). |
 
@@ -465,6 +466,12 @@ launchers:
     label: Everything unlocked
     description: A 100 % save - try any level.
     preset: saves/complete          # saves/complete/Saves/slot1.sav, …
+  - type: steam
+    appId: 504230
+    label: Chapter 3, together
+    description: Everybody continues the same game.
+    preset: saves/chapter-3
+    keepProgress: true
 ```
 
 | Option | Starts from | What happens to the progress |
@@ -473,14 +480,22 @@ launchers:
 | `save: new` | Nothing, like a fresh install. | Becomes the signed-in player's save, once the game has saved something; their earlier save stays in the history on their profile. A guest's is thrown away. |
 | `save: shared` | The cabinet's own files, whoever plays. | Stays on the cabinet for the next player. |
 | `preset: <folder>` | The save in that folder, fresh every time. Also works on cabinets without player sign-in. | Thrown away. |
+| `preset: <folder>` with `keepProgress: true` | The game's common save of that preset: where the last player stopped, on any cabinet. The save in the folder the first time, and again after a reset on the SideQuest platform. The same for guests and signed-in players. | Kept for the next player, on every cabinet (never anybody's own save). On a cabinet without remote management it stays on that cabinet. |
 | neither | The player's save when signed in, otherwise the cabinet's files. | As `own` or `shared`. |
 
 - The preset folder stands for the save **folder**: put the files in it under the same paths
   (`Saves/slot1.sav` for the rule `Saves/`). Files the rules don't include are ignored, and a
   preset without any fitting file doesn't start.
+- A **common save** (`keepProgress: true`) is one per game and preset folder. When the game ends,
+  the files that changed are uploaded and the next launch on any cabinet continues from them; a
+  signed-in player's own save is never touched by it. A cabinet that can't reach the platform
+  starts on its own copy (or the preset) and uploads later: the newest upload wins, and the
+  platform keeps the versions it replaces so the game's maintainers can restore one. The limits
+  of a player's save apply. Previews of a draft play it like a plain preset and keep nothing.
+- `keepProgress` without `preset` is ignored (with a warning).
 - `own`, `new` and `shared` need no `label` or `description`: the launcher has its own, in the
   player's language.
-- Without `saves`, `save` and `preset` are ignored. For a PlayStation game without `saves` there
+- Without `saves`, `save`, `preset` and `keepProgress` are ignored. For a PlayStation game without `saves` there
   are [preset memory cards](#memory-cards).
 
 ---

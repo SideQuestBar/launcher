@@ -532,6 +532,7 @@ function validateLaunchOption(
     'description',
     'save',
     'preset',
+    'keepProgress',
     'leaderboard',
     'signIn',
     ...spec.required,
@@ -635,7 +636,11 @@ function hasMemoryCards(folder: string): boolean {
   }
 }
 
-/** `save` of a launch option; `preset` is the fourth way to start. */
+/**
+ * `save` of a launch option; `preset` is the fourth way to start, and with
+ * `keepProgress: true` the game's common save of that preset (one for
+ * everybody, kept for the next player).
+ */
 const SAVE_STARTS = ['own', 'new', 'shared'];
 
 /** Mirrors `save_start` in games.rs, and looks into the presets. */
@@ -645,8 +650,12 @@ function validateSaveStarts(launchers: unknown, rules: string[] | null, report: 
     if (!isPlainObject(opt) || opt.type === PERSONAL_SAVE_TYPE) continue;
     const preset = typeof opt.preset === 'string' && opt.preset.trim() ? opt.preset : null;
     const save = typeof opt.save === 'string' && opt.save.trim() ? opt.save.trim() : null;
-    if (!preset && !save) continue;
     const warn = (text: string) => report.warnings.push(`launchers[${i + 1}]: ${text}`);
+    const keep = opt.keepProgress;
+    if (keep !== undefined && keep !== null && typeof keep !== 'boolean')
+      warn("'keepProgress' must be true or false - ignored");
+    else if (keep === true && !preset) warn("'keepProgress' is ignored without 'preset'");
+    if (!preset && !save) continue;
     if (save && !SAVE_STARTS.includes(save))
       warn(`unknown 'save: ${save}' (${SAVE_STARTS.join(', ')}) - ignored`);
     if (save && preset) warn("'save' is ignored next to 'preset'");

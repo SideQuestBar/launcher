@@ -125,7 +125,8 @@ commands.rs                   launch_game() → game.launch_options[option]
   ↓                           → game_process.launch_exclusive: one launch at a
   ↓                             time (screen and MQTT alike) - running check,
   ↓                             memory_cards::prepare_launch (shared / preset /
-  ↓                             personal slot), game_process.launch(...)
+  ↓                             personal slot; save files: own / new / preset /
+  ↓                             common save), game_process.launch(...)
   ↓
 game_process/launchers.rs     spawn process, monitor stdout/stderr
   ↓ emit

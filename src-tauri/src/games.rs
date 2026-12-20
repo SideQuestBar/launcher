@@ -142,6 +142,10 @@ struct LaunchOptionManifest {
     /// A folder of the package with a save to start from.
     #[serde(default)]
     preset: Option<String>,
+    /// With `preset`: play on the game's common save of that preset instead
+    /// of a fresh copy. Any YAML value, so a malformed one only costs the choice.
+    #[serde(default, rename = "keepProgress")]
+    keep_progress: Option<serde_norway::Value>,
     /// Id of a SideQuest platform leaderboard. Any YAML value is accepted
     /// here so a malformed one only drops the leaderboard, not the game.
     #[serde(default)]
@@ -316,7 +320,8 @@ pub fn load_game(dir: &Path) -> Result<LoadedGame, String> {
             });
             continue;
         }
-        let save = save_start(opt.save, opt.preset, dir, n, &mut warnings)
+        let keep_progress = keep_progress(opt.keep_progress, n, &mut warnings);
+        let save = save_start(opt.save, opt.preset, keep_progress, dir, n, &mut warnings)
             .map_err(|e| format!("'{id}': launchers[{n}]: {e}"))?;
         let launcher = Launcher::deserialize(serde_norway::Value::Mapping(opt.launcher))
             .map_err(|e| format!("'{id}': launchers[{n}]: {e}"))?;
@@ -465,11 +470,47 @@ pub fn load_game(dir: &Path) -> Result<LoadedGame, String> {
     Ok(LoadedGame { game, warnings })
 }
 
-/// A launch option's `save` / `preset`. A preset outside the package is an
-/// error like any other path; a word we don't know only costs the choice.
+/// `keepProgress`: `true` or `false`; anything else is ignored.
+fn keep_progress(raw: Option<serde_norway::Value>, n: usize, warnings: &mut Vec<String>) -> bool {
+    match raw {
+        None | Some(serde_norway::Value::Null) => false,
+        Some(serde_norway::Value::Bool(keep)) => keep,
+        Some(_) => {
+            warnings.push(format!(
+                "launchers[{n}]: `keepProgress` must be true or false - ignored"
+            ));
+            false
+        }
+    }
+}
+
+/// The name of a preset on the wire (its common save): the folder as the
+/// manifest writes it, normalised like the platform's `normalizePackagePath`
+/// (`\` becomes `/`, empty and `.` segments are dropped), so
+/// `./save-presets//all/` is `save-presets/all`. `None` for anything that
+/// isn't a folder inside the package.
+pub fn preset_key(raw: &str) -> Option<String> {
+    let replaced = raw.replace('\\', "/");
+    if replaced.starts_with('/') || replaced.starts_with('~') || replaced.contains('\0') {
+        return None;
+    }
+    let segments: Vec<&str> = replaced
+        .split('/')
+        .filter(|s| !s.is_empty() && *s != ".")
+        .collect();
+    if segments.is_empty() || segments.contains(&"..") {
+        return None;
+    }
+    Some(segments.join("/"))
+}
+
+/// A launch option's `save` / `preset` / `keepProgress`. A preset outside the
+/// package is an error like any other path; a word we don't know only costs
+/// the choice.
 fn save_start(
     save: Option<String>,
     preset: Option<String>,
+    keep_progress: bool,
     dir: &Path,
     n: usize,
     warnings: &mut Vec<String>,
@@ -480,14 +521,22 @@ fn save_start(
                 "launchers[{n}]: `save` is ignored next to `preset`"
             ));
         }
-        if package_relative("preset", &raw)?.as_os_str().is_empty() {
+        let key = preset_key(&raw);
+        if package_relative("preset", &raw)?.as_os_str().is_empty() || key.is_none() {
             return Err(format!(
                 "`preset: {raw}` must be a folder inside the package"
             ));
         }
-        return Ok(Some(SaveStart::Preset(join_in_package(
-            dir, "preset", &raw,
-        )?)));
+        let folder = join_in_package(dir, "preset", &raw)?;
+        return Ok(Some(match key {
+            Some(key) if keep_progress => SaveStart::Common { folder, key },
+            _ => SaveStart::Preset(folder),
+        }));
+    }
+    if keep_progress {
+        warnings.push(format!(
+            "launchers[{n}]: `keepProgress` is ignored without `preset`"
+        ));
     }
     Ok(match non_blank(save).as_deref().map(str::trim) {
         None => None,
@@ -1702,6 +1751,85 @@ launchers:
                 format!("{}{saves}", option(&format!("    preset: {bad}\n")))
             )
             .is_err());
+        }
+    }
+
+    #[test]
+    fn a_preset_keeps_progress_as_a_common_save_only_with_keep_progress() {
+        let root = TempDir::new().unwrap();
+        let option = |extra: &str| format!("  - type: steam\n    appId: 1\n{extra}");
+        let saves = "saves:\n  folder: ~/x\n  files: ['*']\n";
+        let all = [
+            option("    preset: ./saves//complete/\n    keepProgress: true\n"),
+            option("    preset: saves/complete\n    keepProgress: false\n"),
+            option("    keepProgress: true\n"),
+            option("    save: new\n    keepProgress: true\n"),
+            option("    preset: saves/complete\n    keepProgress: often\n"),
+        ]
+        .concat();
+        let dir = package(&root, "a", &format!("{PS2}{all}{saves}"));
+        let loaded = load_game(&dir).unwrap();
+        let starts: Vec<_> = loaded
+            .game
+            .launch_options
+            .iter()
+            .map(|o| o.save.clone())
+            .collect();
+        let folder = dir.join("saves/complete");
+        assert_eq!(
+            starts,
+            [
+                Some(SaveStart::Common {
+                    folder: folder.clone(),
+                    key: "saves/complete".into(),
+                }),
+                Some(SaveStart::Preset(folder.clone())),
+                None,
+                Some(SaveStart::New),
+                Some(SaveStart::Preset(folder)),
+            ]
+        );
+        let ignored: Vec<_> = loaded
+            .warnings
+            .iter()
+            .filter(|w| w.contains("`keepProgress` is ignored without `preset`"))
+            .collect();
+        assert_eq!(ignored.len(), 2, "{:?}", loaded.warnings);
+        assert!(loaded
+            .warnings
+            .iter()
+            .any(|w| w.contains("launchers[5]") && w.contains("true or false")));
+        let v = serde_json::to_value(&loaded.game.launch_options).unwrap();
+        assert_eq!(v[0]["save"], "common");
+        // A common save is nobody's progress.
+        let only = package(
+            &root,
+            "b",
+            &format!(
+                "{PS2}{}{saves}",
+                option("    preset: saves/complete\n    keepProgress: true\n")
+            ),
+        );
+        assert!(!load_game(&only).unwrap().game.saved_progress);
+        // Without `saves` there is no common save either.
+        let bare = package(&root, "c", &format!("{PS2}{all}"));
+        let loaded = load_game(&bare).unwrap();
+        assert!(loaded.game.launch_options.iter().all(|o| o.save.is_none()));
+    }
+
+    #[test]
+    fn preset_keys_are_normalised_like_the_platform_does() {
+        for (raw, key) in [
+            ("save-presets/chapter-3", "save-presets/chapter-3"),
+            ("./save-presets//all/", "save-presets/all"),
+            ("save-presets\\all\\", "save-presets/all"),
+            ("a/./b", "a/b"),
+            ("complete", "complete"),
+        ] {
+            assert_eq!(preset_key(raw).as_deref(), Some(key), "{raw}");
+        }
+        for bad in ["", ".", "./", "/etc", "~/x", "a/../b", "..", "a\0b"] {
+            assert_eq!(preset_key(bad), None, "{bad}");
         }
     }
 

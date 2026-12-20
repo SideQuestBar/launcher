@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Screenshots and memory cards on their way to the platform.
+//! Screenshots, memory cards and common saves on their way to the platform.
 //!
 //! A job is queued in `<appdata>/remote/uploads.jsonl` together with a
 //! content-addressed copy of every file it references
@@ -7,7 +7,7 @@
 //! exactly what existed when the job was queued, whatever happens to the
 //! original afterwards. The `remote-uploads` thread sends the files
 //! (`HEAD`/`PUT /uploads/{sha256}`) and then the record (`POST /screenshots`,
-//! `PUT /saves/{slug}`), oldest job first. A job leaves the queue when the
+//! `PUT /saves/{slug}`, `PUT /common-saves/{slug}`), oldest job first. A job leaves the queue when the
 //! platform accepted it, or when it can never be accepted (unknown player
 //! session; for a screenshot also a rejected shape); network and server
 //! errors are retried with backoff, so uploads survive outages and reboots.
@@ -15,7 +15,9 @@
 //! proxy's body limit, a blob collected before the record arrived, …) is a
 //! player's progress: it stays queued and is retried on its own backoff,
 //! without holding up the rest of the queue. Later saves of the same slot
-//! wait for it, so an older save never lands on top of a newer one.
+//! wait for it, so an older save never lands on top of a newer one. A common
+//! save (nobody's, [`super::saves`]) is dropped on `400` / `404` as the
+//! protocol says, and otherwise waits and retries like a player's.
 
 use super::client::{ApiError, StationClient, MAX_UPLOAD_BYTES};
 use super::model::{is_valid_sha256, remove_file_durable, sha256_file, RemotePaths};
@@ -65,6 +67,19 @@ pub struct SaveUpload {
     pub archive: bool,
 }
 
+/// `PUT /common-saves/{slug}` body.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommonSaveUpload {
+    pub id: String,
+    /// The preset folder, normalised ([`crate::games::preset_key`]).
+    pub preset: String,
+    /// The version the station started from; 0 = the package's preset.
+    pub base_version: u64,
+    pub saved_at: String,
+    pub files: Vec<SaveFile>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum UploadJob {
@@ -77,6 +92,10 @@ pub enum UploadJob {
         game: String,
         save: SaveUpload,
     },
+    CommonSave {
+        game: String,
+        save: CommonSaveUpload,
+    },
 }
 
 impl OutboxRecord for UploadJob {
@@ -84,6 +103,7 @@ impl OutboxRecord for UploadJob {
         match self {
             UploadJob::Screenshot { shot } => &shot.id,
             UploadJob::Save { save, .. } => &save.id,
+            UploadJob::CommonSave { save, .. } => &save.id,
         }
     }
 }
@@ -93,6 +113,9 @@ impl UploadJob {
         match self {
             UploadJob::Screenshot { shot } => vec![shot.sha256.as_str()],
             UploadJob::Save { save, .. } => save.files.iter().map(|f| f.sha256.as_str()).collect(),
+            UploadJob::CommonSave { save, .. } => {
+                save.files.iter().map(|f| f.sha256.as_str()).collect()
+            }
         }
     }
 }
@@ -107,6 +130,13 @@ pub trait SaveVersions: Send + Sync {
     /// Deletes the copies of saves nobody used for a month. Called when the
     /// queue drained a job, which may have held one back.
     fn sweep(&self);
+    /// The version the station's copy of a common save is based on, as far
+    /// as it knows (`None`: use the job's own base).
+    fn common_version(&self, _game: &str, _preset: &str) -> Option<u64> {
+        None
+    }
+    /// The platform stored a new version of a common save.
+    fn common_uploaded(&self, _game: &str, _preset: &str, _version: u64) {}
 }
 
 /// Screenshots wait in the queue up to these bounds (a station offline for
@@ -160,16 +190,35 @@ fn classify(e: ApiError) -> Failure {
     }
 }
 
-type SlotKey = (String, String, u8);
+/// The save a job is a version of: its later versions wait for it.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum SaveKey {
+    /// Player, game, slot.
+    Player(String, String, u8),
+    /// Game, preset.
+    Common(String, String),
+}
 
-fn slot_key(job: &UploadJob) -> Option<SlotKey> {
+fn slot_key(job: &UploadJob) -> Option<SaveKey> {
     match job {
         UploadJob::Save {
             player_id,
             game,
             save,
-        } => Some((player_id.clone(), game.clone(), save.slot)),
+        } => Some(SaveKey::Player(player_id.clone(), game.clone(), save.slot)),
+        UploadJob::CommonSave { game, save } => {
+            Some(SaveKey::Common(game.clone(), save.preset.clone()))
+        }
         UploadJob::Screenshot { .. } => None,
+    }
+}
+
+/// A common save the platform can never take (`400`: invalid, or a file the
+/// station didn't upload; `404`: a game it doesn't know) is dropped.
+fn classify_common(e: ApiError) -> Failure {
+    match e {
+        ApiError::Status(400 | 404, _) => Failure::Drop(e.to_string()),
+        e => classify(e),
     }
 }
 
@@ -319,6 +368,32 @@ impl Uploads {
         Ok(())
     }
 
+    /// Queues a new version of a common save; `files` as for
+    /// [`Self::enqueue_save`].
+    pub fn enqueue_common_save(
+        &self,
+        game: &str,
+        mut save: CommonSaveUpload,
+        files: &[(PathBuf, SaveFile)],
+    ) -> Result<(), String> {
+        save.files = files.iter().map(|(_, f)| f.clone()).collect();
+        {
+            let _guard = lock_or_recover(&self.blob_lock);
+            for (path, f) in files {
+                self.store_blob(path, &f.sha256, false)
+                    .map_err(|e| format!("cannot keep {}: {e}", path.display()))?;
+            }
+            self.outbox
+                .append(&UploadJob::CommonSave {
+                    game: game.to_string(),
+                    save,
+                })
+                .map_err(|e| format!("cannot queue the common save: {e}"))?;
+        }
+        self.wake();
+        Ok(())
+    }
+
     /// The queued jobs; `None` when the queue can't be read - then nothing
     /// may be assumed uploaded.
     fn jobs(&self) -> Option<Vec<UploadJob>> {
@@ -335,7 +410,7 @@ impl Uploads {
             .iter()
             .filter_map(|j| match j {
                 UploadJob::Screenshot { shot } => Some(shot.size),
-                UploadJob::Save { .. } => None,
+                UploadJob::Save { .. } | UploadJob::CommonSave { .. } => None,
             })
             .fold((0, 0), |(n, total), size| (n + 1, total + size))
     }
@@ -353,6 +428,17 @@ impl Uploads {
         })
     }
 
+    /// Whether a version of the common save of `game`'s `preset` is still
+    /// waiting to upload - the station's copy is then the newest one. Also
+    /// when the queue can't be read.
+    pub fn has_pending_common_save(&self, game: &str, preset: &str) -> bool {
+        self.jobs().is_none_or(|jobs| {
+            jobs.iter().any(|j| {
+                matches!(j, UploadJob::CommonSave { game: g, save } if g == game && save.preset == preset)
+            })
+        })
+    }
+
     /// Players that still have saves in the queue; `None` when the queue
     /// can't be read (keep every player's cards then).
     pub fn pending_players(&self) -> Option<HashSet<String>> {
@@ -361,7 +447,7 @@ impl Uploads {
                 .into_iter()
                 .filter_map(|j| match j {
                     UploadJob::Save { player_id, .. } => Some(player_id),
-                    UploadJob::Screenshot { .. } => None,
+                    UploadJob::Screenshot { .. } | UploadJob::CommonSave { .. } => None,
                 })
                 .collect(),
         )
@@ -562,6 +648,23 @@ impl Uploads {
                     v.uploaded(player_id, game, save.slot, version);
                 }
             }
+            UploadJob::CommonSave { game, save } => {
+                let versions = self.versions.get();
+                let mut body = save.clone();
+                if let Some(base) = versions.and_then(|v| v.common_version(game, &save.preset)) {
+                    body.base_version = base;
+                }
+                let version = client
+                    .put_common_save(game, &body)
+                    .map_err(classify_common)?;
+                log::info!(
+                    "remote: common save '{}' of '{game}' uploaded (version {version})",
+                    save.preset
+                );
+                if let Some(v) = versions {
+                    v.common_uploaded(game, &save.preset, version);
+                }
+            }
         }
         Ok(())
     }
@@ -709,7 +812,7 @@ mod tests {
         };
         let job = match save("save", "ico", 1) {
             UploadJob::Save { save, .. } => save,
-            UploadJob::Screenshot { .. } => unreachable!(),
+            _ => unreachable!(),
         };
         up.enqueue_save("p1", "ico", job, &[(card, entry)]).unwrap();
         assert!(up.has_pending_save("p1", "ico", 1));
@@ -813,5 +916,132 @@ mod tests {
             ids(due_jobs(jobs, &waiting, now + Duration::from_secs(31))),
             ["old", "shot", "newer", "other-slot", "other-game"]
         );
+    }
+
+    fn common(id: &str, game: &str, preset: &str) -> UploadJob {
+        UploadJob::CommonSave {
+            game: game.into(),
+            save: CommonSaveUpload {
+                id: id.into(),
+                preset: preset.into(),
+                base_version: 0,
+                saved_at: "t".into(),
+                files: vec![],
+            },
+        }
+    }
+
+    #[test]
+    fn common_saves_serialise_with_their_wire_body() {
+        let job = UploadJob::CommonSave {
+            game: "celeste".into(),
+            save: CommonSaveUpload {
+                id: "4c1e".into(),
+                preset: "save-presets/chapter-3".into(),
+                base_version: 7,
+                saved_at: "2026-11-02T21:40:00.000Z".into(),
+                files: vec![SaveFile {
+                    name: "Saves/slot1.sav".into(),
+                    sha256: "a".repeat(64),
+                    size: 4096,
+                }],
+            },
+        };
+        let v = serde_json::to_value(&job).unwrap();
+        assert_eq!(v["kind"], "commonSave");
+        assert_eq!(v["game"], "celeste");
+        let body = &v["save"];
+        assert_eq!(body["id"], "4c1e");
+        assert_eq!(body["preset"], "save-presets/chapter-3");
+        assert_eq!(body["baseVersion"], 7);
+        assert_eq!(body["savedAt"], "2026-11-02T21:40:00.000Z");
+        assert_eq!(body["files"][0]["sha256"], "a".repeat(64));
+        assert_eq!(serde_json::from_value::<UploadJob>(v).unwrap(), job);
+        // Queues written by older launchers still load.
+        let old: UploadJob = serde_json::from_str(
+            r#"{"kind":"save","playerId":"p1","game":"ico","save":{"id":"x","sessionId":"s",
+            "slot":1,"emulator":"files","baseVersion":null,"savedAt":"t","files":[]}}"#,
+        )
+        .unwrap();
+        assert_eq!(old.record_id(), "x");
+    }
+
+    #[test]
+    fn a_queued_common_save_makes_the_station_copy_the_newest() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let up = Uploads::new(&paths(dir.path()));
+        let file = dir.path().join("slot1.sav");
+        std::fs::write(&file, b"progress").unwrap();
+        let sha = sha256_file(&file).unwrap();
+        let job = match common("c1", "celeste", "presets/all") {
+            UploadJob::CommonSave { save, .. } => save,
+            _ => unreachable!(),
+        };
+        up.enqueue_common_save(
+            "celeste",
+            job,
+            &[(
+                file.clone(),
+                SaveFile {
+                    name: "Saves/slot1.sav".into(),
+                    sha256: sha.clone(),
+                    size: 8,
+                },
+            )],
+        )
+        .unwrap();
+        assert!(up.has_pending_common_save("celeste", "presets/all"));
+        assert!(!up.has_pending_common_save("celeste", "presets/other"));
+        assert!(!up.has_pending_common_save("other", "presets/all"));
+        assert!(!up.has_pending_save("", "celeste", 1), "nobody's save");
+        assert_eq!(up.pending_players(), Some(HashSet::new()));
+        assert!(paths(dir.path()).upload_blobs_dir().join(&sha).exists());
+    }
+
+    #[test]
+    fn common_saves_are_dropped_only_when_the_platform_can_never_take_them() {
+        for code in [400, 404] {
+            assert!(matches!(
+                classify_common(ApiError::Status(code, String::new())),
+                Failure::Drop(_)
+            ));
+        }
+        for code in [413, 415, 422] {
+            assert!(matches!(
+                classify_common(ApiError::Status(code, String::new())),
+                Failure::Rejected(_)
+            ));
+        }
+        assert!(matches!(
+            classify_common(ApiError::Status(503, String::new())),
+            Failure::Retry(_)
+        ));
+        assert!(matches!(
+            classify_common(ApiError::Network("down".into())),
+            Failure::Retry(_)
+        ));
+    }
+
+    #[test]
+    fn later_versions_of_a_common_save_wait_for_a_refused_one() {
+        let now = Instant::now();
+        let jobs = vec![
+            common("old", "celeste", "presets/all"),
+            save("player", "celeste", 1),
+            common("newer", "celeste", "presets/all"),
+            common("other-preset", "celeste", "presets/b"),
+        ];
+        let waiting = HashMap::from([(
+            "old".to_string(),
+            Deferred {
+                failures: 1,
+                at: now + Duration::from_secs(30),
+            },
+        )]);
+        let ids: Vec<String> = due_jobs(jobs, &waiting, now)
+            .iter()
+            .map(|j| j.record_id().to_string())
+            .collect();
+        assert_eq!(ids, ["player", "other-preset"]);
     }
 }

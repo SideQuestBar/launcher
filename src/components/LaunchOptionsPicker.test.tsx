@@ -84,6 +84,18 @@ describe('LaunchOptionsPicker', () => {
     expect(own.getByText(t('launchOptions.signInForSaves'))).toBeInTheDocument();
   });
 
+  it('says a common save is kept for the next player', () => {
+    const common = makeGame({
+      id: 'neon',
+      launchOptions: [
+        launchOption({ save: 'preset', label: '100 %' }),
+        launchOption({ save: 'common', label: 'Chapter 3' }),
+      ],
+    });
+    const { getByText } = render(() => <Picker game={common} selectedIndex={1} />);
+    expect(getByText(t('launchOptions.commonHint'))).toBeInTheDocument();
+  });
+
   it('renders one tile per option with the fallback label for unnamed ones', () => {
     const { getByRole } = render(() => <Picker game={game()} />);
     expect(getByRole('button', { name: 'Versus' })).toBeInTheDocument();

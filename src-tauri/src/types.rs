@@ -171,9 +171,18 @@ pub enum SaveStart {
     Shared,
     /// This folder's files, fresh for every launch; progress is thrown away.
     Preset(std::path::PathBuf),
+    /// The game's common save of this preset (`preset` with `keepProgress`):
+    /// one for everybody, on every station, starting as `folder`'s files.
+    /// `key` names it on the wire: the folder as written in the manifest,
+    /// normalised ([`crate::games::preset_key`]).
+    Common {
+        folder: std::path::PathBuf,
+        key: String,
+    },
 }
 
-/// The frontend only needs to know which: `own`, `new`, `shared`, `preset`.
+/// The frontend only needs to know which: `own`, `new`, `shared`, `preset`,
+/// `common`.
 fn save_start_name<S: serde::Serializer>(
     start: &Option<SaveStart>,
     s: S,
@@ -183,6 +192,7 @@ fn save_start_name<S: serde::Serializer>(
         SaveStart::New => "new",
         SaveStart::Shared => "shared",
         SaveStart::Preset(_) => "preset",
+        SaveStart::Common { .. } => "common",
     }))
 }
 
@@ -218,7 +228,7 @@ pub struct LaunchOption {
     /// A `personal-save` option: `launcher` is the game's first PCSX2 /
     /// DuckStation option, started on one of the signed-in player's slots.
     pub personal_save: bool,
-    /// `save` / `preset`. `None`: the player's own save when one is signed
+    /// `save` / `preset` (+ `keepProgress`). `None`: the player's own save when one is signed
     /// in, the station's files otherwise.
     #[serde(serialize_with = "save_start_name")]
     pub save: Option<SaveStart>,

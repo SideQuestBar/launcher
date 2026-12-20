@@ -698,9 +698,10 @@ pub fn run() {
                     packages_idle,
                 )
             });
-            // Presets and new games work without players (and without remote).
-            let saves = match remote.as_ref().and_then(|r| r.players()) {
-                Some(players) => Arc::clone(players.saves()),
+            // Presets, new games and common saves work without players (and
+            // without remote: a common save then stays on this station).
+            let saves = match remote.as_ref().and_then(|r| r.saves()) {
+                Some(saves) => Arc::clone(saves),
                 None => {
                     let paths = remote::model::RemotePaths::new(&app_data_dir, &games_dir);
                     let uploads = remote::uploads::Uploads::new(&paths);

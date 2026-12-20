@@ -14,7 +14,7 @@
 use super::model::Deployment;
 use super::player::{LoginPoll, LoginStart, PlayerState};
 use super::sessions::SessionRecord;
-use super::uploads::{SaveUpload, ScreenshotUpload};
+use super::uploads::{CommonSaveUpload, SaveFile, SaveUpload, ScreenshotUpload};
 use crate::config::RemoteConfig;
 use serde::Serialize;
 use std::io::{Read, Write};
@@ -36,6 +36,9 @@ const PLAYER_TOKEN_HEADER: &str = "x-player-token";
 const GAME_TOKEN_TIMEOUT: Duration = Duration::from_secs(3);
 /// The leaderboard next to a launch option; the panel just stays hidden.
 const LEADERBOARD_TIMEOUT: Duration = Duration::from_secs(8);
+/// A launch on a common save asks for its newest version first; a platform
+/// that doesn't answer in time means: start on the station's copy.
+const COMMON_SAVE_TIMEOUT: Duration = Duration::from_secs(8);
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum ApiError {
@@ -223,6 +226,47 @@ fn same_origin_redirects() -> reqwest::redirect::Policy {
             attempt.stop()
         }
     })
+}
+
+/// `PUT /saves/{slug}` and `PUT /common-saves/{slug}` answer the new version.
+#[derive(serde::Deserialize)]
+struct Version {
+    version: u64,
+}
+
+/// `GET /common-saves/{slug}` response.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommonSave {
+    #[serde(default)]
+    pub preset: String,
+    /// `0` = never saved.
+    pub version: u64,
+    #[serde(default)]
+    pub updated_at: Option<String>,
+    /// `None`: start from the preset in the package (never saved, or reset).
+    #[serde(default)]
+    pub files: Option<Vec<SaveFile>>,
+}
+
+/// Sends `req` and writes the save file it answers into `dest` (truncated
+/// first), refusing more than [`MAX_UPLOAD_BYTES`].
+fn download_save_file(
+    req: reqwest::blocking::RequestBuilder,
+    sha256: &str,
+    dest: &Path,
+) -> Result<(), ApiError> {
+    let resp = check(req.timeout(TRANSFER_TIMEOUT).send().map_err(network)?)?;
+    let io = |e: std::io::Error| ApiError::Network(format!("{}: {e}", dest.display()));
+    let mut file = std::fs::File::create(dest).map_err(io)?;
+    let copied = std::io::copy(&mut resp.take(MAX_UPLOAD_BYTES + 1), &mut file)
+        .map_err(|e| ApiError::Network(e.to_string()))?;
+    if copied > MAX_UPLOAD_BYTES {
+        return Err(ApiError::Protocol(format!(
+            "save file {sha256} is too large"
+        )));
+    }
+    file.sync_all().map_err(io)
 }
 
 impl StationClient {
@@ -419,26 +463,55 @@ impl StationClient {
         sha256: &str,
         dest: &Path,
     ) -> Result<(), ApiError> {
+        let req = self.player_request(
+            reqwest::Method::GET,
+            &format!("player/blobs/{sha256}"),
+            token,
+        )?;
+        download_save_file(req, sha256, dest)
+    }
+
+    /// `GET /common-saves/{slug}?preset=…`: the current common save of one
+    /// preset of the game. Short timeout: a launch waits for it, and starts
+    /// on the station's copy when the platform doesn't answer.
+    pub fn common_save(&self, game: &str, preset: &str) -> Result<CommonSave, ApiError> {
+        let query: String = url::form_urlencoded::byte_serialize(preset.as_bytes()).collect();
         let resp = self
-            .player_request(
-                reqwest::Method::GET,
-                &format!("player/blobs/{sha256}"),
-                token,
-            )?
-            .timeout(TRANSFER_TIMEOUT)
+            .http
+            .get(self.url(&format!(
+                "common-saves/{}?preset={query}",
+                path_segment(game)
+            )))
+            .bearer_auth(&self.token)
+            .timeout(COMMON_SAVE_TIMEOUT)
             .send()
             .map_err(network)?;
-        let resp = check(resp)?;
-        let io = |e: std::io::Error| ApiError::Network(format!("{}: {e}", dest.display()));
-        let mut file = std::fs::File::create(dest).map_err(io)?;
-        let copied = std::io::copy(&mut resp.take(MAX_UPLOAD_BYTES + 1), &mut file)
-            .map_err(|e| ApiError::Network(e.to_string()))?;
-        if copied > MAX_UPLOAD_BYTES {
-            return Err(ApiError::Protocol(format!(
-                "save file {sha256} is too large"
-            )));
-        }
-        file.sync_all().map_err(io)
+        read_json(check(resp)?)
+    }
+
+    /// Downloads one file of the game's common saves into `dest`; the caller
+    /// verifies the hash.
+    pub fn fetch_common_blob(&self, game: &str, sha256: &str, dest: &Path) -> Result<(), ApiError> {
+        let req = self
+            .http
+            .get(self.url(&format!(
+                "common-saves/{}/blobs/{sha256}",
+                path_segment(game)
+            )))
+            .bearer_auth(&self.token);
+        download_save_file(req, sha256, dest)
+    }
+
+    /// `PUT /common-saves/{slug}`; returns the new version.
+    pub fn put_common_save(&self, game: &str, save: &CommonSaveUpload) -> Result<u64, ApiError> {
+        let resp = self
+            .http
+            .put(self.url(&format!("common-saves/{}", path_segment(game))))
+            .bearer_auth(&self.token)
+            .json(save)
+            .send()
+            .map_err(network)?;
+        Ok(read_json::<Version>(check(resp)?)?.version)
     }
 
     /// `HEAD /uploads/{sha256}`: whether the platform already has the file.
@@ -478,10 +551,6 @@ impl StationClient {
 
     /// `PUT /saves/{slug}`; returns the new version.
     pub fn put_save(&self, game: &str, save: &SaveUpload) -> Result<u64, ApiError> {
-        #[derive(serde::Deserialize)]
-        struct Version {
-            version: u64,
-        }
         let resp = self
             .http
             .put(self.url(&format!("saves/{}", path_segment(game))))
@@ -712,5 +781,21 @@ mod tests {
             ApiError::Status(404, "not found".into()).to_string(),
             "HTTP 404: not found"
         );
+    }
+
+    #[test]
+    fn common_saves_parse_the_protocol_example() {
+        let saved: CommonSave = serde_json::from_str(
+            r#"{"preset":"save-presets/chapter-3","version":7,"updatedAt":"2026-11-02T21:14:00.000Z",
+            "files":[{"name":"Saves/slot1.sav","sha256":"aa","size":4096}]}"#,
+        )
+        .unwrap();
+        assert_eq!(saved.version, 7);
+        assert_eq!(saved.files.unwrap()[0].name, "Saves/slot1.sav");
+        let fresh: CommonSave = serde_json::from_str(
+            r#"{"preset":"save-presets/chapter-3","version":0,"updatedAt":null,"files":null}"#,
+        )
+        .unwrap();
+        assert_eq!((fresh.version, fresh.files), (0, None));
     }
 }

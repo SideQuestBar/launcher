@@ -170,8 +170,9 @@ pub fn effective_categories(
 }
 
 /// Flags the `previews` (the applied deployment's) among the loaded `games`. A
-/// preview keeps nobody's progress: its personal-save options are dropped and
-/// `save: own` starts from the station's files, so nothing is ever uploaded
+/// preview keeps nobody's progress: its personal-save options are dropped,
+/// `save: own` starts from the station's files and a common save is a plain
+/// preset, so nothing is ever uploaded
 /// for a package the platform only knows as a draft.
 pub fn mark_previews(previews: &[String], games: &mut [crate::types::Game]) {
     for game in games.iter_mut().filter(|g| previews.contains(&g.id)) {
@@ -179,8 +180,13 @@ pub fn mark_previews(previews: &[String], games: &mut [crate::types::Game]) {
         game.saved_progress = false;
         game.launch_options.retain(|o| !o.personal_save);
         for option in &mut game.launch_options {
-            if matches!(option.save, Some(crate::types::SaveStart::Own)) {
-                option.save = None;
+            match option.save.take() {
+                Some(crate::types::SaveStart::Own) => {}
+                // Keeps nothing: a fresh copy of the preset, every time.
+                Some(crate::types::SaveStart::Common { folder, .. }) => {
+                    option.save = Some(crate::types::SaveStart::Preset(folder));
+                }
+                other => option.save = other,
             }
         }
     }
@@ -345,6 +351,9 @@ pub struct Remote {
     incidents: Arc<Incidents>,
     /// `Some` with `remote.player.enabled`.
     players: Option<Arc<Players>>,
+    /// Without players: the store of save files (presets, new games, common
+    /// saves), with its own upload queue. `None` when the client can't be built.
+    saves: Option<Arc<saves::Saves>>,
 }
 
 /// What the player features need from the launcher at start.
@@ -354,6 +363,34 @@ pub struct PlayerHooks {
     pub memory_cards: Arc<crate::memory_cards::MemoryCards>,
     /// Delivers `player_changed` to the frontend.
     pub emit: Box<dyn Fn(&PlayerEvent) + Send + Sync>,
+}
+
+/// The save store of a station without player sign-in: common saves still
+/// sync with the platform, through an upload queue of its own.
+fn start_saves(
+    boot: &RemoteBoot,
+    memory_cards: Arc<crate::memory_cards::MemoryCards>,
+) -> Option<Arc<saves::Saves>> {
+    let client = match StationClient::new(&boot.cfg) {
+        Ok(c) => c,
+        Err(e) => {
+            log::error!("remote: {e} - common saves stay on this station for this run");
+            return None;
+        }
+    };
+    let uploads = uploads::Uploads::new(&boot.paths);
+    let saves = saves::Saves::new(
+        boot.paths.clone(),
+        false,
+        Arc::clone(&uploads),
+        memory_cards,
+        std::collections::HashMap::new(),
+    );
+    uploads.set_versions(saves.clone());
+    saves.set_client(client.clone());
+    saves.recover();
+    uploads.start(client);
+    Some(saves)
 }
 
 fn start_players(boot: &RemoteBoot, hooks: PlayerHooks) -> Option<Arc<Players>> {
@@ -404,7 +441,12 @@ impl Remote {
             }),
         ));
         incidents::install(&incidents);
+        let memory_cards = Arc::clone(&player_hooks.memory_cards);
         let players = start_players(&boot, player_hooks);
+        let saves = match players {
+            Some(_) => None,
+            None => start_saves(&boot, memory_cards),
+        };
         let worker_players = players.clone();
         let tracker = Arc::new(SessionTracker::new(applied_revision.clone()));
         let remote = Arc::new(Remote {
@@ -413,6 +455,7 @@ impl Remote {
             outbox: Arc::clone(&outbox),
             incidents: Arc::clone(&incidents),
             players,
+            saves,
         });
 
         let interval = match boot.cfg.sync_interval_mins {
@@ -519,6 +562,15 @@ impl Remote {
 
     pub fn players(&self) -> Option<&Arc<Players>> {
         self.players.as_ref()
+    }
+
+    /// The store of save files: the players', or the station's own. `None`
+    /// when neither could be started.
+    pub fn saves(&self) -> Option<&Arc<saves::Saves>> {
+        self.players
+            .as_ref()
+            .map(|p| p.saves())
+            .or(self.saves.as_ref())
     }
 
     pub fn session_started(&self, game_id: &str, option: Option<usize>, controllers: usize) {
@@ -1377,10 +1429,14 @@ mod tests {
             args: vec![],
             working_dir: None,
         };
-        let mut preview = sample_game("ico.preview", vec![exe(), exe()]);
+        let mut preview = sample_game("ico.preview", vec![exe(), exe(), exe()]);
         preview.saved_progress = true;
         preview.launch_options[0].save = Some(SaveStart::Own);
         preview.launch_options[1].personal_save = true;
+        preview.launch_options[2].save = Some(SaveStart::Common {
+            folder: "/games/ico.preview/presets/all".into(),
+            key: "presets/all".into(),
+        });
         let mut games = vec![sample_game("ico", vec![exe()]), preview];
 
         mark_previews(&[], &mut games);
@@ -1389,8 +1445,12 @@ mod tests {
         assert!(!games[0].preview);
         let p = &games[1];
         assert!(p.preview && !p.saved_progress);
-        assert_eq!(p.launch_options.len(), 1);
+        assert_eq!(p.launch_options.len(), 2);
         assert_eq!(p.launch_options[0].save, None);
+        assert_eq!(
+            p.launch_options[1].save,
+            Some(SaveStart::Preset("/games/ico.preview/presets/all".into()))
+        );
     }
 
     // REMOTE-07: cmd/sync verb table.

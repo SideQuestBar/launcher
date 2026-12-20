@@ -142,6 +142,7 @@
     "newGuestHint": "Beginnt von vorne. Der Fortschritt bleibt nur erhalten, wenn du angemeldet bist.",
     "sharedHint": "Spiel dort weiter, wo die letzte Person aufgehört hat. Alle spielen auf diesem Spielstand.",
     "presetHint": "Startet jedes Mal mit einem vorbereiteten Spielstand. Der Fortschritt bleibt nicht erhalten.",
+    "commonHint": "Spielt einen vorbereiteten Spielstand dort weiter, wo die letzte Person aufgehört hat. Alle spielen auf diesem Spielstand.",
     "signInRequired": "Anmeldung erforderlich",
     "signInForLeaderboard": "Anmelden für die Bestenliste",
     "signInSuggested": "Anmeldung empfohlen"

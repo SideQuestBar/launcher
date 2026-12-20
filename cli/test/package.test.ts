@@ -334,6 +334,11 @@ describe('validatePackage', () => {
         { ...steam, preset: 'saves/complete' },
         { ...steam, preset: 'saves/empty' },
         { ...steam, save: 'sideways' },
+        { ...steam, preset: 'saves/complete', keepProgress: true },
+        { ...steam, keepProgress: true },
+        { ...steam, save: 'new', keepProgress: true },
+        { ...steam, preset: 'saves/complete', keepProgress: 'often' },
+        { ...steam, preset: 'saves/complete', keepProgress: false },
       ],
       saves,
     });
@@ -345,6 +350,10 @@ describe('validatePackage', () => {
     expect([about(1), about(2)]).toEqual([[], []]);
     expect(about(3).join()).toContain('holds no file');
     expect(about(4).join()).toContain('sideways');
+    expect([about(5), about(9)]).toEqual([[], []]);
+    expect(about(6).join()).toContain("'keepProgress' is ignored without 'preset'");
+    expect(about(7).join()).toContain("'keepProgress' is ignored without 'preset'");
+    expect(about(8).join()).toContain("'keepProgress' must be true or false");
 
     const outside = check(
       makePackage(root, 'outside', {
