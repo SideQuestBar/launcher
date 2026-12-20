@@ -1,6 +1,6 @@
 [package]
 name = "sidequest-launcher"
-version = "1.0.1"
+version = "1.1.0"
 description = "Controller-friendly game launcher for arcade cabinets and kiosk setups"
 authors = ["Rafael Keramidas <raf@side-quest.bar>"]
 edition = "2021"

@@ -7,9 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-20
+
 ### Added
 
+- **Asking guests to sign in** - a launch option's `signIn` (`required`, `suggested` or `optional`) says whether a guest is asked to sign in before playing: `required` only lets signed-in players start it, `suggested` offers to play as a guest instead. Defaults to `suggested` for an option with a `leaderboard`.
+- **Launcher logs on the SideQuest platform** - with remote management, the station sends its log files (every one `logging.retentionDays` keeps) when an admin asks from the platform, over MQTT `cmd/upload_logs`; files the platform already has aren't sent again.
 - **Common saves** - a launch option with a prepared save (`preset`) and `keepProgress: true` keeps the progress for the next player: guests and signed-in players alike continue the game's common save of that preset, where the last player stopped, on every station managed by the SideQuest platform (on a station without remote management it stays on that station).
+
+### Changed
+
+- **Dependencies** - Rust and JavaScript dependencies updated to their latest releases (Tauri 2.13, Biome 2.6, Vitest 5), and the launcher builds cleanly on Rust 1.100.
 
 ## [1.0.1] - 2026-12-18
 
@@ -43,6 +51,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Multi-compositor window focus** - Hyprland, Sway, KDE Plasma (Wayland), generic Wayland, and X11.
 - **File logging** - every session writes a timestamped `~/.local/share/bar.side-quest.launcher/sidequest-launcher-<timestamp>.log` (path configurable, old logs pruned after `retentionDays`). Log level is set in `config.yaml`, via the `RUST_LOG` env var, or with the `--log-level <LEVEL>` CLI flag.
 
-[Unreleased]: https://github.com/SideQuestBar/launcher/compare/v1.0.1...HEAD
+[Unreleased]: https://github.com/SideQuestBar/launcher/compare/v1.1.0...HEAD
+[1.1.0]: https://github.com/SideQuestBar/launcher/compare/v1.0.1...v1.1.0
 [1.0.1]: https://github.com/SideQuestBar/launcher/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/SideQuestBar/launcher/releases/tag/v1.0.0
