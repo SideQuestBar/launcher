@@ -141,7 +141,10 @@
     "newHint": "Commence du début et devient ta sauvegarde. L'ancienne reste dans l'historique de ton profil.",
     "newGuestHint": "Commence du début. La progression n'est gardée que si tu es connecté.",
     "sharedHint": "Reprends là où la dernière personne s'est arrêtée. Tout le monde joue sur cette partie.",
-    "presetHint": "Démarre à chaque fois d'une sauvegarde préparée. La progression n'est pas gardée."
+    "presetHint": "Démarre à chaque fois d'une sauvegarde préparée. La progression n'est pas gardée.",
+    "signInRequired": "Connexion requise",
+    "signInForLeaderboard": "Connecte-toi pour le classement",
+    "signInSuggested": "Connexion conseillée"
   },
   "controllerLayout": {
     "leftStick": "Stick gauche",
@@ -177,7 +180,12 @@
       "scan": "Scanne le code avec ton téléphone pour te connecter.",
       "manual": "Ou ouvre {{ page }} et saisis",
       "declined": "La connexion n'a pas abouti : tu es peut-être encore connecté sur une autre borne. Scanne le nouveau code pour réessayer.",
-      "unreachable": "SideQuest est injoignable pour le moment - nouvelle tentative…"
+      "unreachable": "SideQuest est injoignable pour le moment - nouvelle tentative…",
+      "required": "Connecte-toi pour jouer à ce mode. Le jeu démarre dès que tu es connecté.",
+      "requiredLeaderboard": "Connecte-toi pour jouer : ton score entre au classement. Le jeu démarre dès que tu es connecté.",
+      "forLeaderboard": "Connecte-toi pour que ton score entre au classement - en invité, il n'est pas enregistré. Le jeu démarre dès que tu es connecté.",
+      "suggested": "Connecte-toi d'abord pour garder ta progression, tes succès et ton temps de jeu. Le jeu démarre dès que tu es connecté.",
+      "playAsGuest": "Jouer sans se connecter"
     },
     "benefits": {
       "title": "Pourquoi se connecter ?",

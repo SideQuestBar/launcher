@@ -4,9 +4,11 @@ import { invoke } from '@tauri-apps/api/core';
 import { Camera, Clock, Save, Star } from 'lucide-solid';
 import {
   type Component,
+  createEffect,
   createSignal,
   For,
   Match,
+  on,
   onCleanup,
   onMount,
   Show,
@@ -15,8 +17,9 @@ import {
 import { locale, t } from '../i18n';
 import { formatDuration } from '../lib/formatDuration';
 import { logError } from '../lib/log';
+import type { SignInLaunch } from '../store';
 import { useLauncherStore } from '../store';
-import type { PlayerInfo, PlayerLogin, PlayerLoginStatus, PlayerStats } from '../types';
+import type { Game, PlayerInfo, PlayerLogin, PlayerLoginStatus, PlayerStats } from '../types';
 import s from './AccountPanel.module.css';
 import ControlHint from './ControlHint';
 import PlayerAvatar from './PlayerAvatar';
@@ -43,7 +46,7 @@ function linkPage(url: string): string {
  * The QR sign-in: asks the backend for a login, shows it, polls it until the
  * player approved it on their phone, and starts a new one when it expires.
  */
-function SignIn(props: { onSignedIn: () => void; personalSaves: boolean }) {
+function SignIn(props: { onSignedIn: () => void; personalSaves: boolean; reason: string | null }) {
   const [phase, setPhase] = createSignal<Phase>({ kind: 'starting' });
   const waiting = () => {
     const p = phase();
@@ -103,6 +106,13 @@ function SignIn(props: { onSignedIn: () => void; personalSaves: boolean }) {
     <div class={s.columns}>
       <div class={s.column}>
         <h2 class={s.title}>{t('player.login.title')}</h2>
+        <Show when={props.reason}>
+          {(reason) => (
+            <p class={s.reason} data-testid="login-reason">
+              {reason()}
+            </p>
+          )}
+        </Show>
         <Switch>
           <Match when={phase().kind === 'starting'}>
             <div class={s.qrPlaceholder} data-testid="login-starting" />
@@ -254,9 +264,40 @@ function SignedIn(props: {
   );
 }
 
-/** The player panel (View button): QR sign-in, or who is signed in. */
-export default function AccountPanel(props: { onSignOut: () => void }) {
+/** Why the panel asks to sign in before a launch (the option's `signIn`). */
+export function signInReason(launch: SignInLaunch, games: Game[]): string {
+  const option = games.find((g) => g.id === launch.gameId)?.launchOptions[launch.optionIndex];
+  const leaderboard = !!option?.leaderboard;
+  if (launch.guest)
+    return leaderboard ? t('player.login.forLeaderboard') : t('player.login.suggested');
+  return leaderboard ? t('player.login.requiredLeaderboard') : t('player.login.required');
+}
+
+/**
+ * The player panel (View button): QR sign-in, or who is signed in. Opened
+ * before a launch (`signInToLaunch`), it says why, `onSignedIn` starts the
+ * game, and a guest may play anyway where the option allows it (`onGuest`).
+ */
+export default function AccountPanel(props: {
+  onSignOut: () => void;
+  onSignedIn?: () => void;
+  onGuest?: () => void;
+}) {
   const [state, actions] = useLauncherStore();
+  const launch = () => (state.player.info ? null : state.signInToLaunch);
+  const reason = () => {
+    const l = launch();
+    return l ? signInReason(l, state.games) : null;
+  };
+  // `player_changed` may beat the poll's answer, which then never comes.
+  createEffect(
+    on(
+      () => state.player.info !== null,
+      (signedIn, was) => {
+        if (signedIn && was === false && state.signInToLaunch) props.onSignedIn?.();
+      },
+    ),
+  );
   return (
     <div class={s.overlay} data-testid="account-panel">
       <div class={s.panel}>
@@ -264,8 +305,9 @@ export default function AccountPanel(props: { onSignOut: () => void }) {
           when={state.player.info}
           fallback={
             <SignIn
-              onSignedIn={() => actions.setView('main')}
+              onSignedIn={() => (props.onSignedIn ? props.onSignedIn() : actions.setView('main'))}
               personalSaves={state.player.personalSaves}
+              reason={reason()}
             />
           }
         >
@@ -278,9 +320,16 @@ export default function AccountPanel(props: { onSignOut: () => void }) {
             />
           )}
         </Show>
-        <button type="button" class={s.back} onClick={() => actions.setView('main')}>
-          <ControlHint controls={['b', 'view']} label={t('hints.back')} />
-        </button>
+        <div class={s.footer}>
+          <Show when={launch()?.guest}>
+            <button type="button" class={s.guest} onClick={() => props.onGuest?.()}>
+              <ControlHint controls="x" label={t('player.login.playAsGuest')} />
+            </button>
+          </Show>
+          <button type="button" class={s.back} onClick={() => actions.setView('main')}>
+            <ControlHint controls={['b', 'view']} label={t('hints.back')} />
+          </button>
+        </div>
       </div>
     </div>
   );

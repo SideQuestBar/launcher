@@ -93,6 +93,31 @@ describe('validatePackage', () => {
     }
   });
 
+  it('takes signIn on any launch option, warning about a wrong one', () => {
+    let n = 0;
+    const option = (extra: Record<string, unknown>) =>
+      check(
+        makePackage(root, `si-${n++}`, {
+          ...MINIMAL,
+          launchers: [{ type: 'steam', appId: 1, ...extra }],
+        }),
+      );
+    for (const signIn of ['required', 'suggested', 'optional']) {
+      const ok = option({ signIn });
+      expect(ok.errors).toEqual([]);
+      expect(ok.warnings.join('\n')).not.toContain('signIn');
+    }
+    expect(
+      option({ leaderboard: 'board-1', signIn: 'required' }).warnings.join('\n'),
+    ).not.toContain('signIn');
+    expect(option({ signIn: 'always' }).warnings).toContainEqual(
+      expect.stringContaining('launchers[1].signIn must be one of'),
+    );
+    expect(option({ leaderboard: 'board-1', signIn: 'optional' }).warnings).toContainEqual(
+      expect.stringContaining("'signIn: optional' doesn't go with a 'leaderboard'"),
+    );
+  });
+
   it('takes launch parameters on a Steam option', () => {
     const steam = (args: unknown) =>
       check(

@@ -141,7 +141,10 @@
     "newHint": "Starts from the beginning and becomes your saved game. Your earlier one stays in the history on your profile.",
     "newGuestHint": "Starts from the beginning. Progress is only kept when you are signed in.",
     "sharedHint": "Pick up where the last player stopped. Everybody plays on this one.",
-    "presetHint": "Starts from a prepared save every time. Progress isn't kept."
+    "presetHint": "Starts from a prepared save every time. Progress isn't kept.",
+    "signInRequired": "Sign-in required",
+    "signInForLeaderboard": "Sign in to get on the leaderboard",
+    "signInSuggested": "Sign-in recommended"
   },
   "controllerLayout": {
     "leftStick": "Left stick",
@@ -177,7 +180,12 @@
       "scan": "Scan the code with your phone to sign in.",
       "manual": "Or open {{ page }} and enter",
       "declined": "The sign-in didn't go through - you may still be signed in on another station. Scan the new code to try again.",
-      "unreachable": "Can't reach SideQuest right now - retrying…"
+      "unreachable": "Can't reach SideQuest right now - retrying…",
+      "required": "Sign in to play this. The game starts as soon as you are signed in.",
+      "requiredLeaderboard": "Sign in to play: your score goes on the leaderboard. The game starts as soon as you are signed in.",
+      "forLeaderboard": "Sign in so your score goes on the leaderboard - as a guest it isn't recorded. The game starts as soon as you are signed in.",
+      "suggested": "Sign in first to keep your progress, achievements and play time. The game starts as soon as you are signed in.",
+      "playAsGuest": "Play without signing in"
     },
     "benefits": {
       "title": "Why sign in?",

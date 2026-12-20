@@ -57,6 +57,7 @@ const baseState = (overrides: Partial<LauncherState> = {}): LauncherState => ({
   playtimes: {},
   idleActive: false,
   player: DEFAULT_PLAYER_STATE,
+  signInToLaunch: null,
   ...overrides,
 });
 

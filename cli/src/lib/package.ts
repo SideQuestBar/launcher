@@ -81,6 +81,9 @@ export const PERSONAL_SAVE_TYPE = 'personal-save';
 /** A launch option's `leaderboard`: the platform's id (the launcher's `is_leaderboard_id`). */
 const LEADERBOARD_ID = /^[A-Za-z0-9-]{1,64}$/;
 
+/** A launch option's `signIn` (the launcher's `SignIn`). */
+export const SIGN_IN_CHOICES = ['required', 'suggested', 'optional'];
+
 /** Fields each launcher `type` understands (besides `type`, `label`, `description`). */
 export const LAUNCHER_FIELDS: Record<LauncherType, { required: string[]; optional: string[] }> = {
   executable: { required: ['path'], optional: ['args', 'workingDir'] },
@@ -498,9 +501,20 @@ function validateLaunchOption(
       `${where}.leaderboard must be a leaderboard id from the SideQuest platform (letters, digits and '-') - ignored`,
     );
 
+  // games.rs `sign_in_choice` / `resolve_sign_in`.
+  const signIn = typeof opt.signIn === 'string' ? opt.signIn.trim() : opt.signIn;
+  if (signIn !== undefined && signIn !== null && signIn !== '') {
+    if (typeof signIn !== 'string' || !SIGN_IN_CHOICES.includes(signIn))
+      warnings.push(`${where}.signIn must be one of ${SIGN_IN_CHOICES.join(', ')} - ignored`);
+    else if (signIn === 'optional' && typeof leaderboard === 'string' && leaderboard.trim())
+      warnings.push(
+        `${where}: 'signIn: optional' doesn't go with a 'leaderboard' - guests are asked to sign in`,
+      );
+  }
+
   if (type === PERSONAL_SAVE_TYPE) {
     for (const key of Object.keys(opt)) {
-      if (!['type', 'label', 'description', 'leaderboard'].includes(key))
+      if (!['type', 'label', 'description', 'leaderboard', 'signIn'].includes(key))
         warnings.push(`${where}: '${key}' is not used by type '${type}'`);
     }
     return;
@@ -519,6 +533,7 @@ function validateLaunchOption(
     'save',
     'preset',
     'leaderboard',
+    'signIn',
     ...spec.required,
     ...spec.optional,
   ]);

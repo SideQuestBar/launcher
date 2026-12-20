@@ -260,7 +260,8 @@
 }
 
 .signOut,
-.back {
+.back,
+.guest {
   background: none;
   border: none;
   padding: 0;
@@ -278,11 +279,31 @@
   color: var(--text);
 }
 
-.back {
+.footer {
+  display: flex;
+  justify-content: center;
+  gap: 2.5rem;
   align-self: stretch;
   margin-top: 0.6rem;
   padding-top: 1.1rem;
   border-top: 1px solid var(--hairline);
+}
+
+.back {
   color: var(--text-3);
   font-size: 0.76rem;
+}
+
+.guest {
+  color: var(--text);
+  font-size: 0.76rem;
+}
+
+.reason {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 600;
+  line-height: 1.4;
+  text-wrap: balance;
+  color: var(--accent);
 }

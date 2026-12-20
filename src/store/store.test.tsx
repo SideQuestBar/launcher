@@ -265,6 +265,16 @@ describe('LauncherStore ui config', () => {
 });
 
 describe('LauncherStore reducers', () => {
+  it('askSignInToLaunch opens the account panel, and leaving it forgets the launch', () => {
+    const [state, actions] = mountStore();
+    const launch = { gameId: 'celeste', optionIndex: 1, slot: null, guest: true };
+    actions.askSignInToLaunch(launch);
+    expect(state.view).toBe('account');
+    expect(state.signInToLaunch).toEqual(launch);
+    actions.setView('main');
+    expect(state.signInToLaunch).toBeNull();
+  });
+
   it('setData keeps the configured category order and snaps selection to the first', () => {
     const [state, actions] = mountStore();
     actions.setData(makeGames(), makeCategories());

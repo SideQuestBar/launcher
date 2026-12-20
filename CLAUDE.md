@@ -73,12 +73,12 @@ The two automated layers are Rust (`cargo test`) and the Vitest frontend suite (
 | `src/types/index.ts` | TypeScript types (mirrors Rust types in `src-tauri/src/types.rs`) |
 | `src/components/` | One component + one CSS Module per file |
 | `src/hooks/` | Reactive hooks (controller count, game lifecycle, help content, idle controller, MQTT listeners, playtime, player) |
-| `src/lib/launchTiles.ts` | The launch-options picker's tiles: one per option, a personal-save option expanded into the player's slots (one sign-in tile for guests, hidden without `personalSaves`) |
+| `src/lib/launchTiles.ts` | The launch-options picker's tiles: one per option, a personal-save option expanded into the player's slots (one sign-in tile for guests, hidden without `personalSaves`); `signInFirst` marks a guest's tile whose option asks for a player (`signIn: required / suggested`) |
 | `src/hooks/usePlayer.ts` | Signed-in player: initial `get_player_state`, `player_changed` listener, inactivity sign-out timer, `toggleFavorite` / `signOutPlayer` / `showPlayerNotice` |
 | `src/lib/leaderboard.ts` | Pure rules of the platform leaderboard panel: `leaderboardToShow` (the focused picker option's, else the game's first option with a `leaderboard`), `cyclePeriod` (LB / RB in the picker), `formatScore` / `formatTime` (`time` scores are milliseconds) |
 | `src/components/LeaderboardPanel.tsx` | The platform leaderboard in CenterPanel's right column, above the QR code: `get_leaderboard` debounced (250 ms) and cached (30 s, cleared on mount and on sign-in / sign-out); LB / RB in the picker switch the period over the `leaderboard_input` event channel; hidden without player sign-in or when the platform can't be reached |
 | `src/lib/player.ts` | Pure player rules: `shouldSignOutForIdle`, sign-out notice keys, avatar initials |
-| `src/components/AccountPanel.tsx` | View-button panel, two columns: QR sign-in (start / poll / renew the login) next to what signing in is good for, or the signed-in player with sign-out next to their play stats (`PlayerStats` from `GET /player`) |
+| `src/components/AccountPanel.tsx` | View-button panel, two columns: QR sign-in (start / poll / renew the login) next to what signing in is good for, or the signed-in player with sign-out next to their play stats (`PlayerStats` from `GET /player`). Opened before a launch (`state.signInToLaunch`, from `activateLaunchTile` in `dispatchAction.ts`) it says why, starts the game once signed in (`startSignInLaunch`), and offers X to play as a guest for `signIn: suggested` |
 | `src/lib/country.ts` | `resolveCountry` - country code → localised name + flag |
 | `src/lib/dispatchAction.ts` | Central controller-action router (where new button mappings are handled) |
 | `src/lib/eventBus.ts` | Tiny in-process pub/sub used by hooks to talk to components |

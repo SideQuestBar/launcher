@@ -26,6 +26,7 @@ const flush = () => new Promise<void>((r) => setTimeout(r, 0));
 const makeActions = (): LauncherActions =>
   ({
     setView: vi.fn(),
+    askSignInToLaunch: vi.fn(),
     setData: vi.fn(),
     reloadData: vi.fn(),
     setUiConfig: vi.fn(),

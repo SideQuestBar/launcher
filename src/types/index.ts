@@ -39,7 +39,12 @@ export type LaunchOption = Launcher & {
   save?: 'own' | 'new' | 'shared' | 'preset' | null;
   /** Id of the SideQuest platform leaderboard shown next to this option. */
   leaderboard?: string | null;
+  /** Whether a guest is asked to sign in first (`signIn`); absent = `optional`. */
+  signIn?: SignInChoice;
 };
+
+/** `SignIn` in `src-tauri/src/types.rs`. */
+export type SignInChoice = 'required' | 'suggested' | 'optional';
 
 /**
  * Canonical `controllerLayout` keys, in display order. Mirrors

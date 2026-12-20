@@ -19,6 +19,7 @@ import {
   DEFAULT_PLAYER_STATE,
   DEFAULT_UI_CONFIG,
   type Game,
+  type LaunchOption,
   type PlayingPhase,
   type PlayingSubView,
   type UiConfig,
@@ -75,11 +76,13 @@ const makeState = (overrides: Partial<LauncherState> = {}): LauncherState => ({
   playtimes: {},
   idleActive: false,
   player: DEFAULT_PLAYER_STATE,
+  signInToLaunch: null,
   ...overrides,
 });
 
 const makeActions = (): LauncherActions => ({
   setView: vi.fn(),
+  askSignInToLaunch: vi.fn(),
   setData: vi.fn(),
   reloadData: vi.fn(),
   setUiConfig: vi.fn(),
@@ -891,5 +894,110 @@ describe('player buttons', () => {
     });
     dispatchAction('a', 'pad', guest.ctx);
     expect(guest.signOutPlayer).not.toHaveBeenCalled();
+  });
+
+  describe('sign in before a launch', () => {
+    const exe = (o: Partial<LaunchOption>) =>
+      ({
+        description: null,
+        imageUrl: null,
+        personalSave: false,
+        type: 'executable',
+        path: '/g/run',
+        args: [],
+        ...o,
+      }) as LaunchOption;
+    const challenge = (): Game => ({
+      ...makeGame('race'),
+      launchOptions: [
+        exe({ label: 'Free run' }),
+        exe({ label: 'Time trial', leaderboard: 'board-1', signIn: 'suggested' }),
+        exe({ label: 'Tournament', signIn: 'required' }),
+      ],
+    });
+    const guest = { ...DEFAULT_PLAYER_STATE, enabled: true };
+
+    it.each([
+      [1, true],
+      [2, false],
+    ])('A on option %i asks a guest to sign in first (guest play: %s)', (index, allowed) => {
+      const game = challenge();
+      const { ctx, actions, startLaunchOrCountdown } = makeCtx({
+        currentGame: game,
+        state: { launchPickerOpen: true, selectedLaunchOptionIndex: index, player: guest },
+      });
+      dispatchAction('a', 'pad', ctx);
+      expect(actions.askSignInToLaunch).toHaveBeenCalledWith({
+        gameId: 'race',
+        optionIndex: index,
+        slot: null,
+        guest: allowed,
+      });
+      expect(actions.closeLaunchPicker).not.toHaveBeenCalled();
+      expect(startLaunchOrCountdown).not.toHaveBeenCalled();
+    });
+
+    it('A launches straight away for a signed-in player, or an option that asks nobody', () => {
+      const game = challenge();
+      const signedIn = makeCtx({
+        currentGame: game,
+        state: {
+          launchPickerOpen: true,
+          selectedLaunchOptionIndex: 1,
+          player: { ...guest, info: ada },
+        },
+      });
+      dispatchAction('a', 'pad', signedIn.ctx);
+      expect(signedIn.startLaunchOrCountdown).toHaveBeenCalledWith(game, 1, null);
+
+      const free = makeCtx({
+        currentGame: game,
+        state: { launchPickerOpen: true, selectedLaunchOptionIndex: 0, player: guest },
+      });
+      dispatchAction('a', 'pad', free.ctx);
+      expect(free.startLaunchOrCountdown).toHaveBeenCalledWith(game, 0, null);
+      expect(free.actions.askSignInToLaunch).not.toHaveBeenCalled();
+    });
+
+    it('A on a single-option game asks too', () => {
+      const game: Game = { ...makeGame('race'), launchOptions: challenge().launchOptions.slice(2) };
+      const { ctx, actions, startLaunchOrCountdown } = makeCtx({
+        currentGame: game,
+        state: { player: guest },
+      });
+      dispatchAction('a', 'pad', ctx);
+      expect(actions.askSignInToLaunch).toHaveBeenCalledWith(
+        expect.objectContaining({ optionIndex: 0, guest: false }),
+      );
+      expect(startLaunchOrCountdown).not.toHaveBeenCalled();
+    });
+
+    it('X in the panel plays as a guest only where the option allows it', () => {
+      const game = challenge();
+      const pending = { gameId: 'race', optionIndex: 1, slot: null, guest: true };
+      const allowed = makeCtx({
+        state: { view: 'account', player: guest, games: [game], signInToLaunch: pending },
+      });
+      dispatchAction('x', 'pad', allowed.ctx);
+      expect(allowed.actions.setView).toHaveBeenCalledWith('main');
+      expect(allowed.actions.closeLaunchPicker).toHaveBeenCalled();
+      expect(allowed.startLaunchOrCountdown).toHaveBeenCalledWith(game, 1, null);
+
+      const required = makeCtx({
+        state: {
+          view: 'account',
+          player: guest,
+          games: [game],
+          signInToLaunch: { ...pending, optionIndex: 2, guest: false },
+        },
+      });
+      dispatchAction('x', 'pad', required.ctx);
+      expect(required.startLaunchOrCountdown).not.toHaveBeenCalled();
+      expect(required.actions.setView).not.toHaveBeenCalled();
+
+      const plain = makeCtx({ state: { view: 'account', player: guest, games: [game] } });
+      dispatchAction('x', 'pad', plain.ctx);
+      expect(plain.startLaunchOrCountdown).not.toHaveBeenCalled();
+    });
   });
 });

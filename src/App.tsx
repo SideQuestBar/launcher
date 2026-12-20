@@ -40,7 +40,12 @@ import { useMqttStateListeners } from './hooks/useMqttStateListeners';
 import { showPlayerNotice, signOutPlayer, toggleFavorite, usePlayer } from './hooks/usePlayer';
 import { usePlaytime } from './hooks/usePlaytime';
 import { t } from './i18n';
-import { type DispatchContext, dispatchAction } from './lib/dispatchAction';
+import {
+  activateLaunchTile,
+  type DispatchContext,
+  dispatchAction,
+  startSignInLaunch,
+} from './lib/dispatchAction';
 import { createLibraryReloader } from './lib/libraryReload';
 import { log, logError } from './lib/log';
 import { renderMarkdown } from './lib/markdown';
@@ -853,19 +858,18 @@ function LauncherApp() {
               keepsProgress={state.player.info !== null && state.player.personalSaves}
               onLaunch={(index) => {
                 const tile = actions.currentLaunchTiles()[index];
-                if (!tile) return;
-                if (tile.signIn) {
-                  actions.setView('account');
-                  return;
-                }
-                actions.closeLaunchPicker();
-                startLaunchOrCountdown(game(), tile.optionIndex, tile.slot);
+                if (tile)
+                  activateLaunchTile({ state, actions, startLaunchOrCountdown }, game(), tile);
               }}
             />
           )}
         </Show>
         <Show when={state.view === 'account'}>
-          <AccountPanel onSignOut={() => signOutPlayer(state, 'user')} />
+          <AccountPanel
+            onSignOut={() => signOutPlayer(state, 'user')}
+            onSignedIn={() => startSignInLaunch({ state, actions, startLaunchOrCountdown })}
+            onGuest={() => startSignInLaunch({ state, actions, startLaunchOrCountdown })}
+          />
         </Show>
         <PlayerBadge />
         <BottomBar />

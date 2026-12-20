@@ -6,7 +6,7 @@ import { cleanup, fireEvent, screen } from '@solidjs/testing-library';
 import { invoke } from '@tauri-apps/api/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setLocale } from '../i18n';
-import { renderWithStore } from '../test-utils';
+import { launchOption, makeGame, renderWithStore } from '../test-utils';
 import type { PlayerLogin, PlayerLoginStatus } from '../types';
 import AccountPanel from './AccountPanel';
 
@@ -144,6 +144,65 @@ describe('AccountPanel sign-in', () => {
     const calls = invokeMock.mock.calls.length;
     await vi.advanceTimersByTimeAsync(10_000);
     expect(invokeMock.mock.calls.length).toBe(calls);
+  });
+});
+
+describe('AccountPanel before a launch', () => {
+  const race = makeGame({
+    id: 'race',
+    launchOptions: [
+      launchOption({ label: 'Time trial', leaderboard: 'board-1', signIn: 'suggested' }),
+      launchOption({ label: 'Tournament', signIn: 'required' }),
+    ],
+  });
+
+  function mountFor(optionIndex: number, guest: boolean) {
+    const onSignedIn = vi.fn();
+    const onGuest = vi.fn();
+    const r = renderWithStore(
+      () => <AccountPanel onSignOut={vi.fn()} onSignedIn={onSignedIn} onGuest={onGuest} />,
+      (actions) => {
+        actions.setData([race], [{ id: 'all', label: 'All', gameIds: ['race'] }]);
+        actions.setPlayer({ enabled: true });
+        actions.askSignInToLaunch({ gameId: 'race', optionIndex, slot: null, guest });
+      },
+    );
+    return { ...r, onSignedIn, onGuest };
+  }
+
+  it('says why, offers to play as a guest, and hands over once signed in', async () => {
+    platform(['approved']);
+    const { onSignedIn, onGuest } = mountFor(0, true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(screen.getByTestId('login-reason').textContent).toMatch(/leaderboard/);
+    fireEvent.click(screen.getByText('Play without signing in'));
+    expect(onGuest).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(onSignedIn).toHaveBeenCalledTimes(1);
+  });
+
+  it('starts the game when the sign-in reaches the store before the poll answers', async () => {
+    platform([]);
+    const { actions, onSignedIn } = mountFor(1, false);
+    await vi.advanceTimersByTimeAsync(0);
+    actions.setPlayer({ info: { id: 'u1', name: 'Ada', image: null } });
+    expect(onSignedIn).toHaveBeenCalledTimes(1);
+  });
+
+  it('has no guest play where sign-in is required', async () => {
+    platform([]);
+    mountFor(1, false);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(screen.getByTestId('login-reason').textContent).toMatch(/Sign in to play/);
+    expect(screen.queryByText('Play without signing in')).toBeNull();
+  });
+
+  it('says nothing of a launch when opened with View', async () => {
+    platform([]);
+    mount();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(screen.queryByTestId('login-reason')).toBeNull();
+    expect(screen.queryByText('Play without signing in')).toBeNull();
   });
 });
 

@@ -72,6 +72,7 @@ describe('launchTiles', () => {
 
   it("expands personal-save into the player's three slots", () => {
     const tiles = launchTiles(game, {
+      enabled: true,
       personalSaves: true,
       info: { id: 'u1', name: 'Ada', image: null },
       saves: [
@@ -88,5 +89,42 @@ describe('launchTiles', () => {
       [2, null, false, null],
     ]);
     expect(tiles.some((t) => t.signIn)).toBe(false);
+  });
+
+  it('asks guests to sign in first where the option says so', () => {
+    const challenge = makeGame({
+      id: 'race',
+      launchOptions: [
+        launchOption({ label: 'Free run' }),
+        launchOption({ label: 'Time trial', leaderboard: 'board-1', signIn: 'suggested' }),
+        launchOption({ label: 'Tournament', signIn: 'required' }),
+        launchOption({ label: 'Practice', signIn: 'optional' }),
+      ],
+    });
+    const firsts = (p: Parameters<typeof launchTiles>[1]) =>
+      launchTiles(challenge, p).map((t) => t.signInFirst);
+    const guest = { ...DEFAULT_PLAYER_STATE, enabled: true };
+    expect(firsts(guest)).toEqual([null, 'suggested', 'required', null]);
+    // Nobody to ask once somebody is signed in, nor where nobody can sign in.
+    expect(firsts({ ...guest, info: { id: 'u1', name: 'Ada', image: null } })).toEqual([
+      null,
+      null,
+      null,
+      null,
+    ]);
+    expect(firsts(DEFAULT_PLAYER_STATE)).toEqual([null, null, null, null]);
+  });
+
+  it('keeps the own-save sign-in tile as it is', () => {
+    const own = makeGame({
+      id: 'neon',
+      launchOptions: [launchOption({ save: 'own', signIn: 'required' })],
+    });
+    const [tile] = launchTiles(own, {
+      ...DEFAULT_PLAYER_STATE,
+      enabled: true,
+      personalSaves: true,
+    });
+    expect([tile?.signIn, tile?.signInFirst]).toEqual([true, null]);
   });
 });

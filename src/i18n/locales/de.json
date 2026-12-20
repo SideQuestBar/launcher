@@ -141,7 +141,10 @@
     "newHint": "Beginnt von vorne und wird dein Spielstand. Der bisherige bleibt im Verlauf in deinem Profil.",
     "newGuestHint": "Beginnt von vorne. Der Fortschritt bleibt nur erhalten, wenn du angemeldet bist.",
     "sharedHint": "Spiel dort weiter, wo die letzte Person aufgehört hat. Alle spielen auf diesem Spielstand.",
-    "presetHint": "Startet jedes Mal mit einem vorbereiteten Spielstand. Der Fortschritt bleibt nicht erhalten."
+    "presetHint": "Startet jedes Mal mit einem vorbereiteten Spielstand. Der Fortschritt bleibt nicht erhalten.",
+    "signInRequired": "Anmeldung erforderlich",
+    "signInForLeaderboard": "Anmelden für die Bestenliste",
+    "signInSuggested": "Anmeldung empfohlen"
   },
   "controllerLayout": {
     "leftStick": "Linker Stick",
@@ -177,7 +180,12 @@
       "scan": "Scanne den Code mit deinem Handy, um dich anzumelden.",
       "manual": "Oder öffne {{ page }} und gib ein:",
       "declined": "Die Anmeldung hat nicht geklappt - vielleicht bist du noch an einer anderen Station angemeldet. Scanne den neuen Code, um es erneut zu versuchen.",
-      "unreachable": "SideQuest ist gerade nicht erreichbar - neuer Versuch…"
+      "unreachable": "SideQuest ist gerade nicht erreichbar - neuer Versuch…",
+      "required": "Melde dich an, um das zu spielen. Das Spiel startet, sobald du angemeldet bist.",
+      "requiredLeaderboard": "Melde dich an, um zu spielen: Deine Punktzahl kommt in die Bestenliste. Das Spiel startet, sobald du angemeldet bist.",
+      "forLeaderboard": "Melde dich an, damit deine Punktzahl in die Bestenliste kommt - als Gast wird sie nicht gespeichert. Das Spiel startet, sobald du angemeldet bist.",
+      "suggested": "Melde dich zuerst an, damit dein Fortschritt, deine Erfolge und deine Spielzeit gespeichert werden. Das Spiel startet, sobald du angemeldet bist.",
+      "playAsGuest": "Ohne Anmeldung spielen"
     },
     "benefits": {
       "title": "Warum anmelden?",

@@ -219,6 +219,7 @@ Every entry has these common fields plus the fields of its `type`:
 | `save` | `own`, `new` or `shared` | no | Where progress starts, in a game with [`saves`](#saved-progression-saves). See [New game, shared game, presets](#new-game-shared-game-presets). |
 | `preset` | text (folder) | no | Starts from the save in this folder of the package, instead of `save`. |
 | `leaderboard` | text (id) | no | A SideQuest leaderboard shown next to this option. See [Leaderboards](#leaderboards). |
+| `signIn` | `required`, `suggested` or `optional` | no | Whether a guest is asked to sign in before playing. Defaults to `suggested` with a `leaderboard`, `optional` otherwise. See [Asking players to sign in](#asking-players-to-sign-in). |
 
 The *n*-th entry (counting from 1) uses `launch/<n>.jpg` as its picture.
 
@@ -234,6 +235,21 @@ gets the id in `SIDEQUEST_LEADERBOARD`, next to a token for the platform's game 
 guide. Those variables reach every game the launcher starts itself (`executable`, `proton`,
 `pcsx2`, `duckstation`), not `steam` games: Steam starts those. Elsewhere the key is ignored, and a
 malformed id only drops the leaderboard (with a warning).
+
+### Asking players to sign in
+
+On a cabinet with player sign-in, `signIn` says what happens when a guest (nobody signed in)
+starts the option:
+
+| `signIn` | A guest pressing **A** |
+|---|---|
+| `optional` | Plays straight away. The default without a `leaderboard`; not allowed with one (it counts as `suggested`, with a warning). |
+| `suggested` | Gets the sign-in panel, saying why ("so your score goes on the leaderboard" for an option with one). **X** plays without signing in; the score isn't recorded. The default with a `leaderboard`. |
+| `required` | Gets the sign-in panel, without the choice to play as a guest. **B** goes back. |
+
+The game starts on its own as soon as the player has signed in. A signed-in player is never asked,
+and on a cabinet without player sign-in the key is ignored: everyone plays. A launch requested over
+MQTT doesn't ask either. A value the launcher doesn't know is ignored with a warning.
 
 ### `type: executable` - a native Linux binary or script
 

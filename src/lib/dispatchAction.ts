@@ -19,7 +19,7 @@ import { dispatchSettingsInput } from '../settingsEvents';
 import type { LauncherActions, LauncherState } from '../store';
 import type { ControllerAction, Game, PlayerUiState, PlayingPhase, PlayingSubView } from '../types';
 import { dispatch } from './eventBus';
-import { launchTiles } from './launchTiles';
+import { type LaunchTile, launchTiles } from './launchTiles';
 import { log } from './log';
 
 /**
@@ -280,8 +280,8 @@ export function dispatchAction(
   }
 
   // Launch-options picker: modal over the carousel. Left/right pick, A
-  // launches (or, on a personal-save tile while nobody is signed in, opens
-  // the sign-in panel over the picker), B or up backs out, LB / RB switch the
+  // launches (or, on a tile that wants a player while nobody is signed in,
+  // opens the sign-in panel over the picker), B or up backs out, LB / RB switch the
   // leaderboard's period; everything else is swallowed so a stray bumper
   // can't switch the game out from under the open picker.
   if (state.view === 'main' && state.launchPickerOpen) {
@@ -298,12 +298,8 @@ export function dispatchAction(
         const tile = game
           ? launchTiles(game, state.player, ctx.shownOptions?.())[index]
           : undefined;
-        if (tile?.signIn) {
-          if (state.player.enabled) actions.setView('account');
-          break;
-        }
-        actions.closeLaunchPicker();
-        if (game) ctx.startLaunchOrCountdown(game, tile?.optionIndex ?? index, tile?.slot ?? null);
+        if (game && tile) activateLaunchTile(ctx, game, tile);
+        else actions.closeLaunchPicker();
         break;
       }
       case 'b':
@@ -321,10 +317,14 @@ export function dispatchAction(
   }
 
   // Player panel: modal over the carousel. A signs out, B / View close it.
+  // Opened to sign in before a launch, X plays as a guest where that's allowed.
   if (state.view === 'account') {
     switch (action) {
       case 'a':
         if (state.player.info) ctx.signOutPlayer();
+        break;
+      case 'x':
+        if (!state.player.info && state.signInToLaunch?.guest) startSignInLaunch(ctx);
         break;
       case 'b':
       case 'view':
@@ -389,11 +389,7 @@ export function dispatchAction(
         // The one visible tile - not option 0, which may be a hidden
         // personal-save option.
         const tile = tiles[0];
-        if (tile?.signIn) {
-          if (state.player.enabled) actions.setView('account');
-        } else if (tile) {
-          ctx.startLaunchOrCountdown(game, tile.optionIndex, tile.slot);
-        }
+        if (tile) activateLaunchTile(ctx, game, tile);
       }
       break;
     case 'b':
@@ -451,6 +447,50 @@ export function dispatchAction(
       }
       break;
   }
+}
+
+/**
+ * A on a launch tile: launches it, or opens the sign-in panel - only to
+ * sign in (`signIn`), or to start it afterwards (`signInFirst`).
+ */
+export function activateLaunchTile(
+  ctx: Pick<DispatchContext, 'state' | 'actions' | 'startLaunchOrCountdown'>,
+  game: Game,
+  tile: LaunchTile,
+): void {
+  const { state, actions } = ctx;
+  if (tile.signIn) {
+    if (state.player.enabled) actions.setView('account');
+    return;
+  }
+  if (tile.signInFirst) {
+    actions.askSignInToLaunch({
+      gameId: game.id,
+      optionIndex: tile.optionIndex,
+      slot: tile.slot,
+      guest: tile.signInFirst === 'suggested',
+    });
+    return;
+  }
+  actions.closeLaunchPicker();
+  ctx.startLaunchOrCountdown(game, tile.optionIndex, tile.slot);
+}
+
+/**
+ * Starts the launch the sign-in panel was opened for (`signInToLaunch`):
+ * once the player signed in, or as a guest. Closes the panel either way.
+ */
+export function startSignInLaunch(
+  ctx: Pick<DispatchContext, 'state' | 'actions' | 'startLaunchOrCountdown'>,
+): void {
+  const { state, actions } = ctx;
+  const pending = state.signInToLaunch;
+  actions.setView('main');
+  if (!pending) return;
+  const game = state.games.find((g) => g.id === pending.gameId);
+  if (!game) return;
+  actions.closeLaunchPicker();
+  ctx.startLaunchOrCountdown(game, pending.optionIndex, pending.slot);
 }
 
 /** A game with several picker tiles goes through the picker. */

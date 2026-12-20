@@ -45,6 +45,16 @@ function saveHint(tile: LaunchTile, signedIn: boolean): string | null {
   return null;
 }
 
+/** Under the label of a tile that asks a guest to sign in first. */
+export function signInNote(tile: LaunchTile): string | null {
+  if (tile.signInFirst === 'required') return t('launchOptions.signInRequired');
+  if (tile.signInFirst === 'suggested')
+    return tile.option.leaderboard
+      ? t('launchOptions.signInForLeaderboard')
+      : t('launchOptions.signInSuggested');
+  return null;
+}
+
 function slotStatus(tile: LaunchTile): string {
   if (!tile.filled) return t('launchOptions.emptySlot');
   const date = tile.savedAt ? new Date(tile.savedAt) : null;
@@ -102,6 +112,9 @@ export default function LaunchOptionsPicker(props: Props) {
                   {launchTileLabel(tile)}
                   <Show when={tile.slot !== null || (tile.option.save === 'own' && tile.filled)}>
                     <span class={s.tileMeta}>{slotStatus(tile)}</span>
+                  </Show>
+                  <Show when={signInNote(tile)}>
+                    {(note) => <span class={s.tileMeta}>{note()}</span>}
                   </Show>
                 </span>
               </button>

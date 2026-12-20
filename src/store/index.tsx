@@ -13,6 +13,16 @@ import {
   type UiConfig,
 } from '../types';
 
+/** A launch waiting for a guest to sign in (a launch option's `signIn`). */
+export interface SignInLaunch {
+  gameId: string;
+  /** Index into the game's `launchOptions`. */
+  optionIndex: number;
+  slot: number | null;
+  /** `suggested`: X starts it without signing in. */
+  guest: boolean;
+}
+
 export interface LauncherState {
   view: LauncherView;
   games: Game[];
@@ -52,10 +62,14 @@ export interface LauncherState {
   idleActive: boolean;
   /** The signed-in player (remote player sign-in). */
   player: PlayerUiState;
+  /** The account panel is open to sign in before this launch. Cleared when it closes. */
+  signInToLaunch: SignInLaunch | null;
 }
 
 export interface LauncherActions {
   setView: (view: LauncherView) => void;
+  /** Opens the account panel to sign in before `launch`. */
+  askSignInToLaunch: (launch: SignInLaunch) => void;
   setData: (games: Game[], categories: Category[]) => void;
   /**
    * The library changed while the launcher runs (`library_changed`): the new
@@ -308,6 +322,7 @@ export function LauncherStoreProvider(props: { children: JSX.Element }) {
     playtimes: {},
     idleActive: false,
     player: DEFAULT_PLAYER_STATE,
+    signInToLaunch: null,
   });
 
   // Categories as loaded; `state.categories` is these plus the Preview and Favourites tabs.
@@ -382,7 +397,21 @@ export function LauncherStoreProvider(props: { children: JSX.Element }) {
 
   const actions: LauncherActions = {
     setView(view) {
-      setState('view', view);
+      setState(
+        produce((s) => {
+          s.view = view;
+          if (view !== 'account') s.signInToLaunch = null;
+        }),
+      );
+    },
+
+    askSignInToLaunch(launch) {
+      setState(
+        produce((s) => {
+          s.signInToLaunch = launch;
+          s.view = 'account';
+        }),
+      );
     },
 
     setUiConfig(cfg) {

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import type { Game, LaunchOption, PlayerUiState } from '../types';
 
+type TilePlayer = Pick<PlayerUiState, 'enabled' | 'info' | 'saves' | 'personalSaves'>;
+
 /** Personal memory-card slots per player and game (`PERSONAL_SLOTS` in Rust). */
 export const PERSONAL_SLOTS = 3;
 
@@ -13,6 +15,12 @@ export interface LaunchTile {
   slot: number | null;
   /** A personal-save or `save: own` option while nobody is signed in: A opens the sign-in panel. */
   signIn: boolean;
+  /**
+   * Nobody is signed in and the option asks for a player (`signIn`): A opens
+   * the sign-in panel, which starts the game once somebody signed in, or
+   * (`suggested`) as a guest on X.
+   */
+  signInFirst: 'required' | 'suggested' | null;
   /** The slot (or the player's own save) holds something. */
   filled: boolean;
   /** When the slot was last saved, if known. */
@@ -26,20 +34,19 @@ export interface LaunchTile {
  * numbers match the manifest everywhere). `shown` narrows them down to the
  * options a category lists for the game, in its order.
  */
-export function launchTiles(
-  game: Game,
-  player: Pick<PlayerUiState, 'info' | 'saves' | 'personalSaves'>,
-  shown?: number[],
-): LaunchTile[] {
+export function launchTiles(game: Game, player: TilePlayer, shown?: number[]): LaunchTile[] {
   const tiles = allLaunchTiles(game, player);
   if (!shown) return tiles;
   return shown.flatMap((index) => tiles.filter((tile) => tile.optionIndex === index));
 }
 
-function allLaunchTiles(
-  game: Game,
-  player: Pick<PlayerUiState, 'info' | 'saves' | 'personalSaves'>,
-): LaunchTile[] {
+/** Only where players can sign in, and before anyone did. */
+function signInFirst(option: LaunchOption, player: TilePlayer): LaunchTile['signInFirst'] {
+  if (!player.enabled || player.info) return null;
+  return option.signIn === 'required' || option.signIn === 'suggested' ? option.signIn : null;
+}
+
+function allLaunchTiles(game: Game, player: TilePlayer): LaunchTile[] {
   return game.launchOptions.flatMap<LaunchTile>((option, optionIndex) => {
     if (option.personalSave && !player.personalSaves) return [];
     if (option.save === 'own') {
@@ -48,22 +55,44 @@ function allLaunchTiles(
       const others = game.launchOptions.some((o) => !o.personalSave && o.save !== 'own');
       if (!player.personalSaves && others) return [];
       const save = player.saves.find((s) => s.game === game.id && s.slot === 1);
+      const signIn = player.personalSaves && !player.info;
       return [
         {
           optionIndex,
           option,
           slot: null,
-          signIn: player.personalSaves && !player.info,
+          signIn,
+          signInFirst: signIn ? null : signInFirst(option, player),
           filled: !!player.info && save !== undefined,
           savedAt: (player.info && save?.updatedAt) || null,
         },
       ];
     }
     if (!option.personalSave) {
-      return [{ optionIndex, option, slot: null, signIn: false, filled: false, savedAt: null }];
+      return [
+        {
+          optionIndex,
+          option,
+          slot: null,
+          signIn: false,
+          signInFirst: signInFirst(option, player),
+          filled: false,
+          savedAt: null,
+        },
+      ];
     }
     if (!player.info) {
-      return [{ optionIndex, option, slot: null, signIn: true, filled: false, savedAt: null }];
+      return [
+        {
+          optionIndex,
+          option,
+          slot: null,
+          signIn: true,
+          signInFirst: null,
+          filled: false,
+          savedAt: null,
+        },
+      ];
     }
     return Array.from({ length: PERSONAL_SLOTS }, (_, i) => {
       const slot = i + 1;
@@ -73,6 +102,7 @@ function allLaunchTiles(
         option,
         slot,
         signIn: false,
+        signInFirst: null,
         filled: save !== undefined,
         savedAt: save?.updatedAt ?? null,
       };

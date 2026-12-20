@@ -186,6 +186,19 @@ fn save_start_name<S: serde::Serializer>(
     }))
 }
 
+/// Whether a launch option asks a guest to sign in first (`signIn` in the
+/// manifest). Only on a station with player sign-in; elsewhere everyone plays.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SignIn {
+    /// Only a signed-in player can start it.
+    Required,
+    /// A guest is asked to sign in, and may play without.
+    Suggested,
+    /// Nobody is asked.
+    Optional,
+}
+
 /// One way of starting a game (e.g. "Story mode", "Arcade mode"). A game
 /// with several options shows a picker in the UI; a game with exactly one
 /// launches straight away.
@@ -213,6 +226,9 @@ pub struct LaunchOption {
     /// (`leaderboard` in the manifest), and handed to the game as
     /// `SIDEQUEST_LEADERBOARD`.
     pub leaderboard: Option<String>,
+    /// `signIn`: `suggested` by default for an option with a leaderboard
+    /// (which can't be `optional`), `optional` otherwise.
+    pub sign_in: SignIn,
     #[serde(flatten)]
     pub launcher: Launcher,
 }
@@ -342,6 +358,7 @@ pub(crate) fn sample_game(id: &str, launchers: Vec<Launcher>) -> Game {
                 personal_save: false,
                 save: None,
                 leaderboard: None,
+                sign_in: SignIn::Optional,
                 launcher,
             })
             .collect(),
@@ -378,6 +395,7 @@ mod tests {
                 "personalSave": false,
                 "save": null,
                 "leaderboard": null,
+                "signIn": "optional",
                 "type": "steam",
                 "appId": 42
             })

@@ -23,7 +23,7 @@
 
 use crate::config::CategoryConfig;
 use crate::save_files::SaveRules;
-use crate::types::{Category, Game, LaunchOption, Launcher, SaveStart};
+use crate::types::{Category, Game, LaunchOption, Launcher, SaveStart, SignIn};
 use serde::{Deserialize, Deserializer};
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Component, Path, PathBuf};
@@ -146,6 +146,9 @@ struct LaunchOptionManifest {
     /// here so a malformed one only drops the leaderboard, not the game.
     #[serde(default)]
     leaderboard: Option<serde_norway::Value>,
+    /// `required`, `suggested` or `optional`; anything else only costs the choice.
+    #[serde(default, rename = "signIn")]
+    sign_in: Option<serde_norway::Value>,
     #[serde(flatten)]
     launcher: serde_norway::Mapping,
 }
@@ -283,6 +286,7 @@ pub fn load_game(dir: &Path) -> Result<LoadedGame, String> {
     for (i, mut opt) in manifest.launchers.into_iter().enumerate() {
         let n = i + 1;
         let leaderboard = leaderboard_id(opt.leaderboard.take(), n, &mut warnings);
+        let sign_in = sign_in_choice(opt.sign_in.take(), n, &mut warnings);
         let image_url = launch_images
             .get(&(n as u32))
             .map(|name| asset_url(dir, &id, &format!("launch/{name}")));
@@ -293,7 +297,7 @@ pub fn load_game(dir: &Path) -> Result<LoadedGame, String> {
                 ));
                 continue;
             }
-            personal = Some((launch_options.len(), n));
+            personal = Some((launch_options.len(), n, sign_in));
             launch_options.push(LaunchOption {
                 number: n,
                 label: non_blank(opt.label),
@@ -302,6 +306,8 @@ pub fn load_game(dir: &Path) -> Result<LoadedGame, String> {
                 personal_save: true,
                 save: None,
                 leaderboard,
+                // Set once the leaderboard it may borrow is known.
+                sign_in: SignIn::Optional,
                 // Placeholder until the emulator option is known.
                 launcher: Launcher::Steam {
                     app_id: 0,
@@ -321,12 +327,13 @@ pub fn load_game(dir: &Path) -> Result<LoadedGame, String> {
             image_url,
             personal_save: false,
             save,
+            sign_in: resolve_sign_in(sign_in, leaderboard.is_some(), n, &mut warnings),
             leaderboard,
             launcher: resolve_launcher_paths(launcher, dir)
                 .map_err(|e| format!("'{id}': launchers[{n}]: {e}"))?,
         });
     }
-    if let Some((index, n)) = personal {
+    if let Some((index, n, sign_in)) = personal {
         let emulator = launch_options.iter().find_map(|o| match &o.launcher {
             Launcher::Pcsx2 { .. } | Launcher::DuckStation { .. } if !o.personal_save => {
                 Some((o.launcher.clone(), o.leaderboard.clone()))
@@ -340,6 +347,8 @@ pub fn load_game(dir: &Path) -> Result<LoadedGame, String> {
                 if personal.leaderboard.is_none() {
                     personal.leaderboard = leaderboard;
                 }
+                personal.sign_in =
+                    resolve_sign_in(sign_in, personal.leaderboard.is_some(), n, &mut warnings);
             }
             None => {
                 warnings.push(format!(
@@ -536,6 +545,49 @@ fn leaderboard_id(
             ));
             None
         }
+    }
+}
+
+/// A launch option's `signIn` as written: `None` when absent or unknown.
+fn sign_in_choice(
+    raw: Option<serde_norway::Value>,
+    n: usize,
+    warnings: &mut Vec<String>,
+) -> Option<SignIn> {
+    let raw = raw.filter(|v| !v.is_null())?;
+    match raw.as_str().map(str::trim) {
+        Some("required") => Some(SignIn::Required),
+        Some("suggested") => Some(SignIn::Suggested),
+        Some("optional") => Some(SignIn::Optional),
+        Some("") => None,
+        _ => {
+            warnings.push(format!(
+                "launchers[{n}]: unknown `signIn` (required, suggested or optional) - ignored"
+            ));
+            None
+        }
+    }
+}
+
+/// A score nobody is asked to sign in for is lost: an option with a
+/// leaderboard asks guests at least.
+fn resolve_sign_in(
+    choice: Option<SignIn>,
+    leaderboard: bool,
+    n: usize,
+    warnings: &mut Vec<String>,
+) -> SignIn {
+    match (choice, leaderboard) {
+        (Some(SignIn::Optional), true) => {
+            warnings.push(format!(
+                "launchers[{n}]: `signIn: optional` doesn't go with a `leaderboard` - guests are \
+                 asked to sign in"
+            ));
+            SignIn::Suggested
+        }
+        (Some(choice), _) => choice,
+        (None, true) => SignIn::Suggested,
+        (None, false) => SignIn::Optional,
     }
 }
 
@@ -1694,6 +1746,81 @@ launchers:
         assert!(text.contains("launchers[3]: `leaderboard`"), "{text}");
         let v = serde_json::to_value(&opts[0]).unwrap();
         assert_eq!(v["leaderboard"], "3f2b8c1e-0d4a-4b7e-9f00-123456789abc");
+    }
+
+    #[test]
+    fn sign_in_defaults_to_suggested_with_a_leaderboard() {
+        let root = TempDir::new().unwrap();
+        let manifest = r#"
+title: T
+developer: D
+players: "1"
+releaseDate: "2024"
+launchers:
+  - type: executable
+    path: "true"
+  - type: executable
+    path: "true"
+    leaderboard: board-1
+  - type: executable
+    path: "true"
+    signIn: required
+  - type: executable
+    path: "true"
+    signIn: suggested
+  - type: executable
+    path: "true"
+    leaderboard: board-1
+    signIn: optional
+  - type: executable
+    path: "true"
+    leaderboard: board-1
+    signIn: required
+  - type: executable
+    path: "true"
+    signIn: always
+"#;
+        let dir = package(&root, "si", manifest);
+        let loaded = load_game(&dir).unwrap();
+        let choices: Vec<_> = loaded
+            .game
+            .launch_options
+            .iter()
+            .map(|o| o.sign_in)
+            .collect();
+        assert_eq!(
+            choices,
+            [
+                SignIn::Optional,
+                SignIn::Suggested,
+                SignIn::Required,
+                SignIn::Suggested,
+                SignIn::Suggested,
+                SignIn::Required,
+                SignIn::Optional,
+            ]
+        );
+        let text = loaded.warnings.join("\n");
+        assert!(text.contains("launchers[5]: `signIn: optional`"), "{text}");
+        assert!(text.contains("launchers[7]: unknown `signIn`"), "{text}");
+        assert!(!text.contains("unknown manifest key"), "{text}");
+        let v = serde_json::to_value(&loaded.game.launch_options).unwrap();
+        assert_eq!(
+            (&v[0]["signIn"], &v[1]["signIn"], &v[2]["signIn"]),
+            (&"optional".into(), &"suggested".into(), &"required".into())
+        );
+    }
+
+    #[test]
+    fn personal_save_asks_guests_for_the_leaderboard_it_borrows() {
+        let root = TempDir::new().unwrap();
+        let manifest = format!(
+            "{PS2}  - type: pcsx2\n    isoPath: ico.iso\n    leaderboard: board-1\n\
+             \x20 - type: personal-save\n"
+        );
+        let dir = package(&root, "ico", &manifest);
+        let opts = load_game(&dir).unwrap().game.launch_options;
+        assert_eq!(opts[1].sign_in, SignIn::Suggested);
     }
 
     #[test]

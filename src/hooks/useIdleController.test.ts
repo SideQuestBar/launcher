@@ -74,11 +74,13 @@ const makeState = (overrides: Partial<LauncherState> = {}): LauncherState => ({
   playtimes: {},
   idleActive: false,
   player: DEFAULT_PLAYER_STATE,
+  signInToLaunch: null,
   ...overrides,
 });
 
 const makeActions = (): LauncherActions => ({
   setView: vi.fn(),
+  askSignInToLaunch: vi.fn(),
   setData: vi.fn(),
   reloadData: vi.fn(),
   setUiConfig: vi.fn(),
