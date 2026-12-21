@@ -96,6 +96,13 @@ const FORCE_CLOSE_TIMEOUT_MS = 30_000;
  */
 const PRELOAD_TIMEOUT_MS = 10_000;
 
+/**
+ * How often the page tells the backend it is alive. The backend restarts the
+ * launcher when these stop while it is on screen (`webview_watchdog.rs`): a
+ * crashed or hung web process otherwise leaves a frozen picture forever.
+ */
+const HEARTBEAT_MS = 5_000;
+
 export function preloadImages(games: Game[], timeoutMs = PRELOAD_TIMEOUT_MS): Promise<unknown> {
   // Tiles show a scaled copy of the cover and of the launch-option images
   // (`tileImageUrl`); asking for them here has the backend make the copies
@@ -309,6 +316,12 @@ function LauncherApp() {
       if (disposed) cleanup();
       else cleanups.push(cleanup);
     };
+
+    // Before anything is loaded: a page stuck on the loading screen is alive.
+    const beat = () => void invoke('ui_heartbeat').catch(() => {});
+    beat();
+    const heartbeat = window.setInterval(beat, HEARTBEAT_MS);
+    register(() => window.clearInterval(heartbeat));
 
     /**
      * Register one input/event source, isolating its failure.

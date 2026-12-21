@@ -61,6 +61,9 @@ sha2 = "0.11"
 uuid = { version = "1", features = ["v4"] }
 # The toast helper window (toast.rs); the same GTK 3 bindings Tauri links.
 gtk = "0.19"
+# The page's `web-process-terminated` signal (webview_watchdog.rs); the same
+# WebKitGTK bindings Tauri links.
+webkit2gtk = { version = "3.1", features = ["v2_20"] }
 # Watches the games folder so new or changed packages load without a restart
 # (library_watch.rs).
 inotify = { version = "0.11", default-features = false }

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- The launcher restarts by itself when its screen freezes: the page it draws could crash, be ended for using too much memory or hang, leaving a still picture (a slide of the idle slideshow, typically) that no button woke up while the launcher looked fine from outside. The page now sends a sign of life every 5 seconds, and the launcher restarts when the page's process ends or stays silent for 90 seconds (never while a game runs; at most 3 times in 30 minutes). Each restart is logged with its cause and reported to the platform as a launcher error, and the page's memory use is logged every 30 minutes.
+
 ## [1.1.0] - 2026-12-20
 
 ### Added

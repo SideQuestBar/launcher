@@ -115,6 +115,7 @@ The two automated layers are Rust (`cargo test`) and the Vitest frontend suite (
 | `steam.rs` | Steam appmanifest discovery |
 | `playtime.rs` | Per-game lifetime totals, persisted JSON, atomic + fsynced writes |
 | `effects.rs` | `ActionEffects` trait - destructive system actions (restart/reboot/shutdown) shared by the MQTT dispatcher and the Settings-menu commands |
+| `webview_watchdog.rs` | `webview-watchdog` thread: restarts the launcher when the page's web process ends (WebKit `web-process-terminated`) or the page stops sending `ui_heartbeat` (every 5 s from `App.tsx`) for 90 s; never while a game runs, at most 3 times in 30 minutes |
 | `audio.rs` | Default-sink volume control via `pactl` (PulseAudio / PipeWire) |
 | `util.rs` | `lock_or_recover` (poison-recovering mutex lock), `signal_pid` / `signal_pgid` (direct `kill(2)`), `run_with_timeout` (bounded wait on helper binaries) |
 | `controller.rs` | gilrs gamepad polling loop (8ms), button/axis mapping, event emit |

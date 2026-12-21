@@ -187,6 +187,12 @@ pub async fn get_leaderboard(
     blocking(move || p.leaderboard(&id, period.as_deref())).await
 }
 
+/// The page's sign of life, every few seconds (`webview_watchdog.rs`).
+#[tauri::command]
+pub fn ui_heartbeat(health: State<'_, std::sync::Arc<crate::webview_watchdog::WebviewHealth>>) {
+    health.beat();
+}
+
 #[tauri::command]
 pub async fn get_player_state(
     app_handle: tauri::AppHandle,

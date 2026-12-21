@@ -44,6 +44,7 @@ mod toast;
 mod types;
 mod updater;
 mod util;
+mod webview_watchdog;
 mod window_utils;
 
 // Re-export the few types integration tests need at crate root.
@@ -581,6 +582,7 @@ pub fn run() {
             commands::player_login_poll,
             commands::player_sign_out,
             commands::player_toggle_favorite,
+            commands::ui_heartbeat,
             // ── Debug-only inspection hook (stripped from release builds) ──
             #[cfg(debug_assertions)]
             commands::_test_inspect_state,
@@ -864,6 +866,14 @@ pub fn run() {
                     }
                 });
             }
+
+            // Restart the launcher if its page dies or hangs.
+            let webview_health = Arc::new(webview_watchdog::WebviewHealth::default());
+            app.manage(Arc::clone(&webview_health));
+            if let Some(window) = app.get_webview_window("main") {
+                webview_watchdog::watch_termination(&window, Arc::clone(&webview_health));
+            }
+            webview_watchdog::spawn(app.handle().clone(), webview_health, Arc::clone(&shutdown));
 
             // Reconcile the XDG autostart entry with the configured value.
             // Cheap on the happy path (already-in-sync → no-op), and means
