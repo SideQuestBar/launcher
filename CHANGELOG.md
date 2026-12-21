@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.1] - 2026-12-21
+
+### Changed
+
+- **Leaderboard periods** - the leaderboard panel shows its periods in turn, with a progress bar for the time left on each; pressing the right stick shows the next one.
+
 ### Fixed
 
 - The launcher restarts by itself when its screen freezes: the page it draws could crash, be ended for using too much memory or hang, leaving a still picture (a slide of the idle slideshow, typically) that no button woke up while the launcher looked fine from outside. The page now sends a sign of life every 5 seconds, and the launcher restarts when the page's process ends or stays silent for 90 seconds (never while a game runs; at most 3 times in 30 minutes). Each restart is logged with its cause and reported to the platform as a launcher error, and the page's memory use is logged every 30 minutes.
@@ -55,7 +61,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Multi-compositor window focus** - Hyprland, Sway, KDE Plasma (Wayland), generic Wayland, and X11.
 - **File logging** - every session writes a timestamped `~/.local/share/bar.side-quest.launcher/sidequest-launcher-<timestamp>.log` (path configurable, old logs pruned after `retentionDays`). Log level is set in `config.yaml`, via the `RUST_LOG` env var, or with the `--log-level <LEVEL>` CLI flag.
 
-[Unreleased]: https://github.com/SideQuestBar/launcher/compare/v1.1.0...HEAD
+[Unreleased]: https://github.com/SideQuestBar/launcher/compare/v1.1.1...HEAD
+[1.1.1]: https://github.com/SideQuestBar/launcher/compare/v1.1.0...v1.1.1
 [1.1.0]: https://github.com/SideQuestBar/launcher/compare/v1.0.1...v1.1.0
 [1.0.1]: https://github.com/SideQuestBar/launcher/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/SideQuestBar/launcher/releases/tag/v1.0.0
