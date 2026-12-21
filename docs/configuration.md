@@ -25,6 +25,7 @@ To load another file, start the launcher with `--config <PATH>` (or `--config=<P
 - [logging](#logging)
 - [controller](#controller)
 - [updater](#auto-updates)
+- [systemUpdates](#systemupdates)
 - [autostart](#autostart)
 - [mqtt](#mqtt)
 - [remote](#remote)
@@ -216,6 +217,23 @@ via GitHub repo secrets.
    files: `<name>.AppImage`, `<name>.AppImage.sig`, and `latest.json`. If
    any of those are missing, the signing step didn't run - check the
    workflow logs for `Signature file ... not found`.
+
+---
+
+## `systemUpdates`
+
+Optional. Off by default. Counts - and with `mode: auto` installs - the pending updates of the operating system (CachyOS / Arch, Fedora, Debian / Ubuntu). Installing needs `scripts/system-updates.sh` set up once on the machine, and restarts it.
+
+```yaml
+systemUpdates:
+  mode: auto                   # "off", "notify" or "auto"
+  days: [mon, tue, wed, thu]   # default: every day
+  from: "04:00"
+  to: "07:00"
+  checkIntervalHours: 6
+```
+
+See [system-updates.md](system-updates.md) for the fields, what happens during an update, and the risks.
 
 ---
 

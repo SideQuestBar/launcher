@@ -39,6 +39,7 @@ pub mod remote;
 pub mod save_files;
 mod share_button;
 pub mod steam;
+pub mod system_updates;
 mod thumbnails;
 mod toast;
 mod types;
@@ -413,6 +414,8 @@ pub struct AppState {
     pub effects: Arc<dyn effects::ActionEffects>,
     /// Remote management (`remote:` in config.yaml); `None` when disabled.
     pub remote: Option<Arc<remote::Remote>>,
+    /// Updates of the operating system (`systemUpdates:` in config.yaml).
+    pub system_updates: Arc<system_updates::SystemUpdates>,
     /// Exchanges save files around a launch; the players' store when player
     /// sign-in is on.
     pub saves: Arc<remote::saves::Saves>,
@@ -658,6 +661,16 @@ pub fn run() {
                 memory_cards::MemoryCards::new(&app_data_dir, &launcher_config.runners);
             let playtime = Arc::new(PlaytimeStore::load(app_data_dir.join("playtime.json")));
             let game_process = Arc::new(GameProcessManager::new(Arc::clone(&playtime)));
+            let (system_updates, system_updates_worker) = system_updates::SystemUpdates::new(
+                launcher_config.system_updates.clone(),
+                &app_data_dir,
+                Box::new(system_updates::Station {
+                    app: app.handle().clone(),
+                    cache: app_data_dir.join("cache").join("system-updates"),
+                    language: launcher_config.ui.language.clone(),
+                    locked: AtomicBool::new(false),
+                }),
+            );
             let remote = remote_boot.map(|boot| {
                 let mqtt = launcher_config.mqtt.as_ref().and_then(mqtt::status_identity);
                 let emit_handle = app.handle().clone();
@@ -698,6 +711,7 @@ pub fn run() {
                     player_hooks,
                     running_game,
                     packages_idle,
+                    Arc::clone(&system_updates),
                 )
             });
             // Presets, new games and common saves work without players (and
@@ -755,6 +769,7 @@ pub fn run() {
                 paused_by_lock: AtomicBool::new(false),
                 effects: Arc::clone(&effects),
                 remote,
+                system_updates,
                 saves,
                 memory_cards,
                 feedback_pulse: Arc::clone(&feedback_pulse),
@@ -886,6 +901,8 @@ pub fn run() {
             // `updater.check_delay_secs` before hitting the network so the
             // first paint isn't competing for bandwidth.
             updater::spawn_auto_check(app.handle().clone(), updater_for_setup);
+
+            system_updates_worker.spawn();
 
             Ok(())
         })

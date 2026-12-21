@@ -108,6 +108,20 @@ runners:
 #   checkDelaySecs: 30          # seconds to wait after launch before the first check
 
 # ---------------------------------------------------------------------------
+# System updates (optional - defaults shown commented out)
+# ---------------------------------------------------------------------------
+# Updates of the operating system itself (CachyOS / Arch, Fedora, Debian /
+# Ubuntu). Installing them needs scripts/system-updates.sh set up once on the
+# machine, and restarts it. See docs/system-updates.md.
+# systemUpdates:
+#   mode: off                   # "off", "notify" (only count them) or "auto"
+#                               # (install them in the window below)
+#   days: [mon, tue, wed, thu, fri, sat, sun]  # auto: days a window starts on
+#   from: "04:00"               # auto: the window, in local time; an end
+#   to: "07:00"                 # before the start is the next morning
+#   checkIntervalHours: 6       # hours between checks
+
+# ---------------------------------------------------------------------------
 # Autostart (optional - defaults shown commented out)
 # ---------------------------------------------------------------------------
 # Off by default. Flipping `enabled` to true registers an XDG .desktop entry

@@ -224,6 +224,22 @@ pub(super) fn dispatch_action(
                 &publish_result,
             );
         }
+        "check_updates" | "system_update" => {
+            use tauri::Manager;
+            let updates = app_handle
+                .try_state::<crate::AppState>()
+                .map(|s| Arc::clone(&s.system_updates));
+            run_update_action(
+                action,
+                cfg.allow_system_actions,
+                &|install| match &updates {
+                    None => (false, "the launcher is still starting"),
+                    Some(u) if install => u.request_install(),
+                    Some(u) => u.request_check(),
+                },
+                &publish_result,
+            );
+        }
         "upload_logs" => {
             use tauri::Manager;
             let remote = app_handle
@@ -660,6 +676,24 @@ fn run_system_action(
     }
 }
 
+/// `check_updates` only looks; `system_update` ends in a reboot, so it is gated
+/// like one. `request` gets whether to install and returns the ack.
+fn run_update_action(
+    action: &str,
+    allowed: bool,
+    request: &dyn Fn(bool) -> (bool, &'static str),
+    publish_result: &dyn Fn(bool, &str),
+) {
+    let install = action == "system_update";
+    if install && !allowed {
+        log::warn!("MQTT: {action} blocked (allow_system_actions=false)");
+        publish_result(false, "blocked: allow_system_actions=false");
+        return;
+    }
+    let (ok, message) = request(install);
+    publish_result(ok, message);
+}
+
 /// Resolve the action verb for an inbound message, or `None` when the message
 /// must not be acted on.
 ///
@@ -914,6 +948,35 @@ mod tests {
         let publish = |_: bool, _: &str| log.lock().unwrap().push("ack");
         run_system_action("restart", true, &fx, &publish);
         assert_eq!(*log.lock().unwrap(), vec!["ack", "effect"]);
+    }
+
+    #[test]
+    fn a_system_update_is_gated_like_a_reboot_but_a_check_is_not() {
+        let run = |action: &str, allowed: bool| {
+            let asked = std::cell::RefCell::new(Vec::new());
+            let acks = std::cell::RefCell::new(Vec::new());
+            run_update_action(
+                action,
+                allowed,
+                &|install| {
+                    asked.borrow_mut().push(install);
+                    (true, "ok")
+                },
+                &|ok, m| acks.borrow_mut().push((ok, m.to_string())),
+            );
+            (asked.into_inner(), acks.into_inner())
+        };
+        assert_eq!(run("system_update", true).0, [true]);
+        let (asked, acks) = run("system_update", false);
+        assert!(asked.is_empty());
+        assert_eq!(
+            acks,
+            [(false, "blocked: allow_system_actions=false".to_string())]
+        );
+        assert_eq!(
+            run("check_updates", false),
+            (vec![false], vec![(true, "ok".to_string())])
+        );
     }
 
     #[test]

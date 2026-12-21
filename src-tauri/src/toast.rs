@@ -112,11 +112,11 @@ impl Toast {
 
 /// The messages the launcher itself shows, in the UI language (`ui.language`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(clippy::enum_variant_names)]
 pub enum Message {
     ScreenshotSaved,
     ScreenshotSignIn,
     ScreenshotFailed,
+    SystemUpdate,
 }
 
 /// (title, body) of `message` in `language` (`en` for an unknown one).
@@ -146,6 +146,18 @@ pub fn text(message: Message, language: &str) -> (&'static str, &'static str) {
         ("fr", ScreenshotFailed) => (
             "La capture d'écran a échoué",
             "Réessaie dans un instant.",
+        ),
+        ("de", SystemUpdate) => (
+            "Updates werden installiert",
+            "Diese Station startet jetzt neu und ist in ein paar Minuten wieder da.",
+        ),
+        ("fr", SystemUpdate) => (
+            "Installation des mises à jour",
+            "Cette borne redémarre maintenant et sera de retour dans quelques minutes.",
+        ),
+        (_, SystemUpdate) => (
+            "Installing updates",
+            "This station restarts now and is back in a few minutes.",
         ),
         (_, ScreenshotSaved) => (
             "Screenshot saved",
@@ -443,6 +455,7 @@ mod tests {
             Message::ScreenshotSaved,
             Message::ScreenshotSignIn,
             Message::ScreenshotFailed,
+            Message::SystemUpdate,
         ] {
             let en = text(message, "en");
             assert_eq!(text(message, "xx"), en, "unknown language falls back");

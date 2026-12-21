@@ -371,7 +371,7 @@ check_nvidia() {
 
 # ── steps ───────────────────────────────────────────────────────────────────
 
-STEPS=9
+STEPS=10
 STEP=0
 DONE=()
 SKIPPED=()
@@ -851,6 +851,36 @@ Terminal=false"
   fi
 }
 
+step_system_updates() {
+  case $FAMILY in
+    arch|debian|fedora) ;;
+    *) skip "supported on Arch, Fedora and Debian/Ubuntu only"; return ;;
+  esac
+  [[ -z $IMMUTABLE ]] || { skip "$IMMUTABLE: it updates as a whole"; return; }
+  if [[ $FAMILY == arch ]]; then
+    # checkupdates, which counts the updates without touching pacman's databases.
+    local missing
+    mapfile -t missing < <(missing_pkgs pacman-contrib fakeroot)
+    pkg_install "${missing[@]}"
+  fi
+  local src
+  src="$(dirname "$(realpath -- "$0")")/system-updates.sh"
+  if [[ -r $src ]]; then
+    run bash "$src" install "$KIOSK_USER"
+    return
+  fi
+  # This script was downloaded on its own.
+  local url="https://raw.githubusercontent.com/$LAUNCHER_REPO/master/scripts/system-updates.sh"
+  info "Downloading $url"
+  if (( DRY_RUN )); then src=/tmp/sidelauncher-system-updates.sh; else src=$(mktemp); fi
+  if run curl -fsSL -o "$src" "$url"; then
+    run bash "$src" install "$KIOSK_USER"
+  else
+    skip "download failed; get scripts/system-updates.sh and run: sudo ./system-updates.sh install $KIOSK_USER"
+  fi
+  run rm -f "$src"
+}
+
 # ── main ────────────────────────────────────────────────────────────────────
 
 (( DRY_RUN )) || [[ $EUID -eq 0 ]] || die "run as root: sudo $0 $* (or pass --dry-run)"
@@ -881,7 +911,7 @@ asked for first (Enter takes the default, q quits):
   2. Required packages              7. KDE Plasma kiosk settings
   3. Optional packages              8. Autologin
   4. SideLauncher                   9. Launcher config.yaml
-  5. Steam, PCSX2, DuckStation
+  5. Steam, PCSX2, DuckStation     10. System updates
 EOF
 
 STEP=1
@@ -921,6 +951,10 @@ run_step "Autologin" \
 run_step "Launcher config.yaml" \
   "Writes ~/.local/share/$APP_ID/config.yaml for $KIOSK_USER: the emulator paths from step 5 and autostart, plus the autostart entry that starts the launcher at login. An existing config is backed up and only missing sections are added." \
   step_config
+
+run_step "System updates" \
+  "Lets the launcher install the system's pending updates, when an admin asks for it or on the schedule in config.yaml (systemUpdates, off by default): adds systemd services that download them and install them during a reboot, and a polkit rule that lets $KIOSK_USER start exactly those. Undo with: sudo ./scripts/system-updates.sh uninstall" \
+  step_system_updates
 
 # ── summary ─────────────────────────────────────────────────────────────────
 

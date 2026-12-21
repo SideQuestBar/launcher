@@ -148,6 +148,18 @@ categories: []
 #   checkDelaySecs: 30          # seconds to wait after launch before checking
 
 # ---------------------------------------------------------------------------
+# System updates (optional)
+# ---------------------------------------------------------------------------
+# Updates of the operating system (CachyOS / Arch, Fedora, Debian / Ubuntu).
+# Installing them needs scripts/system-updates.sh set up once on the machine.
+# systemUpdates:
+#   mode: off                   # "off", "notify" (only count) or "auto"
+#   days: [mon, tue, wed, thu, fri, sat, sun]  # auto: when a window starts
+#   from: "04:00"               # auto: the window, in local time
+#   to: "07:00"
+#   checkIntervalHours: 6
+
+# ---------------------------------------------------------------------------
 # Autostart (optional)
 # ---------------------------------------------------------------------------
 # Off by default. Flipping `enabled` to true registers an XDG .desktop entry
@@ -941,6 +953,40 @@ updater:
         assert!(cfg.updater.enabled);
         assert_eq!(cfg.updater.channel, UpdateChannel::Prerelease);
         assert_eq!(cfg.updater.check_delay_secs, 5);
+    }
+
+    #[test]
+    fn system_updates_are_off_unless_configured() {
+        let dir = TempDir::new().unwrap();
+        let cfg = load_config(&write_config(&dir, "categories: []\n")).unwrap();
+        assert_eq!(cfg.system_updates, SystemUpdatesConfig::default());
+        assert_eq!(cfg.system_updates.mode, SystemUpdateMode::Off);
+        assert_eq!(cfg.system_updates.days.len(), 7);
+    }
+
+    #[test]
+    fn system_updates_parse_and_round_trip() {
+        let dir = TempDir::new().unwrap();
+        // Unquoted times too.
+        let p = write_config(
+            &dir,
+            "systemUpdates:\n  mode: auto\n  days: [mon, fri]\n  from: 23:30\n  to: \"05:00\"\n  checkIntervalHours: 12\n",
+        );
+        let updates = load_config(&p).unwrap().system_updates;
+        assert_eq!(updates.mode, SystemUpdateMode::Auto);
+        assert_eq!(updates.days, [Day::Mon, Day::Fri]);
+        assert_eq!(updates.check_interval_hours, 12);
+        let json = serde_json::to_value(&updates).unwrap();
+        assert_eq!(json["from"], "23:30");
+        assert_eq!(json["to"], "05:00");
+        assert_eq!(json["mode"], "auto");
+    }
+
+    #[test]
+    fn system_updates_reject_a_time_that_is_none() {
+        let dir = TempDir::new().unwrap();
+        let p = write_config(&dir, "systemUpdates:\n  from: \"25:00\"\n");
+        assert!(load_config(&p).is_err());
     }
 
     #[test]

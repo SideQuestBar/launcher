@@ -14,14 +14,14 @@
 //! by the deployment's). A section the platform doesn't send is left alone.
 
 use super::model::{fsync_dir, read_json, write_json_atomic};
-use crate::config::LauncherConfig;
+use crate::config::{LauncherConfig, SystemUpdatesConfig};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use serde_norway::{Mapping, Value as Yaml};
 use std::path::{Path, PathBuf};
 
 /// Top-level sections taken from the platform as a whole.
-const MANAGED_SECTIONS: [&str; 7] = [
+const MANAGED_SECTIONS: [&str; 8] = [
     "mqtt",
     "runners",
     "ui",
@@ -29,7 +29,11 @@ const MANAGED_SECTIONS: [&str; 7] = [
     "controller",
     "updater",
     "autostart",
+    LIVE_SECTION,
 ];
+/// The section that needs no launcher restart: a changed schedule reaches
+/// [`crate::system_updates`] right away.
+const LIVE_SECTION: &str = "systemUpdates";
 /// `remote.*` keys that stay whatever the local file says.
 const LOCAL_REMOTE_KEYS: [&str; 3] = ["enabled", "url", "token"];
 
@@ -224,15 +228,16 @@ impl ConfigSync {
     }
 
     /// What a sync fetched: `None` when the platform doesn't manage this
-    /// station's config. Writes it when its revision isn't on disk yet.
-    pub fn offer(&mut self, managed: Option<&ManagedConfig>) {
+    /// station's config. Writes it when its revision isn't on disk yet, and
+    /// then returns the section that takes effect right away.
+    pub fn offer(&mut self, managed: Option<&ManagedConfig>) -> Option<SystemUpdatesConfig> {
         let Some(managed) = managed else {
             self.status.error = None;
-            return;
+            return None;
         };
         if self.status.revision.as_deref() == Some(managed.revision.as_str()) {
             self.status.error = None;
-            return;
+            return None;
         }
         let written = apply(&self.config_path, &managed.config).and_then(|changed| {
             let state = Written {
@@ -244,23 +249,44 @@ impl ConfigSync {
         });
         match written {
             Ok(changed) => {
+                self.status.revision = Some(managed.revision.clone());
+                self.status.error = None;
+                let live = self.take_live_section(&managed.revision);
                 log::info!(
-                    "remote: config revision {} {} - it takes effect at the next launcher start",
+                    "remote: config revision {} {}{}",
                     managed.revision,
                     if changed {
                         "written to config.yaml"
                     } else {
                         "matches config.yaml"
+                    },
+                    if self.status.running_revision == self.status.revision {
+                        ""
+                    } else {
+                        " - it takes effect at the next launcher start"
                     }
                 );
-                self.status.revision = Some(managed.revision.clone());
-                self.status.error = None;
+                live
             }
             Err(e) => {
                 log::warn!("remote: the platform's config was not applied: {e}");
                 self.status.error = Some(e);
+                None
             }
         }
+    }
+
+    /// The file was just written: what of it runs from now on. When nothing
+    /// else differs from what this process loaded, no restart is needed.
+    fn take_live_section(&mut self, revision: &str) -> Option<SystemUpdatesConfig> {
+        let text = std::fs::read_to_string(&self.config_path).ok()?;
+        let written: LauncherConfig = serde_norway::from_str(&text).ok()?;
+        let on_disk = running_config(&written);
+        self.status.running[LIVE_SECTION] = on_disk[LIVE_SECTION].clone();
+        if self.status.running == on_disk {
+            self.status.running_revision = Some(revision.to_string());
+        }
+        Some(written.system_updates)
     }
 }
 
@@ -423,6 +449,34 @@ remote:
     }
 
     #[test]
+    fn a_changed_update_schedule_needs_no_restart() {
+        let dir = TempDir::new().unwrap();
+        let (config, state, cfg) = station(&dir);
+        let mut sync = ConfigSync::new(&config, state, &cfg);
+        let offer = |revision: &str, value: Value| ManagedConfig {
+            revision: revision.into(),
+            config: managed(value),
+        };
+        let schedule = json!({ "mode": "auto", "days": ["mon"], "from": "02:30", "to": "05:00" });
+        let live = sync
+            .offer(Some(&offer("r1", json!({ "systemUpdates": schedule }))))
+            .expect("live section");
+        assert_eq!(live.mode, crate::config::SystemUpdateMode::Auto);
+        assert_eq!(live.days, [crate::config::Day::Mon]);
+        assert_eq!(sync.status().running_revision.as_deref(), Some("r1"));
+        assert_eq!(sync.status().running["systemUpdates"]["from"], "02:30");
+
+        // Together with something that does need one.
+        let both = json!({ "systemUpdates": { "mode": "notify" }, "ui": { "language": "fr" } });
+        let live = sync.offer(Some(&offer("r2", both))).expect("live section");
+        assert_eq!(live.mode, crate::config::SystemUpdateMode::Notify);
+        assert_eq!(sync.status().revision.as_deref(), Some("r2"));
+        assert_eq!(sync.status().running_revision.as_deref(), Some("r1"));
+        assert_eq!(sync.status().running["systemUpdates"]["mode"], "notify");
+        assert_eq!(sync.status().running["ui"]["language"], "de");
+    }
+
+    #[test]
     fn an_invalid_config_leaves_the_file_alone_and_is_reported() {
         let dir = TempDir::new().unwrap();
         let (config, state, cfg) = station(&dir);
@@ -527,6 +581,13 @@ remote:
       "channel": "stable",
       "checkDelaySecs": 30
     },
+    "systemUpdates": {
+      "mode": "auto",
+      "days": ["mon", "tue"],
+      "from": "04:00",
+      "to": "07:00",
+      "checkIntervalHours": 6
+    },
     "autostart": {
       "enabled": false,
       "args": []
@@ -574,6 +635,11 @@ remote:
         assert_eq!(cfg.remote.player.screenshot_command[0], "spectacle");
         assert_eq!(cfg.remote.token, "sls_secret");
         assert_eq!(cfg.categories.len(), 1);
+        assert_eq!(
+            cfg.system_updates.mode,
+            crate::config::SystemUpdateMode::Auto
+        );
+        assert_eq!(cfg.system_updates.days.len(), 2);
     }
 
     #[test]

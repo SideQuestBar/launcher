@@ -608,6 +608,120 @@ pub struct AutostartConfig {
     pub args: Vec<String>,
 }
 
+/// When and how the operating system's own updates are installed
+/// ([`crate::system_updates`]). Off by default.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SystemUpdateMode {
+    /// Never looks for updates.
+    #[default]
+    Off,
+    /// Counts the pending updates; installs them only when asked to.
+    Notify,
+    /// Also installs them by itself, inside the time window.
+    Auto,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Day {
+    Mon,
+    Tue,
+    Wed,
+    Thu,
+    Fri,
+    Sat,
+    Sun,
+}
+
+impl From<chrono::Weekday> for Day {
+    fn from(day: chrono::Weekday) -> Self {
+        match day {
+            chrono::Weekday::Mon => Self::Mon,
+            chrono::Weekday::Tue => Self::Tue,
+            chrono::Weekday::Wed => Self::Wed,
+            chrono::Weekday::Thu => Self::Thu,
+            chrono::Weekday::Fri => Self::Fri,
+            chrono::Weekday::Sat => Self::Sat,
+            chrono::Weekday::Sun => Self::Sun,
+        }
+    }
+}
+
+/// A local time of day, `HH:MM`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct TimeOfDay(pub chrono::NaiveTime);
+
+impl TryFrom<String> for TimeOfDay {
+    type Error = String;
+    fn try_from(text: String) -> Result<Self, Self::Error> {
+        chrono::NaiveTime::parse_from_str(text.trim(), "%H:%M")
+            .map(Self)
+            .map_err(|_| format!("'{text}' is not a time of day (HH:MM)"))
+    }
+}
+
+impl From<TimeOfDay> for String {
+    fn from(time: TimeOfDay) -> Self {
+        time.0.format("%H:%M").to_string()
+    }
+}
+
+/// `systemUpdates`: updates of the operating system (pacman, dnf, apt).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SystemUpdatesConfig {
+    #[serde(default)]
+    pub mode: SystemUpdateMode,
+    /// `auto`: the days a window starts on. Default: every day.
+    #[serde(default = "default_update_days")]
+    pub days: Vec<Day>,
+    /// `auto`: start of the window, local time. Default: `04:00`.
+    #[serde(default = "default_update_from")]
+    pub from: TimeOfDay,
+    /// `auto`: end of the window; before `from` means the next morning.
+    /// Default: `07:00`.
+    #[serde(default = "default_update_to")]
+    pub to: TimeOfDay,
+    /// Hours between checks. At least 1. Default: 6.
+    #[serde(default = "default_update_check_hours")]
+    pub check_interval_hours: u32,
+}
+
+fn default_update_days() -> Vec<Day> {
+    use Day::*;
+    vec![Mon, Tue, Wed, Thu, Fri, Sat, Sun]
+}
+
+fn hour(hour: u32) -> TimeOfDay {
+    TimeOfDay(chrono::NaiveTime::from_hms_opt(hour, 0, 0).unwrap_or_default())
+}
+
+fn default_update_from() -> TimeOfDay {
+    hour(4)
+}
+
+fn default_update_to() -> TimeOfDay {
+    hour(7)
+}
+
+fn default_update_check_hours() -> u32 {
+    6
+}
+
+impl Default for SystemUpdatesConfig {
+    fn default() -> Self {
+        Self {
+            mode: SystemUpdateMode::Off,
+            days: default_update_days(),
+            from: default_update_from(),
+            to: default_update_to(),
+            check_interval_hours: default_update_check_hours(),
+        }
+    }
+}
+
 fn default_sync_interval_mins() -> u32 {
     15
 }
@@ -797,6 +911,8 @@ pub struct LauncherConfig {
     pub updater: UpdaterConfig,
     #[serde(default)]
     pub autostart: AutostartConfig,
+    #[serde(default, rename = "systemUpdates")]
+    pub system_updates: SystemUpdatesConfig,
     #[serde(default)]
     pub remote: RemoteConfig,
 }

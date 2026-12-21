@@ -59,6 +59,7 @@ Every step is explained and asked for before it runs (Enter takes the default, `
 
 8. **Autologin.** Logs the cabinet user into the Plasma (Wayland) session at boot, and again if the session ends. Plasma Login Manager (`/etc/plasmalogin.conf`, backed up first) and SDDM (`/etc/sddm.conf.d/50-sidelauncher-autologin.conf`) are supported; with another login manager the script offers to switch to SDDM.
 9. **Launcher `config.yaml`.** Creates `~/.local/share/bar.side-quest.launcher/config.yaml` with the emulator paths from step 5 and `autostart.enabled: true`, plus the `~/.config/autostart/SideLauncher.desktop` entry - the launcher maintains that entry itself, but only once it has run, so without it the first boot would not start it. An existing `config.yaml` is backed up and only sections it lacks are added; for sections it already has, the script prints what to merge by hand.
+10. **System updates.** Lets the launcher install the pending updates of the operating system (Arch, Fedora and Debian families): `pacman-contrib` and `fakeroot` on Arch, then `scripts/system-updates.sh install <user>`. Nothing is updated until `systemUpdates` is turned on in `config.yaml` or an admin asks for it - see [system-updates.md](system-updates.md). To add only this to a cabinet that is already set up, run `sudo ./scripts/system-updates.sh install <user>`.
 
 ## After the script
 
@@ -81,4 +82,4 @@ podman run --rm -v "$PWD/scripts:/mnt:ro,Z" docker.io/library/fedora:latest \
            bash /mnt/setup-machine.sh --dry-run --yes kiosk'
 ```
 
-(`/run/systemd/system` fakes a booted systemd, which containers lack.) Lint with `shellcheck -x scripts/setup-machine.sh`. Real runs belong on a VM or a spare machine - never on a development machine.
+(`/run/systemd/system` fakes a booted systemd, which containers lack.) Lint with `shellcheck -x scripts/setup-machine.sh scripts/system-updates.sh`. Real runs belong on a VM or a spare machine - never on a development machine.

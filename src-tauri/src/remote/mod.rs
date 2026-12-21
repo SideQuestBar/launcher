@@ -46,6 +46,7 @@ pub mod uploads;
 use crate::config::{CategoryConfig, RemoteConfig};
 use crate::games::PackageReport;
 use crate::library::{Deployment, LibrarySnapshot, LibraryStore};
+use crate::system_updates::SystemUpdates;
 use crate::util::lock_or_recover;
 use client::{ApiError, StationClient};
 use incidents::{GameExit, IncidentKind, IncidentRecord, Incidents};
@@ -271,6 +272,9 @@ pub struct StatusReport {
     /// The running config and the platform revision on disk.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub config: Option<station_config::ConfigStatus>,
+    /// Pending updates of the operating system.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub system_updates: Option<crate::system_updates::Report>,
     /// When the report was sent, by the station's clock: the platform compares
     /// it with its own to show clock drift.
     pub sent_at: Option<String>,
@@ -338,6 +342,8 @@ enum Command {
     Flush,
     /// The library was reloaded: report the packages again.
     Library,
+    /// Something in the status report changed.
+    Status,
 }
 
 /// Runs the closure it is given, holding launches off, unless a game is
@@ -432,6 +438,7 @@ impl Remote {
         player_hooks: PlayerHooks,
         running_game: metrics::RunningGameFn,
         packages_idle: PackagesIdle,
+        system_updates: Arc<SystemUpdates>,
     ) -> Arc<Remote> {
         let (tx, rx) = mpsc::channel();
         let applied_revision = boot.applied().map(|a| a.revision.clone());
@@ -490,8 +497,13 @@ impl Remote {
             steam_app_ids: Vec::new(),
             games: game_statuses(&library.snapshot().report, boot.applied()),
             config: None,
+            system_updates: None,
             sent_at: None,
         };
+        let wake = Mutex::new(lock_or_recover(&remote.tx).clone());
+        system_updates.on_change(move || {
+            let _ = lock_or_recover(&wake).send(Command::Status);
+        });
 
         let spawned = std::thread::Builder::new()
             .name("remote".into())
@@ -539,6 +551,7 @@ impl Remote {
                     incidents,
                     packages_idle,
                     apply_waiting: false,
+                    system_updates: Some(system_updates),
                 }
                 .run(rx);
             });
@@ -712,6 +725,7 @@ struct Worker {
     packages_idle: PackagesIdle,
     /// A staged deployment waits for the game being played to end.
     apply_waiting: bool,
+    system_updates: Option<Arc<SystemUpdates>>,
 }
 
 impl Worker {
@@ -739,6 +753,7 @@ impl Worker {
             let mut want_sync = false;
             let mut want_flush = false;
             let mut library_changed = false;
+            let mut status_changed = false;
             for c in cmd
                 .into_iter()
                 .chain(std::iter::from_fn(|| rx.try_recv().ok()))
@@ -747,6 +762,7 @@ impl Worker {
                     Command::Sync => want_sync = true,
                     Command::Flush => want_flush = true,
                     Command::Library => library_changed = true,
+                    Command::Status => status_changed = true,
                 }
             }
             if self.apply_waiting && !want_sync && self.apply_staged() {
@@ -754,6 +770,10 @@ impl Worker {
             }
             if library_changed {
                 self.report_library();
+            }
+            // A sync posts the status anyway.
+            if status_changed && !want_sync {
+                self.post_status();
             }
             let now = Instant::now();
             if want_sync || next_sync.is_some_and(|t| t <= now) {
@@ -829,6 +849,7 @@ impl Worker {
             status.error = status.error.map(|e| truncate_chars(&e, MAX_ERROR_CHARS));
             status
         });
+        r.system_updates = self.system_updates.as_ref().map(|u| u.report());
         r.sent_at = Some(model::now_iso());
         r
     }
@@ -959,7 +980,12 @@ impl Worker {
             return;
         };
         match self.client.station_config() {
-            Ok(managed) => config.offer(managed.as_ref()),
+            Ok(managed) => {
+                let live = config.offer(managed.as_ref());
+                if let (Some(live), Some(updates)) = (live, &self.system_updates) {
+                    updates.set_config(live);
+                }
+            }
             Err(e) => log::warn!("remote: cannot fetch the station config: {e}"),
         }
     }
@@ -1260,6 +1286,7 @@ mod tests {
                 steam_app_ids: vec![],
                 games: game_statuses(&library.snapshot().report, None),
                 config: None,
+                system_updates: None,
                 sent_at: None,
             },
             outbox,
@@ -1281,6 +1308,7 @@ mod tests {
                 idle
             }),
             apply_waiting: false,
+            system_updates: None,
             library,
             paths,
         }
@@ -1574,6 +1602,7 @@ mod tests {
                 running_revision: None,
                 error: None,
             }),
+            system_updates: None,
             sent_at: Some("2026-10-23T18:05:00.000Z".into()),
         };
         let v = serde_json::to_value(&report).unwrap();

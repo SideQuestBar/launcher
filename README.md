@@ -26,6 +26,7 @@ Built with [Tauri](https://tauri.app), [SolidJS](https://solidjs.com), and Rust.
 - **Multi-language UI** - English, German, or French, chosen once in the config (`ui.language`) to match your game content, with an optional `help-<language>.md` falling back to `help.md`.
 - **Autostart on login** - optional XDG autostart entry managed from the config (`autostart.enabled`), for boot-to-launcher kiosk setups.
 - **Auto-updates (opt-in)** - Launcher can self-update from a GitHub release on the configured channel (`stable` or `prerelease`). Off by default; see [docs/configuration.md](docs/configuration.md#auto-updates)
+- **System updates (opt-in)** - The launcher counts the operating system's pending updates (CachyOS / Arch, Fedora, Debian / Ubuntu) and installs them on demand or in a nightly window, never during a game. Off by default; see [docs/system-updates.md](docs/system-updates.md)
 - **Remote management (SideQuest only)** - SideQuest cabinets can be managed from the SideQuest Launcher Web platform. The platform is not open source, so the feature is not documented here; it is off by default and the launcher works fully standalone.
 
 ---
@@ -219,6 +220,8 @@ When MQTT is configured, the launcher publishes retained state, advertises avail
 | `gamestation/<machine_id>/cmd/easter_egg` | (ignored) | Trigger the easter-egg overlay |
 | `gamestation/<machine_id>/cmd/sync` | (ignored) | Run a SideQuest remote-management sync now (acks `remote disabled` when it is off) |
 | `gamestation/<machine_id>/cmd/upload_logs` | (ignored) | Send the launcher's log files to the SideQuest web platform (acks `remote disabled` when remote management is off) |
+| `gamestation/<machine_id>/cmd/check_updates` | (ignored) | Look for updates of the operating system now |
+| `gamestation/<machine_id>/cmd/system_update` | (ignored) | Install the operating system's pending updates; restarts the machine once no game is running |
 | `gamestation/<machine_id>/cmd/restart` | (ignored) | Restart the launcher process |
 | `gamestation/<machine_id>/cmd/reboot` | (ignored) | Reboot the machine |
 | `gamestation/<machine_id>/cmd/shutdown` | (ignored) | Power off the machine |
@@ -240,6 +243,7 @@ See [docs/mqtt.md](docs/mqtt.md) for the full state machine, discovery topics, m
 | [docs/game-launchers.md](docs/game-launchers.md) | Launcher type details and process lifecycle |
 | [docs/mqtt.md](docs/mqtt.md) | MQTT topics, state machine, and action reference |
 | [docs/machine-setup.md](docs/machine-setup.md) | The setup script and the recommended cabinet machine |
+| [docs/system-updates.md](docs/system-updates.md) | Keeping the cabinet's operating system up to date |
 | [docs/emulators.md](docs/emulators.md) | Setting up PCSX2 and DuckStation on a cabinet |
 | [docs/window-management.md](docs/window-management.md) | Window focus on KDE Plasma and X11 |
 | [docs/development.md](docs/development.md) | Dev setup, code style, common tasks |
