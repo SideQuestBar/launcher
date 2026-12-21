@@ -12,7 +12,7 @@ import {
   Show,
 } from 'solid-js';
 import { locale, t } from '../i18n';
-import { subscribe } from '../lib/eventBus';
+import { type LeaderboardAction, subscribe } from '../lib/eventBus';
 import {
   cyclePeriod,
   formatScore,
@@ -22,12 +22,15 @@ import {
 } from '../lib/leaderboard';
 import { log } from '../lib/log';
 import { useLauncherStore } from '../store';
+import ControlHint from './ControlHint';
 import s from './LeaderboardPanel.module.css';
 
 /** Wait this long after the focus settles before asking the platform. */
 export const FETCH_DEBOUNCE_MS = 250;
 /** A page fetched this recently is shown again without asking. */
 export const CACHE_MS = 30_000;
+/** The platform couldn't be reached: ask again after this long. */
+export const RETRY_MS = 30_000;
 
 const cache = new Map<string, { at: number; page: LeaderboardPage }>();
 const cacheKey = (id: string, period: LeaderboardPeriod | null) => `${id}|${period ?? ''}`;
@@ -47,6 +50,9 @@ export const leaderboardPeriodsSwitchable = () => switchablePeriods() > 1;
  * focused launch option's in the picker, else the game's first (see
  * `leaderboardToShow`). Hidden without player sign-in, for options without
  * one, and whenever the platform can't be reached.
+ *
+ * The periods take turns: the progress bar's CSS animation is the clock, and
+ * its end shows the next one, so bar and switch can't drift apart.
  */
 export default function LeaderboardPanel() {
   const [state, actions] = useLauncherStore();
@@ -72,13 +78,6 @@ export default function LeaderboardPanel() {
   createEffect(on(id, () => setPeriod(null), { defer: true }));
   createEffect(
     on(
-      () => state.launchPickerOpen,
-      (open) => !open && setPeriod(null),
-      { defer: true },
-    ),
-  );
-  createEffect(
-    on(
       () => state.player.info?.id ?? null,
       () => {
         clearLeaderboardCache();
@@ -90,12 +89,14 @@ export default function LeaderboardPanel() {
 
   let timer: ReturnType<typeof setTimeout> | undefined;
   let seq = 0;
+  let fetching = false;
   createEffect(() => {
     const board = id();
     const wanted = period();
     reload();
     clearTimeout(timer);
     const request = ++seq;
+    fetching = false;
     if (!board) {
       setPage(null);
       return;
@@ -107,6 +108,7 @@ export default function LeaderboardPanel() {
     }
     // Keep the rows of the same leaderboard while switching its period.
     setPage((current) => (current?.leaderboard.id === board ? current : null));
+    fetching = true;
     timer = setTimeout(async () => {
       try {
         const fetched = await invoke<LeaderboardPage>('get_leaderboard', {
@@ -116,28 +118,41 @@ export default function LeaderboardPanel() {
         const at = Date.now();
         cache.set(cacheKey(board, wanted), { at, page: fetched });
         cache.set(cacheKey(board, fetched.period), { at, page: fetched });
-        if (request === seq) setPage(fetched);
+        if (request !== seq) return;
+        fetching = false;
+        setPage(fetched);
       } catch (err) {
         log.debug(`leaderboard ${board} unavailable: ${JSON.stringify(err)}`);
-        if (request === seq) setPage(null);
+        if (request !== seq) return;
+        fetching = false;
+        setPage(null);
+        // The periods switch by themselves: without a retry, one failed
+        // request would hide the panel until the focus moves.
+        timer = setTimeout(() => setReload((n) => n + 1), RETRY_MS);
       }
     }, FETCH_DEBOUNCE_MS);
   });
-  onCleanup(() => clearTimeout(timer));
+  onCleanup(() => {
+    clearTimeout(timer);
+    seq++;
+  });
 
   createEffect(() =>
     setSwitchablePeriods(state.launchPickerOpen ? (page()?.leaderboard.periods.length ?? 0) : 0),
   );
   onCleanup(() => setSwitchablePeriods(0));
 
-  onMount(() => {
-    const unsubscribe = subscribe('leaderboard_input', (dir) => {
-      const current = page();
-      if (!current || !state.launchPickerOpen) return;
-      setPeriod(cyclePeriod(current.leaderboard.periods, current.period, dir));
-    });
-    onCleanup(unsubscribe);
-  });
+  const switchPeriod = (dir: LeaderboardAction) => {
+    const current = page();
+    if (!current) return;
+    // From the period asked for, not the one on screen: quick presses add up
+    // while a page is still loading.
+    setPeriod(cyclePeriod(current.leaderboard.periods, period() ?? current.period, dir));
+  };
+  onMount(() => onCleanup(subscribe('leaderboard_input', switchPeriod)));
+
+  // A panel or dialog covers the leaderboard: nobody is reading it.
+  const covered = () => state.view !== 'main' || state.launchingGame !== null;
 
   const score = (value: number) => {
     const p = page();
@@ -157,19 +172,35 @@ export default function LeaderboardPanel() {
           </header>
 
           <Show when={p().leaderboard.periods.length > 1}>
-            <div class={s.periods}>
-              <For each={p().leaderboard.periods}>
-                {(each) => (
-                  <span
-                    class={s.period}
-                    classList={{ [s.active]: each === p().period }}
-                    aria-current={each === p().period}
-                    data-testid="leaderboard-period"
-                  >
-                    {t(`leaderboard.period.${each}`)}
-                  </span>
-                )}
-              </For>
+            <div class={s.switcher}>
+              <div class={s.periods}>
+                <For each={p().leaderboard.periods}>
+                  {(each) => (
+                    <span
+                      class={s.period}
+                      classList={{ [s.active]: each === p().period }}
+                      aria-current={each === p().period}
+                      data-testid="leaderboard-period"
+                    >
+                      {t(`leaderboard.period.${each}`)}
+                    </span>
+                  )}
+                </For>
+              </div>
+              <span class={s.switchHint}>
+                <ControlHint controls="rs-press" />
+              </span>
+            </div>
+            <div class={s.progress} aria-hidden="true">
+              {/* Keyed: every page shown starts a new bar. */}
+              <Show when={page()} keyed>
+                <div
+                  class={s.progressBar}
+                  classList={{ [s.paused]: covered() }}
+                  data-testid="leaderboard-progress"
+                  onAnimationEnd={() => !fetching && switchPeriod('next')}
+                />
+              </Show>
             </div>
           </Show>
 

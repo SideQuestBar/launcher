@@ -16,7 +16,7 @@
 
 export type PanelAction = 'scroll_up' | 'scroll_down';
 export type PlayingSubViewAction = 'scroll_up' | 'scroll_down';
-/** LB / RB in the launch-options picker: the leaderboard's previous / next period. */
+/** The leaderboard's previous / next period: right stick press, or LB / RB in the picker. */
 export type LeaderboardAction = 'prev' | 'next';
 
 /**

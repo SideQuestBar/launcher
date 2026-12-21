@@ -117,6 +117,7 @@
     "lsV": "Left stick up/down",
     "rsH": "Right stick left/right",
     "rsV": "Right stick up/down",
+    "rsPress": "Press the right stick",
     "guide": "Guide",
     "start": "Start",
     "view": "View"

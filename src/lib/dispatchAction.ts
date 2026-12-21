@@ -281,8 +281,8 @@ export function dispatchAction(
 
   // Launch-options picker: modal over the carousel. Left/right pick, A
   // launches (or, on a tile that wants a player while nobody is signed in,
-  // opens the sign-in panel over the picker), B or up backs out, LB / RB switch the
-  // leaderboard's period; everything else is swallowed so a stray bumper
+  // opens the sign-in panel over the picker), B or up backs out, LB / RB (or a
+  // right stick press) switch the leaderboard's period; everything else is swallowed so a stray bumper
   // can't switch the game out from under the open picker.
   if (state.view === 'main' && state.launchPickerOpen) {
     switch (action) {
@@ -310,6 +310,7 @@ export function dispatchAction(
         dispatch('leaderboard_input', 'prev');
         break;
       case 'rb':
+      case 'rs':
         dispatch('leaderboard_input', 'next');
         break;
     }
@@ -418,6 +419,9 @@ export function dispatchAction(
       break;
     case 'view':
       if (state.view === 'main' && state.player.enabled) actions.setView('account');
+      break;
+    case 'rs':
+      if (state.view === 'main') dispatch('leaderboard_input', 'next');
       break;
     case 'rt':
       if (state.view !== 'main') break;

@@ -468,6 +468,7 @@ function LauncherApp() {
         Backspace: 'b',
         p: 'view',
         f: 'rt',
+        l: 'rs',
       };
 
       // Keys that don't map to a dispatched action but should still advance the

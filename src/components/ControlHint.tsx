@@ -2,6 +2,7 @@
 import { For, Show } from 'solid-js';
 import imgView from '@/assets/controller/xbox_button_view_outline.svg';
 import imgRT from '@/assets/controller/xbox_rt_outline.svg';
+import imgRsPress from '@/assets/controller/xbox_stick_r_press.svg';
 import imgA from '@/assets/xbox_button_a_outline.png';
 import imgB from '@/assets/xbox_button_b_outline.png';
 import imgStart from '@/assets/xbox_button_start_outline.png';
@@ -32,6 +33,7 @@ export type Control =
   | 'ls-v'
   | 'rs-h'
   | 'rs-v'
+  | 'rs-press'
   | 'guide'
   | 'start'
   | 'view'
@@ -53,6 +55,7 @@ const ICONS: Record<Control, { src: string; alt: () => string }> = {
   'ls-v': { src: imgLsV, alt: () => t('controls.lsV') },
   'rs-h': { src: imgRsH, alt: () => t('controls.rsH') },
   'rs-v': { src: imgRsV, alt: () => t('controls.rsV') },
+  'rs-press': { src: imgRsPress, alt: () => t('controls.rsPress') },
   guide: { src: imgGuide, alt: () => t('controls.guide') },
   start: { src: imgStart, alt: () => t('controls.start') },
   view: { src: imgView, alt: () => t('controls.view') },

@@ -230,7 +230,9 @@ The *n*-th entry (counting from 1) uses `launch/<n>.jpg` as its picture.
 SideQuest platform (it gives the id to copy). On a station managed by the platform with player
 sign-in, the launcher shows that leaderboard on the right of the screen while the option is
 focused in the row of tiles (and, for the game's first option that has one, while the game is
-selected); **LB / RB** switch between today, this month, this year and all time. The game itself
+selected). Today, this month, this year and all time (those the leaderboard has) take turns every
+8 seconds, with a bar showing the time left; pressing the **right stick** shows the next one, and in
+the row of tiles **LB / RB** go back and forth. The game itself
 gets the id in `SIDEQUEST_LEADERBOARD`, next to a token for the platform's game API
 (`SIDEQUEST_API_URL`, `SIDEQUEST_TOKEN`, `SIDEQUEST_USERNAME`, …) - see the platform's developer
 guide. Those variables reach every game the launcher starts itself (`executable`, `proton`,

@@ -117,6 +117,7 @@
     "lsV": "Stick gauche (haut/bas)",
     "rsH": "Stick droit (gauche/droite)",
     "rsV": "Stick droit (haut/bas)",
+    "rsPress": "Appuyer sur le stick droit",
     "guide": "Guide",
     "start": "Start",
     "view": "Affichage"

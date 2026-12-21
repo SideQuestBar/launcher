@@ -4,7 +4,7 @@
 // LB / RB switching periods in the picker, the signed-in player's rows and
 // the empty / unavailable states.
 
-import { cleanup, screen } from '@solidjs/testing-library';
+import { cleanup, fireEvent, screen } from '@solidjs/testing-library';
 import { invoke } from '@tauri-apps/api/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setLocale } from '../i18n';
@@ -12,7 +12,7 @@ import { dispatch } from '../lib/eventBus';
 import type { LeaderboardPage, LeaderboardPeriod } from '../lib/leaderboard';
 import { launchOption, makeGame, renderWithStore } from '../test-utils';
 import type { Category } from '../types';
-import LeaderboardPanel, { CACHE_MS, FETCH_DEBOUNCE_MS } from './LeaderboardPanel';
+import LeaderboardPanel, { CACHE_MS, FETCH_DEBOUNCE_MS, RETRY_MS } from './LeaderboardPanel';
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
 const invokeMock = vi.mocked(invoke);
@@ -156,6 +156,81 @@ describe('LeaderboardPanel', () => {
     dispatch('leaderboard_input', 'prev');
     await vi.advanceTimersByTimeAsync(FETCH_DEBOUNCE_MS);
     expect(lastCall()).toEqual({ id: 'lb-trial', period: 'all' });
+  });
+
+  const bar = () => screen.getByTestId('leaderboard-progress');
+  const shown = () =>
+    screen
+      .getAllByTestId('leaderboard-period')
+      .find((p) => p.getAttribute('aria-current') === 'true')?.textContent;
+
+  it('shows the next period when the bar has run, with a new bar, and wraps around', async () => {
+    platform((id, period) => page(id, period));
+    mount();
+    await vi.advanceTimersByTimeAsync(FETCH_DEBOUNCE_MS);
+    for (const next of ['This month', 'All time', 'Today']) {
+      const before = bar();
+      fireEvent.animationEnd(before);
+      await vi.advanceTimersByTimeAsync(FETCH_DEBOUNCE_MS);
+      expect(shown()).toBe(next);
+      expect(bar()).not.toBe(before);
+    }
+  });
+
+  it('switches on the main screen, and the bar never skips a period still loading', async () => {
+    platform((id, period) => page(id, period));
+    mount();
+    await vi.advanceTimersByTimeAsync(FETCH_DEBOUNCE_MS);
+    dispatch('leaderboard_input', 'next');
+    fireEvent.animationEnd(bar());
+    await vi.advanceTimersByTimeAsync(FETCH_DEBOUNCE_MS);
+    expect(shown()).toBe('This month');
+  });
+
+  it('adds up quick presses', async () => {
+    platform((id, period) => page(id, period));
+    mount();
+    await vi.advanceTimersByTimeAsync(FETCH_DEBOUNCE_MS);
+    dispatch('leaderboard_input', 'next');
+    dispatch('leaderboard_input', 'next');
+    await vi.advanceTimersByTimeAsync(FETCH_DEBOUNCE_MS);
+    expect(shown()).toBe('All time');
+    expect(calls()).toHaveLength(2);
+  });
+
+  it('pauses the bar while a panel covers the leaderboard', async () => {
+    platform((id, period) => page(id, period));
+    const { actions } = mount();
+    actions.setView('main');
+    await vi.advanceTimersByTimeAsync(FETCH_DEBOUNCE_MS);
+    expect(bar().className).not.toMatch(/paused/);
+    actions.setView('account');
+    expect(bar().className).toMatch(/paused/);
+  });
+
+  it('has no bar with a single period', async () => {
+    platform((id, period) => {
+      const only = page(id, period);
+      return { ...only, leaderboard: { ...only.leaderboard, periods: ['day'] } };
+    });
+    mount();
+    await vi.advanceTimersByTimeAsync(FETCH_DEBOUNCE_MS);
+    expect(screen.getByTestId('leaderboard')).toBeInTheDocument();
+    expect(screen.queryByTestId('leaderboard-progress')).toBeNull();
+  });
+
+  it('comes back by itself after a failed switch', async () => {
+    let reachable = true;
+    platform((id, period) => (reachable ? page(id, period) : new Error('network error')));
+    mount();
+    await vi.advanceTimersByTimeAsync(FETCH_DEBOUNCE_MS);
+    reachable = false;
+    fireEvent.animationEnd(bar());
+    await vi.advanceTimersByTimeAsync(FETCH_DEBOUNCE_MS);
+    expect(screen.queryByTestId('leaderboard')).toBeNull();
+    reachable = true;
+    await vi.advanceTimersByTimeAsync(RETRY_MS + FETCH_DEBOUNCE_MS);
+    expect(shown()).toBe('This month');
   });
 
   it("highlights the player's row, or adds theirs below the top", async () => {

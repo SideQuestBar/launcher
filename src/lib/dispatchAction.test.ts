@@ -708,6 +708,20 @@ describe('launch-options picker', () => {
     expect(seen).toEqual(['prev', 'next']);
   });
 
+  it('a right stick press shows the next leaderboard period, picker open or not', () => {
+    const seen: string[] = [];
+    const unsubscribe = subscribe('leaderboard_input', (a) => seen.push(a));
+    for (const launchPickerOpen of [true, false]) {
+      const { ctx } = makeCtx({ currentGame: multiOptionGame(), state: { launchPickerOpen } });
+      dispatchAction('rs', 'pad', ctx);
+    }
+    expect(seen).toEqual(['next', 'next']);
+    for (const view of ['media', 'settings', 'account'] as const)
+      dispatchAction('rs', 'pad', makeCtx({ state: { view } }).ctx);
+    unsubscribe();
+    expect(seen).toHaveLength(2);
+  });
+
   it('keyboard Enter/Backspace map onto the same picker actions', () => {
     const { ctx, actions, startLaunchOrCountdown } = makeCtx({
       currentGame: multiOptionGame(),

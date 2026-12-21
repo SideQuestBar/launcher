@@ -140,7 +140,9 @@ export type ControllerAction =
   /** View / Back button: the player panel (sign in, sign out). */
   | 'view'
   /** Right trigger: favourite the selected game (signed-in players). */
-  | 'rt';
+  | 'rt'
+  /** Right stick pressed in: the leaderboard's next period. */
+  | 'rs';
 
 export interface NotchConfig {
   /** URL to an image shown in the notch (supports `game-asset://`). */

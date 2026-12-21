@@ -173,6 +173,7 @@ See [docs/configuration.md](docs/configuration.md) for the full config reference
 | B | Back / close |
 | View or P | Player sign-in panel (QR code) / sign out - only with player sign-in enabled (SideQuest platform) |
 | RT or F | Add / remove the selected game from the signed-in player's favourites |
+| Right stick press or L | Show the leaderboard's next period (today, this month, …) - they also take turns by themselves |
 | Share or Print Screen | Screenshot of the running game, saved to the signed-in player's profile |
 | Guide / Start | Open the in-game menu while a game is running. Inside the menu: D-pad up/down to highlight an item, A to select, B / Guide to return to the game. The menu offers Resume, Settings, Help (the game's controller layout and `help.md` - which can show images shipped in the game package - if provided, otherwise the general help), About game, and Exit game. |
 

@@ -656,6 +656,8 @@ fn map_button(btn: Button) -> Option<&'static str> {
         Button::Select => Some("view"),
         // Right trigger: favourite the selected game.
         Button::RightTrigger2 => Some("rt"),
+        // Right stick pressed in: the leaderboard's next period.
+        Button::RightThumb => Some("rs"),
         Button::DPadLeft => Some("nav_left"),
         Button::DPadRight => Some("nav_right"),
         Button::DPadUp => Some("nav_up"),
@@ -772,6 +774,12 @@ mod tests {
     fn map_button_maps_the_player_buttons() {
         assert_eq!(map_button(Button::Select), Some("view"));
         assert_eq!(map_button(Button::RightTrigger2), Some("rt"));
+    }
+
+    #[test]
+    fn map_button_maps_the_right_stick_press() {
+        assert_eq!(map_button(Button::RightThumb), Some("rs"));
+        assert_eq!(map_button(Button::LeftThumb), None);
     }
 
     #[test]
