@@ -17,10 +17,10 @@
 //!
 //! Either one restarts the launcher, the same way MQTT `cmd/restart` does,
 //! and logs an error (reported to the platform as a launcher incident).
-//! Nothing happens while a game runs or a `cmd/open_url` page is open: the
-//! launcher is behind another window then, where WebKit may slow its timers,
-//! and a restart would lose track of the game. A termination seen meanwhile
-//! is acted on as soon as the game is over.
+//! Nothing happens while a game is launched or runs, or a `cmd/open_url` page
+//! is open: the launcher is behind another window then, where WebKit may slow
+//! its timers, and a restart would lose track of the game. A termination seen
+//! meanwhile is acted on as soon as the game is over.
 //!
 //! Cost: one atomic store per heartbeat and a thread that wakes every
 //! [`TICK`]; every [`MEMORY_LOG_EVERY`] it also reads `/proc` once to log the
@@ -242,7 +242,7 @@ fn run(app: tauri::AppHandle, health: Arc<WebviewHealth>, shutdown: Arc<AtomicBo
 
         let behind_another_window = app
             .try_state::<AppState>()
-            .is_some_and(|s| s.game_process.is_running())
+            .is_some_and(|s| s.game_process.is_running_or_launching())
             || crate::browser::pid().is_some();
         if held_up || behind_another_window {
             since = now;

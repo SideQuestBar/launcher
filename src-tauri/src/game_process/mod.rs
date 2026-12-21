@@ -226,6 +226,15 @@ impl GameProcessManager {
         self.game_running.lock().map(|g| *g).unwrap_or(false)
     }
 
+    /// A game is running or a launch is under way (its saves and memory
+    /// cards are being prepared, the process is being started).
+    pub fn is_running_or_launching(&self) -> bool {
+        matches!(
+            self.launch_lock.try_lock(),
+            Err(std::sync::TryLockError::WouldBlock)
+        ) || self.is_running()
+    }
+
     pub fn is_paused(&self) -> bool {
         self.game_paused.lock().map(|p| *p).unwrap_or(false)
     }
