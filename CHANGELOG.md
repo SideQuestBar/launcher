@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.2] - 2026-12-22
+
+### Added
+
+- **System updates** - the launcher can count the pending updates of the operating system and install them, on demand (MQTT `cmd/system_update`) or by itself on the days and in the time window set in `systemUpdates`, on CachyOS / Arch, Fedora and Debian / Ubuntu. Never while a game runs, and off by default. Installing needs a one-time setup as root (`scripts/setup-machine.sh` or `scripts/system-updates.sh`); see [docs/system-updates.md](docs/system-updates.md).
+- **Crash reports of the launcher's page** - when the page crashes or hangs, the error now says how long it had been running, how its memory, open files, threads, CPU use and the graphics memory developed since it started, what was on screen and what the log said last. The restarted launcher adds the signal, the stack trace and what the graphics driver and the kernel logged, from the system journal.
+
+### Changed
+
+- `scripts/setup-machine.sh` adds the cabinet user to the `systemd-journal` group, which the crash reports need for the signal and the stack trace. On a machine that is already set up: `sudo usermod -aG systemd-journal <user>`, then reboot.
+
 ## [1.1.1] - 2026-12-21
 
 ### Changed

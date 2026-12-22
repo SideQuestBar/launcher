@@ -8,7 +8,7 @@ Developer instructions for working with this codebase.
 
 SideLauncher is a full-screen game launcher for arcade cabinets and kiosk setups. It is a **Tauri** desktop application: the frontend is **SolidJS** (not React) compiled to a WebView, and the backend is **Rust**.
 
-- Version: 1.1.1
+- Version: 1.1.2
 - Package manager: **Bun** (not npm or yarn - do not use `npm install`)
 - Lint/format: **Biome** (TypeScript), **cargo fmt + clippy** (Rust)
 
