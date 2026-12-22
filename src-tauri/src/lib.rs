@@ -417,6 +417,8 @@ pub struct AppState {
     pub remote: Option<Arc<remote::Remote>>,
     /// Updates of the operating system (`systemUpdates:` in config.yaml).
     pub system_updates: Arc<system_updates::SystemUpdates>,
+    /// The launcher's own updates (`updater:` in config.yaml).
+    pub launcher_updates: Arc<updater::LauncherUpdates>,
     /// Exchanges save files around a launch; the players' store when player
     /// sign-in is on.
     pub saves: Arc<remote::saves::Saves>,
@@ -672,6 +674,7 @@ pub fn run() {
                     locked: AtomicBool::new(false),
                 }),
             );
+            let launcher_updates = updater::LauncherUpdates::new(&launcher_config.updater);
             let remote = remote_boot.map(|boot| {
                 let mqtt = launcher_config.mqtt.as_ref().and_then(mqtt::status_identity);
                 let emit_handle = app.handle().clone();
@@ -713,6 +716,7 @@ pub fn run() {
                     running_game,
                     packages_idle,
                     Arc::clone(&system_updates),
+                    Arc::clone(&launcher_updates),
                 )
             });
             // Presets, new games and common saves work without players (and
@@ -771,6 +775,7 @@ pub fn run() {
                 effects: Arc::clone(&effects),
                 remote,
                 system_updates,
+                launcher_updates: Arc::clone(&launcher_updates),
                 saves,
                 memory_cards,
                 feedback_pulse: Arc::clone(&feedback_pulse),
@@ -901,7 +906,7 @@ pub fn run() {
             // `updater.enabled` (no-op if disabled). The check waits
             // `updater.check_delay_secs` before hitting the network so the
             // first paint isn't competing for bandwidth.
-            updater::spawn_auto_check(app.handle().clone(), updater_for_setup);
+            launcher_updates.spawn_auto_check(app.handle().clone(), updater_for_setup);
 
             system_updates_worker.spawn();
 

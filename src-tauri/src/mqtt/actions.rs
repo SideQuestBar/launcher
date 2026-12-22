@@ -240,6 +240,18 @@ pub(super) fn dispatch_action(
                 &publish_result,
             );
         }
+        "check_launcher_update" | "launcher_update" => {
+            use tauri::Manager;
+            let updates = app_handle
+                .try_state::<crate::AppState>()
+                .map(|s| Arc::clone(&s.launcher_updates));
+            let (ok, message) = match updates {
+                None => (false, "the launcher is still starting"),
+                Some(u) if action == "launcher_update" => u.request_install(app_handle),
+                Some(u) => u.request_check(app_handle),
+            };
+            publish_result(ok, message);
+        }
         "upload_logs" => {
             use tauri::Manager;
             let remote = app_handle

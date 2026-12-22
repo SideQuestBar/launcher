@@ -222,6 +222,8 @@ When MQTT is configured, the launcher publishes retained state, advertises avail
 | `gamestation/<machine_id>/cmd/upload_logs` | (ignored) | Send the launcher's log files to the SideQuest web platform (acks `remote disabled` when remote management is off) |
 | `gamestation/<machine_id>/cmd/check_updates` | (ignored) | Look for updates of the operating system now |
 | `gamestation/<machine_id>/cmd/system_update` | (ignored) | Install the operating system's pending updates; restarts the machine once no game is running |
+| `gamestation/<machine_id>/cmd/check_launcher_update` | (ignored) | Look for a new version of the launcher now |
+| `gamestation/<machine_id>/cmd/launcher_update` | (ignored) | Download and install the newest version of the launcher; it runs after the next restart |
 | `gamestation/<machine_id>/cmd/restart` | (ignored) | Restart the launcher process |
 | `gamestation/<machine_id>/cmd/reboot` | (ignored) | Reboot the machine |
 | `gamestation/<machine_id>/cmd/shutdown` | (ignored) | Power off the machine |

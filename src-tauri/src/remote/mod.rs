@@ -275,6 +275,9 @@ pub struct StatusReport {
     /// Pending updates of the operating system.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub system_updates: Option<crate::system_updates::Report>,
+    /// The launcher's own updates.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub launcher_update: Option<crate::updater::Report>,
     /// When the report was sent, by the station's clock: the platform compares
     /// it with its own to show clock drift.
     pub sent_at: Option<String>,
@@ -439,6 +442,7 @@ impl Remote {
         running_game: metrics::RunningGameFn,
         packages_idle: PackagesIdle,
         system_updates: Arc<SystemUpdates>,
+        launcher_updates: Arc<crate::updater::LauncherUpdates>,
     ) -> Arc<Remote> {
         let (tx, rx) = mpsc::channel();
         let applied_revision = boot.applied().map(|a| a.revision.clone());
@@ -498,10 +502,15 @@ impl Remote {
             games: game_statuses(&library.snapshot().report, boot.applied()),
             config: None,
             system_updates: None,
+            launcher_update: None,
             sent_at: None,
         };
         let wake = Mutex::new(lock_or_recover(&remote.tx).clone());
         system_updates.on_change(move || {
+            let _ = lock_or_recover(&wake).send(Command::Status);
+        });
+        let wake = Mutex::new(lock_or_recover(&remote.tx).clone());
+        launcher_updates.on_change(move || {
             let _ = lock_or_recover(&wake).send(Command::Status);
         });
 
@@ -552,6 +561,7 @@ impl Remote {
                     packages_idle,
                     apply_waiting: false,
                     system_updates: Some(system_updates),
+                    launcher_updates: Some(launcher_updates),
                 }
                 .run(rx);
             });
@@ -726,6 +736,7 @@ struct Worker {
     /// A staged deployment waits for the game being played to end.
     apply_waiting: bool,
     system_updates: Option<Arc<SystemUpdates>>,
+    launcher_updates: Option<Arc<crate::updater::LauncherUpdates>>,
 }
 
 impl Worker {
@@ -850,6 +861,7 @@ impl Worker {
             status
         });
         r.system_updates = self.system_updates.as_ref().map(|u| u.report());
+        r.launcher_update = self.launcher_updates.as_ref().map(|u| u.report());
         r.sent_at = Some(model::now_iso());
         r
     }
@@ -1287,6 +1299,7 @@ mod tests {
                 games: game_statuses(&library.snapshot().report, None),
                 config: None,
                 system_updates: None,
+                launcher_update: None,
                 sent_at: None,
             },
             outbox,
@@ -1309,6 +1322,7 @@ mod tests {
             }),
             apply_waiting: false,
             system_updates: None,
+            launcher_updates: None,
             library,
             paths,
         }
@@ -1603,6 +1617,7 @@ mod tests {
                 error: None,
             }),
             system_updates: None,
+            launcher_update: None,
             sent_at: Some("2026-10-23T18:05:00.000Z".into()),
         };
         let v = serde_json::to_value(&report).unwrap();

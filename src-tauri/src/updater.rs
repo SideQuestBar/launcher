@@ -29,14 +29,30 @@
 //! is skipped - the new version takes effect the next time the launcher
 //! starts rather than throwing the player out of their session and
 //! orphaning the game process.
+//!
+//! ## On demand
+//!
+//! [`LauncherUpdates`] also looks for a version and installs it when asked
+//! (MQTT `cmd/check_launcher_update` / `cmd/launcher_update`), whatever
+//! `updater.enabled` says. An installation asked for never restarts the
+//! launcher: the new version waits (`installedVersion` in the status report)
+//! for `cmd/restart` or the next start.
 
 use crate::config::{UpdateChannel, UpdaterConfig};
+use crate::util::lock_or_recover;
+use serde::Serialize;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 use tauri::Manager;
 
 pub const STABLE_ENDPOINT: &str =
     "https://github.com/SideQuestBar/launcher/releases/latest/download/latest.json";
 pub const PRERELEASE_ENDPOINT: &str =
     "https://github.com/SideQuestBar/launcher/releases/download/rolling-prerelease/latest.json";
+
+/// How often a download's progress goes into the status report.
+const PROGRESS_EVERY: Duration = Duration::from_secs(2);
+const MAX_TEXT_CHARS: usize = 600;
 
 /// Returns the manifest URL for the configured channel.
 pub fn endpoint_for(channel: UpdateChannel) -> &'static str {
@@ -48,8 +64,9 @@ pub fn endpoint_for(channel: UpdateChannel) -> &'static str {
 
 /// Turns "what does the launcher state say?" into the go/no-go decision.
 /// `None` means the state wasn't readable at all; `AppState` is managed
-/// before [`spawn_auto_check`] is called, so that shouldn't happen - and if
-/// it does, the safe answer is to leave the running system alone.
+/// before [`LauncherUpdates::spawn_auto_check`] is called, so that shouldn't
+/// happen - and if it does, the safe answer is to leave the running system
+/// alone.
 fn must_not_disturb(game_running: Option<bool>) -> bool {
     game_running.unwrap_or(true)
 }
@@ -63,113 +80,427 @@ fn game_is_running(app: &tauri::AppHandle) -> bool {
     must_not_disturb(state.map(|s| s.game_process.is_running()))
 }
 
-/// Background helper that waits `check_delay_secs` after launcher boot and
-/// then asks the updater plugin to look for a new version. Only runs when
-/// `updater.enabled` is true. Errors are logged but never panic - auto-update
-/// is best-effort and must never break the launcher boot path.
-///
-/// Present in both dev and release builds; the only gate is the
-/// `updater.enabled` config flag (see the module doc).
-pub fn spawn_auto_check(app: tauri::AppHandle, cfg: UpdaterConfig) {
+fn clip(text: &str) -> String {
+    text.chars().take(MAX_TEXT_CHARS).collect()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Activity {
+    Idle,
+    Checking,
+    Downloading,
+    Installing,
+}
+
+/// A version newer than the running one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Available {
+    pub version: String,
+    pub notes: Option<String>,
+}
+
+/// `launcherUpdate` in the status report.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Report {
+    pub channel: UpdateChannel,
+    /// `updater.enabled`: the launcher looks and installs at every start.
+    pub auto: bool,
+    /// The last check that got an answer, in this run of the launcher.
+    pub checked_at: Option<String>,
+    pub check_error: Option<String>,
+    pub available: Option<Available>,
+    pub activity: Activity,
+    pub downloaded_bytes: u64,
+    /// `None` when the server didn't say.
+    pub total_bytes: Option<u64>,
+    pub install_error: Option<String>,
+    /// Installed, and running once the launcher restarts.
+    pub installed_version: Option<String>,
+}
+
+impl Report {
+    fn new(cfg: &UpdaterConfig) -> Self {
+        Self {
+            channel: cfg.channel,
+            auto: cfg.enabled,
+            checked_at: None,
+            check_error: None,
+            available: None,
+            activity: Activity::Idle,
+            downloaded_bytes: 0,
+            total_bytes: None,
+            install_error: None,
+            installed_version: None,
+        }
+    }
+
+    /// Claims the one job that may run. `Err` is the ack that refuses it.
+    fn begin(&mut self, install: bool) -> Result<(), &'static str> {
+        match self.activity {
+            Activity::Idle => {}
+            Activity::Checking => return Err("already checking for a launcher update"),
+            Activity::Downloading | Activity::Installing => {
+                return Err("a launcher update is already being installed")
+            }
+        }
+        if install && self.installed_version.is_some() {
+            return Err("already installed: restart the launcher");
+        }
+        self.activity = Activity::Checking;
+        Ok(())
+    }
+
+    /// `next` is what the job goes on with, so nothing else can begin between.
+    fn checked(&mut self, available: Option<Available>, next: Activity, now: String) {
+        self.checked_at = Some(now);
+        self.check_error = None;
+        self.available = available;
+        self.activity = next;
+        if next == Activity::Downloading {
+            self.downloaded_bytes = 0;
+            self.total_bytes = None;
+            self.install_error = None;
+        }
+    }
+
+    fn check_failed(&mut self, error: &str) {
+        self.check_error = Some(clip(error));
+        self.activity = Activity::Idle;
+    }
+
+    fn progress(&mut self, done: u64, total: Option<u64>) {
+        self.downloaded_bytes = done;
+        self.total_bytes = total;
+    }
+
+    fn install_failed(&mut self, error: &str) {
+        self.install_error = Some(clip(error));
+        self.activity = Activity::Idle;
+    }
+
+    fn installed(&mut self, version: String) {
+        self.installed_version = Some(version);
+        self.available = None;
+        self.activity = Activity::Idle;
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Job {
+    Check,
+    /// Asked for: the new version waits for a restart somebody asks for.
+    Install,
+    /// At start (`updater.enabled`): restarts by itself unless a game runs.
+    Auto,
+}
+
+/// Handle kept in `AppState`.
+pub struct LauncherUpdates {
+    report: Mutex<Report>,
+    changed: Mutex<Option<Box<dyn Fn() + Send>>>,
+}
+
+impl LauncherUpdates {
+    pub fn new(cfg: &UpdaterConfig) -> Arc<Self> {
+        Arc::new(Self {
+            report: Mutex::new(Report::new(cfg)),
+            changed: Mutex::new(None),
+        })
+    }
+
+    pub fn report(&self) -> Report {
+        lock_or_recover(&self.report).clone()
+    }
+
+    /// `f` is called whenever [`Self::report`] changed.
+    pub fn on_change(&self, f: impl Fn() + Send + 'static) {
+        *lock_or_recover(&self.changed) = Some(Box::new(f));
+    }
+
+    fn update<T>(&self, f: impl FnOnce(&mut Report) -> T) -> T {
+        let (out, changed) = {
+            let mut report = lock_or_recover(&self.report);
+            let before = report.clone();
+            let out = f(&mut report);
+            (out, *report != before)
+        };
+        if changed {
+            if let Some(f) = lock_or_recover(&self.changed).as_ref() {
+                f();
+            }
+        }
+        out
+    }
+
+    /// Looks for a new version now. Returns the ack of
+    /// `cmd/check_launcher_update`.
+    pub fn request_check(self: &Arc<Self>, app: &tauri::AppHandle) -> (bool, &'static str) {
+        self.start(app, Job::Check, "checking for a launcher update")
+    }
+
+    /// Downloads and installs the newest version, without restarting. Returns
+    /// the ack of `cmd/launcher_update`.
+    pub fn request_install(self: &Arc<Self>, app: &tauri::AppHandle) -> (bool, &'static str) {
+        if game_is_running(app) {
+            return (false, "a game is running - try again once it ended");
+        }
+        self.start(app, Job::Install, "installing the launcher update")
+    }
+
+    fn start(
+        self: &Arc<Self>,
+        app: &tauri::AppHandle,
+        job: Job,
+        ack: &'static str,
+    ) -> (bool, &'static str) {
+        if let Err(refused) = self.update(|r| r.begin(job != Job::Check)) {
+            return (false, refused);
+        }
+        let (this, app) = (Arc::clone(self), app.clone());
+        tauri::async_runtime::spawn(async move { this.run(app, job).await });
+        (true, ack)
+    }
+
+    /// Waits `check_delay_secs` after launcher boot, then looks for a new
+    /// version and installs it. Only runs when `updater.enabled` is true.
+    /// Errors are logged but never panic - auto-update is best-effort and
+    /// must never break the launcher boot path.
+    ///
+    /// Present in both dev and release builds; the only gate is the
+    /// `updater.enabled` config flag (see the module doc).
+    pub fn spawn_auto_check(self: &Arc<Self>, app: tauri::AppHandle, cfg: UpdaterConfig) {
+        if !cfg.enabled {
+            log::info!("updater: auto-check disabled in config (updater.enabled = false)");
+            return;
+        }
+        let delay = Duration::from_secs(cfg.check_delay_secs as u64);
+        log::info!(
+            "updater: auto-check enabled, channel={:?}, endpoint={}, delay={}s",
+            cfg.channel,
+            endpoint_for(cfg.channel),
+            cfg.check_delay_secs
+        );
+        let this = Arc::clone(self);
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(delay).await;
+            if game_is_running(&app) {
+                log::info!("updater: a game is running - not checking until the next start");
+                return;
+            }
+            match this.update(|r| r.begin(true)) {
+                Ok(()) => this.run(app, Job::Auto).await,
+                Err(busy) => log::info!("updater: auto-check skipped ({busy})"),
+            }
+        });
+    }
+
+    /// The job [`Report::begin`] claimed.
+    async fn run(&self, app: tauri::AppHandle, job: Job) {
+        let channel = self.report().channel;
+        let update = match find(&app, channel).await {
+            Ok(update) => update,
+            Err(e) => {
+                log::warn!("updater: check failed: {e}");
+                self.update(|r| r.check_failed(&e));
+                return;
+            }
+        };
+        let available = update.as_ref().map(|u| Available {
+            version: u.version.clone(),
+            notes: u.body.as_deref().map(clip).filter(|n| !n.is_empty()),
+        });
+        // A game can have started since the launcher began waiting.
+        let held = job == Job::Auto && game_is_running(&app);
+        let update = update.filter(|_| job != Job::Check && !held);
+        let next = match update {
+            Some(_) => Activity::Downloading,
+            None => Activity::Idle,
+        };
+        match &available {
+            Some(a) if held => log::info!(
+                "updater: update available ({}) but a game is running - \
+                 skipping until the next launcher start",
+                a.version
+            ),
+            Some(a) => log::info!("updater: update available ({})", a.version),
+            None => log::info!("updater: no update available"),
+        }
+        self.update(|r| r.checked(available, next, crate::remote::model::now_iso()));
+        let Some(update) = update else { return };
+
+        log::info!(
+            "updater: downloading {} → {}…",
+            update.current_version,
+            update.version
+        );
+        let mut done: u64 = 0;
+        let mut size = None;
+        let mut reported = Instant::now();
+        let downloaded = update
+            .download(
+                |chunk, total| {
+                    done += chunk as u64;
+                    size = total;
+                    if reported.elapsed() >= PROGRESS_EVERY {
+                        reported = Instant::now();
+                        self.update(|r| r.progress(done, total));
+                    }
+                },
+                || {},
+            )
+            .await;
+        let bytes = match downloaded {
+            Ok(bytes) => bytes,
+            Err(e) => {
+                log::error!("updater: download failed: {e}");
+                self.update(|r| r.install_failed(&e.to_string()));
+                return;
+            }
+        };
+        log::info!("updater: download complete, applying");
+        self.update(|r| {
+            r.progress(done, size);
+            r.activity = Activity::Installing;
+        });
+        if let Err(e) = update.install(bytes) {
+            log::error!("updater: install failed: {e}");
+            self.update(|r| r.install_failed(&e.to_string()));
+            return;
+        }
+        self.update(|r| r.installed(update.version.clone()));
+        if job != Job::Auto {
+            log::info!("updater: update applied - it runs once the launcher restarts");
+            return;
+        }
+        // A game can have started while the download ran. The new AppImage is
+        // already in place, so drop the restart rather than killing the
+        // session - it applies on the next start.
+        if game_is_running(&app) {
+            log::info!(
+                "updater: update applied but a game started during the download - \
+                 it will take effect on the next launcher start"
+            );
+            return;
+        }
+        log::info!("updater: update applied - relaunching");
+        app.restart();
+    }
+}
+
+/// Asks the channel's manifest for a version newer than this one.
+async fn find(
+    app: &tauri::AppHandle,
+    channel: UpdateChannel,
+) -> Result<Option<tauri_plugin_updater::Update>, String> {
     use tauri_plugin_updater::UpdaterExt;
 
-    if !cfg.enabled {
-        log::info!("updater: auto-check disabled in config (updater.enabled = false)");
-        return;
-    }
-    let endpoint = endpoint_for(cfg.channel);
-    let delay = std::time::Duration::from_secs(cfg.check_delay_secs as u64);
-    log::info!(
-        "updater: auto-check enabled, channel={:?}, endpoint={}, delay={}s",
-        cfg.channel,
-        endpoint,
-        cfg.check_delay_secs
-    );
-
-    tauri::async_runtime::spawn(async move {
-        tokio::time::sleep(delay).await;
-        let endpoint_url = match url::Url::parse(endpoint) {
-            Ok(u) => u,
-            Err(e) => {
-                log::error!("updater: invalid endpoint URL {}: {}", endpoint, e);
-                return;
-            }
-        };
-        let builder = match app.updater_builder().endpoints(vec![endpoint_url]) {
-            Ok(b) => b,
-            Err(e) => {
-                log::error!("updater: failed to set endpoint: {}", e);
-                return;
-            }
-        };
-        let updater = match builder.build() {
-            Ok(u) => u,
-            Err(e) => {
-                log::error!("updater: failed to build updater: {}", e);
-                return;
-            }
-        };
-        match updater.check().await {
-            Ok(Some(update)) => {
-                if game_is_running(&app) {
-                    log::info!(
-                        "updater: update available ({} → {}) but a game is running - \
-                         skipping until the next launcher start",
-                        update.current_version,
-                        update.version
-                    );
-                    return;
-                }
-                log::info!(
-                    "updater: update available ({} → {}), downloading…",
-                    update.current_version,
-                    update.version
-                );
-                // The progress callback is `Fn` (callable from multiple
-                // chunks without borrowing exclusively), so the running
-                // byte total has to live in an atomic instead of a plain
-                // local. Cheap on the hot path - debug level only logs
-                // when the level filter allows it.
-                let downloaded = std::sync::atomic::AtomicU64::new(0);
-                if let Err(e) = update
-                    .download_and_install(
-                        |chunk_len, content_length| {
-                            let total_so_far = downloaded
-                                .fetch_add(chunk_len as u64, std::sync::atomic::Ordering::Relaxed)
-                                + chunk_len as u64;
-                            if let Some(total) = content_length {
-                                log::debug!("updater: {} / {} bytes", total_so_far, total);
-                            }
-                        },
-                        || log::info!("updater: download complete, applying"),
-                    )
-                    .await
-                {
-                    log::error!("updater: download_and_install failed: {}", e);
-                    return;
-                }
-                // A game can have started while the download ran. The new
-                // AppImage is already in place, so drop the restart rather
-                // than killing the session - it applies on the next start.
-                if game_is_running(&app) {
-                    log::info!(
-                        "updater: update applied but a game started during the download - \
-                         it will take effect on the next launcher start"
-                    );
-                    return;
-                }
-                log::info!("updater: update applied - relaunching");
-                app.restart();
-            }
-            Ok(None) => log::info!("updater: no update available"),
-            Err(e) => log::warn!("updater: check failed: {}", e),
-        }
-    });
+    let endpoint = url::Url::parse(endpoint_for(channel)).map_err(|e| e.to_string())?;
+    let updater = app
+        .updater_builder()
+        .endpoints(vec![endpoint])
+        .map_err(|e| e.to_string())?
+        .build()
+        .map_err(|e| e.to_string())?;
+    updater.check().await.map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn report() -> Report {
+        Report::new(&UpdaterConfig::default())
+    }
+
+    fn available(version: &str) -> Option<Available> {
+        Some(Available {
+            version: version.into(),
+            notes: None,
+        })
+    }
+
+    #[test]
+    fn one_job_at_a_time() {
+        let mut r = report();
+        assert_eq!(r.begin(false), Ok(()));
+        assert_eq!(r.activity, Activity::Checking);
+        assert_eq!(
+            r.begin(false),
+            Err("already checking for a launcher update")
+        );
+        r.checked(available("2.0.0"), Activity::Downloading, "now".into());
+        assert_eq!(
+            r.begin(true),
+            Err("a launcher update is already being installed")
+        );
+    }
+
+    #[test]
+    fn a_check_reports_what_it_found_and_frees_the_slot() {
+        let mut r = report();
+        r.begin(false).unwrap();
+        r.check_failed("offline");
+        assert_eq!(r.check_error.as_deref(), Some("offline"));
+        assert_eq!(r.checked_at, None);
+
+        r.begin(false).unwrap();
+        r.checked(available("2.0.0"), Activity::Idle, "now".into());
+        assert_eq!(r.check_error, None);
+        assert_eq!(r.checked_at.as_deref(), Some("now"));
+        assert_eq!(r.available, available("2.0.0"));
+        assert_eq!(r.begin(true), Ok(()));
+    }
+
+    #[test]
+    fn an_installed_version_waits_for_the_restart() {
+        let mut r = report();
+        r.begin(true).unwrap();
+        r.checked(available("2.0.0"), Activity::Downloading, "now".into());
+        r.progress(10, Some(40));
+        assert_eq!((r.downloaded_bytes, r.total_bytes), (10, Some(40)));
+        r.installed("2.0.0".into());
+        assert_eq!(r.activity, Activity::Idle);
+        assert_eq!(r.available, None);
+        assert_eq!(r.installed_version.as_deref(), Some("2.0.0"));
+        // Nothing to install twice, but looking again is fine.
+        assert_eq!(
+            r.begin(true),
+            Err("already installed: restart the launcher")
+        );
+        assert_eq!(r.begin(false), Ok(()));
+    }
+
+    #[test]
+    fn a_failed_installation_can_be_tried_again() {
+        let mut r = report();
+        r.begin(true).unwrap();
+        r.checked(available("2.0.0"), Activity::Downloading, "now".into());
+        r.progress(10, None);
+        r.install_failed("signature mismatch");
+        assert_eq!(r.install_error.as_deref(), Some("signature mismatch"));
+        assert_eq!(r.available, available("2.0.0"));
+
+        r.begin(true).unwrap();
+        r.checked(available("2.0.0"), Activity::Downloading, "later".into());
+        assert_eq!(r.install_error, None);
+        assert_eq!((r.downloaded_bytes, r.total_bytes), (0, None));
+    }
+
+    #[test]
+    fn the_report_uses_the_protocols_names() {
+        let mut r = report();
+        r.installed("2.0.0".into());
+        let json = serde_json::to_value(&r).unwrap();
+        assert_eq!(json["channel"], "stable");
+        assert_eq!(json["auto"], false);
+        assert_eq!(json["activity"], "idle");
+        assert_eq!(json["installedVersion"], "2.0.0");
+        assert_eq!(json["downloadedBytes"], 0);
+        assert!(json["totalBytes"].is_null());
+    }
 
     #[test]
     fn endpoint_for_stable_points_at_latest_alias() {

@@ -153,6 +153,13 @@ the download, the install still completes but the relaunch is skipped, so
 the new version takes effect the next time the launcher starts instead of
 killing the player's session and orphaning the game process.
 
+Whatever `enabled` says, a check or an installation can be asked for over
+MQTT: [`cmd/check_launcher_update` and `cmd/launcher_update`](mqtt.md), on the
+same `channel`. An installation asked for that way never relaunches: the new
+version runs after `cmd/restart` or the next start. A remotely managed station
+reports what it found, the download's progress and the version waiting for a
+restart to the platform.
+
 ### How releases are published
 
 Two GitHub Actions workflows feed the updater (see
@@ -174,7 +181,7 @@ Two GitHub Actions workflows feed the updater (see
 
 The updater runs in **both dev and release builds** - the only gate is the
 `updater.enabled` config flag. With `enabled: false` (the default) no check
-ever runs, so a missing public key won't break the dev loop.
+runs unless one is asked for over MQTT, so a missing public key won't break the dev loop.
 
 ### Signing keys (one-off setup)
 
