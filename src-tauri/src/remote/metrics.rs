@@ -138,7 +138,7 @@ fn parse_loadavg(text: &str) -> Option<(f64, f64, f64)> {
     Some((f.next()??, f.next()??, f.next()??))
 }
 
-fn parse_meminfo(text: &str) -> Option<MemoryStats> {
+pub(crate) fn parse_meminfo(text: &str) -> Option<MemoryStats> {
     let kib = |key: &str| {
         text.lines()
             .find_map(|l| l.strip_prefix(key)?.strip_prefix(':'))
@@ -272,7 +272,7 @@ fn temperatures(hwmon: &Path) -> Vec<Temperature> {
 }
 
 /// AMD GPUs expose their load and VRAM in sysfs; others (NVIDIA) don't.
-fn gpu(drm: &Path) -> Option<GpuStats> {
+pub(crate) fn gpu(drm: &Path) -> Option<GpuStats> {
     let mut cards: Vec<PathBuf> = std::fs::read_dir(drm)
         .ok()?
         .flatten()

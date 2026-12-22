@@ -59,7 +59,7 @@ describe('IdleOverlay', () => {
       />
     ));
     expect(getByText(t('idle.noGames'))).toBeInTheDocument();
-    expect(onSlideChange).toHaveBeenCalledWith(null);
+    expect(onSlideChange).toHaveBeenCalledWith(null, null);
   });
 
   it('renders a slide for an eligible game and reports it via onSlideChange', () => {
@@ -78,7 +78,7 @@ describe('IdleOverlay', () => {
     expect(getByRole('heading', { name: 'CELESTE' })).toBeInTheDocument();
     expect(getByText('Arcade')).toBeInTheDocument();
     expect(getByText('Climb a mountain.')).toBeInTheDocument();
-    expect(onSlideChange).toHaveBeenLastCalledWith('celeste');
+    expect(onSlideChange).toHaveBeenLastCalledWith('celeste', 'a.jpg');
   });
 
   it('passes the current game id back on dismiss', () => {

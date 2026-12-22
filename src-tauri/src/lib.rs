@@ -45,6 +45,7 @@ mod toast;
 mod types;
 mod updater;
 mod util;
+mod webview_report;
 mod webview_watchdog;
 mod window_utils;
 

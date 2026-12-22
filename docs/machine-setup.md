@@ -33,7 +33,7 @@ Every step is explained and asked for before it runs (Enter takes the default, `
 ## The steps
 
 1. **System check.** Reports distro and package manager, architecture, systemd, the Plasma version, the login manager, each GPU and its driver (flags a Maxwell/Pascal card on the open kernel module, or `nvidia_drm modeset` off), the audio server, SSE4.1 (PCSX2), Secure Boot (DKMS modules must be signed) and network access. Ends with "Everything looks fine" or a count of problems and warnings; with problems it asks before continuing.
-2. **Required packages.** Installs whatever is missing of: WebKitGTK 4.1, `pactl` plus a PipeWire/PulseAudio server (volume control), libfuse2 (AppImages), `xdg-utils` (Steam links), the window-focus helpers `qdbus6`, `kwriteconfig6`, `xdotool` and `wmctrl`, and `curl`. Installs KDE Plasma (with SDDM) if it is missing.
+2. **Required packages.** Installs whatever is missing of: WebKitGTK 4.1, `pactl` plus a PipeWire/PulseAudio server (volume control), libfuse2 (AppImages), `xdg-utils` (Steam links), the window-focus helpers `qdbus6`, `kwriteconfig6`, `xdotool` and `wmctrl`, and `curl`. Installs KDE Plasma (with SDDM) if it is missing. The cabinet user also joins the `systemd-journal` group (read access to the system's logs, from the next login): when the launcher's page crashes, its signal and stack trace are only there.
 3. **Optional packages**, each asked separately:
    - **xpadneo** - makes the Xbox button work on Xbox Wireless controllers over Bluetooth. From the distro repository when it has it (CachyOS), otherwise built with upstream's DKMS installer.
    - **side-launcher-cli** - the game package CLI ([cli/README.md](../cli/README.md)), to `~/.local/bin/side-launcher-cli`.
@@ -70,7 +70,7 @@ Every step is explained and asked for before it runs (Enter takes the default, `
 
 ## Undoing it
 
-The summary at the end of a run prints the undo commands for that run. In short: restore the backup tar into `~/.config`, delete `~/.config/systemd/user/plasma-plasmashell.service` and the `Hidden=true` entries in `~/.config/autostart/`, `systemctl unmask` the sleep targets, remove the udev rule and restore `/etc/plasmalogin.conf.sidelauncher.bak` (or delete the SDDM drop-in).
+The summary at the end of a run prints the undo commands for that run. In short: restore the backup tar into `~/.config`, delete `~/.config/systemd/user/plasma-plasmashell.service` and the `Hidden=true` entries in `~/.config/autostart/`, `systemctl unmask` the sleep targets, remove the udev rule, take the user out of the `systemd-journal` group (`sudo gpasswd -d <user> systemd-journal`) and restore `/etc/plasmalogin.conf.sidelauncher.bak` (or delete the SDDM drop-in).
 
 ## Testing changes to the script
 

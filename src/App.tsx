@@ -3,6 +3,7 @@ import './App.css';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import {
+  batch,
   createEffect,
   createMemo,
   createSignal,
@@ -50,6 +51,7 @@ import { createLibraryReloader } from './lib/libraryReload';
 import { log, logError } from './lib/log';
 import { renderMarkdown } from './lib/markdown';
 import { resolveGameAssetUrls, resolveUiConfigAssetUrls, tileImageUrl } from './lib/media';
+import { describeActivity } from './lib/uiActivity';
 import { isPanelScrolledToBottom } from './panelEvents';
 import { setSettingsInitialSubView } from './settingsEvents';
 import { LauncherStoreProvider, slideshowGames, useLauncherStore } from './store';
@@ -197,6 +199,7 @@ function LauncherApp() {
   // on every slide change; consumed when the slideshow is dismissed by
   // keyboard or controller input.
   const [idleCurrentGameId, setIdleCurrentGameId] = createSignal<string | null>(null);
+  const [idleCurrentImage, setIdleCurrentImage] = createSignal<string | null>(null);
   let closeTimeout: ReturnType<typeof setTimeout> | null = null;
 
   const currentGame = actions.currentGame;
@@ -275,6 +278,20 @@ function LauncherApp() {
     );
   });
 
+  // A page that crashes takes its last words with it: the backend is told of
+  // every change right away, for its crash report.
+  const activity = createMemo(() =>
+    describeActivity(state, currentGame()?.id, {
+      gameId: idleCurrentGameId(),
+      image: idleCurrentImage(),
+    }),
+  );
+  const beat = () => void invoke('ui_heartbeat', { activity: untrack(activity) }).catch(() => {});
+  createEffect(() => {
+    activity();
+    beat();
+  });
+
   function refetchPlaytimes() {
     invoke<Record<string, number>>('get_playtimes')
       .then((p) => actions.setPlaytimes(p))
@@ -317,9 +334,6 @@ function LauncherApp() {
       else cleanups.push(cleanup);
     };
 
-    // Before anything is loaded: a page stuck on the loading screen is alive.
-    const beat = () => void invoke('ui_heartbeat').catch(() => {});
-    beat();
     const heartbeat = window.setInterval(beat, HEARTBEAT_MS);
     register(() => window.clearInterval(heartbeat));
 
@@ -1039,7 +1053,12 @@ function LauncherApp() {
           slideDurationSecs={state.uiConfig.idleMode.slideDurationSecs}
           startDelaySecs={state.uiConfig.idleMode.startDelaySecs}
           bottomLabel={state.uiConfig.idleMode.bottomLabel}
-          onSlideChange={(gameId) => setIdleCurrentGameId(gameId)}
+          onSlideChange={(gameId, image) => {
+            batch(() => {
+              setIdleCurrentGameId(gameId);
+              setIdleCurrentImage(image);
+            });
+          }}
           onDismiss={dismissIdleOverlay}
         />
       </Show>

@@ -23,9 +23,9 @@ interface Props {
    * Called whenever the on-screen slide changes. Lets the parent track the
    * "currently displayed game" so it can apply the same navigate-on-dismiss
    * behaviour when the slideshow is dismissed from the keyboard / controller
-   * listeners in App.tsx.
+   * listeners in App.tsx. `image` is the screenshot it shows.
    */
-  onSlideChange?: (gameId: string | null) => void;
+  onSlideChange?: (gameId: string | null, image: string | null) => void;
 }
 
 // Fisher–Yates shuffle, returns a fresh array so we don't mutate the store.
@@ -114,7 +114,7 @@ export default function IdleOverlay(props: Props) {
   createEffect(() => {
     const slide = currentSlide();
     if (timer !== null) clearTimeout(timer);
-    if (props.onSlideChange) props.onSlideChange(slide?.game.id ?? null);
+    if (props.onSlideChange) props.onSlideChange(slide?.game.id ?? null, slide?.image ?? null);
     if (!slide) return;
     const ms = slideMillis();
     timer = setTimeout(() => advance(), ms);

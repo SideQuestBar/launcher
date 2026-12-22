@@ -16,18 +16,23 @@
 //!   thread both work. Silence for [`STALL_AFTER`] is a hang.
 //!
 //! Either one restarts the launcher, the same way MQTT `cmd/restart` does,
-//! and logs an error (reported to the platform as a launcher incident).
+//! and logs an error (reported to the platform as a launcher incident) with
+//! what is known about the page's last minutes (`webview_report.rs`).
 //! Nothing happens while a game is launched or runs, or a `cmd/open_url` page
 //! is open: the launcher is behind another window then, where WebKit may slow
 //! its timers, and a restart would lose track of the game. A termination seen
 //! meanwhile is acted on as soon as the game is over.
 //!
 //! Cost: one atomic store per heartbeat and a thread that wakes every
-//! [`TICK`]; every [`MEMORY_LOG_EVERY`] it also reads `/proc` once to log the
-//! web process's memory, so a leak shows in the log files.
+//! [`TICK`], measures the web process every 15 s (`webview_report.rs`) and
+//! logs its memory every [`MEMORY_LOG_EVERY`], so a leak shows in the log
+//! files.
 
+use crate::remote::incidents::{self, Details};
 use crate::util::lock_or_recover;
+use crate::webview_report::{self, Recorder};
 use crate::AppState;
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -51,6 +56,9 @@ const RESTART_WINDOW: Duration = Duration::from_secs(30 * 60);
 const RESTART_TIMEOUT: Duration = Duration::from_secs(15);
 const MEMORY_LOG_EVERY: Duration = Duration::from_secs(30 * 60);
 const HISTORY_FILE: &str = "webview-restarts.txt";
+/// How many changes of what is on screen are remembered.
+const ACTIVITY_LEN: usize = 20;
+const MAX_ACTIVITY_CHARS: usize = 200;
 
 fn epoch() -> Instant {
     static EPOCH: OnceLock<Instant> = OnceLock::new();
@@ -63,14 +71,40 @@ pub struct WebviewHealth {
     /// Milliseconds since [`epoch`] of the last heartbeat, plus one; 0 for
     /// none yet.
     last_beat_ms: AtomicU64,
-    /// Why the web process ended, until the watchdog has dealt with it.
-    terminated: Mutex<Option<String>>,
+    /// How the web process ended, until the watchdog has dealt with it.
+    terminated: Mutex<Option<Termination>>,
+    /// What was on screen, as the page describes it, and since when.
+    activity: Mutex<VecDeque<(Instant, String)>>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct Termination {
+    why: String,
+    at: Instant,
+    time: SystemTime,
 }
 
 impl WebviewHealth {
     pub fn beat(&self) {
         let ms = epoch().elapsed().as_millis() as u64;
         self.last_beat_ms.store(ms + 1, Ordering::Relaxed);
+    }
+
+    /// What the page shows now. Only changes are kept.
+    pub fn note_activity(&self, what: &str) {
+        let what: String = what.chars().take(MAX_ACTIVITY_CHARS).collect();
+        let mut activity = lock_or_recover(&self.activity);
+        if activity.back().is_some_and(|(_, last)| *last == what) {
+            return;
+        }
+        if activity.len() == ACTIVITY_LEN {
+            activity.pop_front();
+        }
+        activity.push_back((Instant::now(), what));
+    }
+
+    fn activity(&self) -> Vec<(Instant, String)> {
+        lock_or_recover(&self.activity).iter().cloned().collect()
     }
 
     fn last_beat(&self) -> Option<Instant> {
@@ -80,11 +114,15 @@ impl WebviewHealth {
         }
     }
 
-    fn set_terminated(&self, reason: String) {
-        *lock_or_recover(&self.terminated) = Some(reason);
+    fn set_terminated(&self, why: String) {
+        *lock_or_recover(&self.terminated) = Some(Termination {
+            why,
+            at: Instant::now(),
+            time: SystemTime::now(),
+        });
     }
 
-    fn take_terminated(&self) -> Option<String> {
+    fn take_terminated(&self) -> Option<Termination> {
         lock_or_recover(&self.terminated).take()
     }
 }
@@ -126,68 +164,6 @@ fn claim_restart(path: &Path, now_secs: u64) -> bool {
     true
 }
 
-/// A WebKit process started by this launcher.
-#[derive(Debug, PartialEq)]
-struct WebkitChild {
-    /// The page's own process, as opposed to WebKit's network process.
-    web: bool,
-    rss_kb: u64,
-}
-
-/// The WebKit processes started by `parent`, by pid.
-fn webkit_children(parent: u32) -> Vec<(u32, WebkitChild)> {
-    let Ok(proc) = std::fs::read_dir("/proc") else {
-        return Vec::new();
-    };
-    proc.flatten()
-        .filter_map(|entry| {
-            let pid = entry.file_name().to_str()?.parse::<u32>().ok()?;
-            let status = std::fs::read_to_string(entry.path().join("status")).ok()?;
-            Some((pid, webkit_child(&status, parent)?))
-        })
-        .collect()
-}
-
-/// Reads a `/proc/<pid>/status`; `None` unless it is a WebKit process of
-/// `parent`.
-fn webkit_child(status: &str, parent: u32) -> Option<WebkitChild> {
-    let field = |key: &str| {
-        status
-            .lines()
-            .find_map(|l| l.strip_prefix(key)?.strip_prefix(':'))
-            .map(str::trim)
-    };
-    // The kernel cuts `comm` at 15 characters: "WebKitWebProces",
-    // "WebKitNetworkPr".
-    let name = field("Name")?;
-    if !name.starts_with("WebKit") || field("PPid")?.parse::<u32>().ok()? != parent {
-        return None;
-    }
-    Some(WebkitChild {
-        web: name.starts_with("WebKitWebProc"),
-        rss_kb: field("VmRSS")
-            .and_then(|v| v.split_whitespace().next()?.parse().ok())
-            .unwrap_or(0),
-    })
-}
-
-/// Resident memory, in MiB, of the page's web process.
-fn web_process_memory_mb(parent: u32) -> Option<u64> {
-    let web: Vec<u64> = webkit_children(parent)
-        .into_iter()
-        .filter(|(_, child)| child.web)
-        .map(|(_, child)| child.rss_kb)
-        .collect();
-    (!web.is_empty()).then(|| web.iter().sum::<u64>() / 1024)
-}
-
-fn memory_note() -> String {
-    match web_process_memory_mb(std::process::id()) {
-        Some(mb) => format!(", web process memory {mb} MiB"),
-        None => String::new(),
-    }
-}
-
 /// Listens for the end of the page's web process.
 pub fn watch_termination(window: &tauri::WebviewWindow, health: Arc<WebviewHealth>) {
     let attached = window.with_webview(move |webview| {
@@ -219,11 +195,13 @@ pub fn spawn(app: tauri::AppHandle, health: Arc<WebviewHealth>, shutdown: Arc<At
 }
 
 fn run(app: tauri::AppHandle, health: Arc<WebviewHealth>, shutdown: Arc<AtomicBool>) {
-    let history = app
+    let app_data = app
         .path()
         .app_data_dir()
-        .map(|dir| dir.join(HISTORY_FILE))
-        .unwrap_or_else(|_| PathBuf::from(HISTORY_FILE));
+        .unwrap_or_else(|_| PathBuf::from("."));
+    let history = app_data.join(HISTORY_FILE);
+    webview_report::follow_up(&app_data, Arc::clone(&shutdown));
+    let mut recorder = Recorder::new();
     let mut since = Instant::now();
     let mut last_tick = since;
     let mut last_memory_log = since;
@@ -244,6 +222,7 @@ fn run(app: tauri::AppHandle, health: Arc<WebviewHealth>, shutdown: Arc<AtomicBo
             .try_state::<AppState>()
             .is_some_and(|s| s.game_process.is_running_or_launching())
             || crate::browser::pid().is_some();
+        recorder.tick(now, behind_another_window);
         if held_up || behind_another_window {
             since = now;
             continue;
@@ -251,27 +230,34 @@ fn run(app: tauri::AppHandle, health: Arc<WebviewHealth>, shutdown: Arc<AtomicBo
 
         if now.duration_since(last_memory_log) >= MEMORY_LOG_EVERY {
             last_memory_log = now;
-            if let Some(mb) = web_process_memory_mb(std::process::id()) {
+            if let Some(mb) = recorder.memory_mb() {
                 log::info!("webview: web process memory {mb} MiB");
             }
         }
 
-        let problem = match health.take_terminated() {
-            Some(why) => Some(format!("the web process {why}")),
+        let terminated = health.take_terminated();
+        let problem = match &terminated {
+            Some(end) => Some(format!("the web process {}", end.why)),
             // A window left behind an editor or stopped in a debugger is
             // normal in a dev build.
             None if cfg!(debug_assertions) => None,
-            None => stalled_for(now, since, health.last_beat()).map(|silent| {
-                format!(
-                    "the page has not responded for {} s{}",
-                    silent.as_secs(),
-                    memory_note()
-                )
-            }),
+            None => stalled_for(now, since, health.last_beat())
+                .map(|silent| format!("the page has not responded for {} s", silent.as_secs())),
         };
         let Some(problem) = problem else { continue };
         if gave_up {
             continue;
+        }
+
+        let ended_at = terminated.as_ref().map_or(now, |end| end.at);
+        let ran = recorder.age_at(ended_at);
+        let details = Details {
+            duration_secs: ran.map(|d| d.as_secs()),
+            output: recorder.describe(ended_at, &health.activity()),
+            ..Details::default()
+        };
+        if let Some(end) = &terminated {
+            webview_report::note_crash(&app_data, recorder.pid(), end.time, ran);
         }
 
         let now_secs = SystemTime::now()
@@ -280,14 +266,24 @@ fn run(app: tauri::AppHandle, health: Arc<WebviewHealth>, shutdown: Arc<AtomicBo
             .unwrap_or(0);
         if !claim_restart(&history, now_secs) {
             gave_up = true;
-            log::error!(
-                "webview: {problem}, and restarting the launcher {MAX_RESTARTS} times in \
-                 {} minutes did not help - leaving it as it is",
-                RESTART_WINDOW.as_secs() / 60
+            incidents::log_error(
+                module_path!(),
+                &format!(
+                    "webview: {problem}, and restarting the launcher {MAX_RESTARTS} times in \
+                     {} minutes did not help - leaving it as it is",
+                    RESTART_WINDOW.as_secs() / 60
+                ),
+                details,
             );
+            // No next launcher to do it.
+            webview_report::follow_up(&app_data, Arc::clone(&shutdown));
             continue;
         }
-        log::error!("webview: {problem} - restarting the launcher");
+        incidents::log_error(
+            module_path!(),
+            &format!("webview: {problem} - restarting the launcher"),
+            details,
+        );
         restart(&app);
         return;
     }
@@ -296,7 +292,7 @@ fn run(app: tauri::AppHandle, health: Arc<WebviewHealth>, shutdown: Arc<AtomicBo
 fn restart(app: &tauri::AppHandle) {
     // A web process that hangs doesn't notice the launcher leaving: it would
     // stay behind with all its memory, one more for every restart.
-    for (pid, _) in webkit_children(std::process::id()) {
+    for (pid, _) in webview_report::webkit_children(std::process::id()) {
         let _ = crate::util::signal_pid(pid, libc::SIGKILL);
     }
     match app.try_state::<AppState>() {
@@ -397,29 +393,6 @@ mod tests {
     }
 
     #[test]
-    fn only_webkit_processes_of_this_launcher_are_found() {
-        let status = "Name:\tWebKitWebProces\nUmask:\t0022\nPPid:\t42\nVmRSS:\t  421000 kB\n";
-        assert_eq!(
-            webkit_child(status, 42),
-            Some(WebkitChild {
-                web: true,
-                rss_kb: 421_000
-            })
-        );
-        assert_eq!(webkit_child(status, 43), None);
-        let network = status.replace("WebKitWebProces", "WebKitNetworkPr");
-        assert_eq!(
-            webkit_child(&network, 42),
-            Some(WebkitChild {
-                web: false,
-                rss_kb: 421_000
-            })
-        );
-        let other = status.replace("WebKitWebProces", "pcsx2-qt");
-        assert_eq!(webkit_child(&other, 42), None);
-    }
-
-    #[test]
     fn heartbeats_are_remembered() {
         let health = WebviewHealth::default();
         assert_eq!(health.last_beat(), None);
@@ -428,7 +401,24 @@ mod tests {
         assert!(beat <= Instant::now());
         assert_eq!(health.take_terminated(), None);
         health.set_terminated("crashed".into());
-        assert_eq!(health.take_terminated().as_deref(), Some("crashed"));
+        assert_eq!(health.take_terminated().unwrap().why, "crashed");
         assert_eq!(health.take_terminated(), None);
+    }
+
+    #[test]
+    fn only_changes_of_what_is_on_screen_are_kept() {
+        let health = WebviewHealth::default();
+        health.note_activity("main: celeste");
+        health.note_activity("main: celeste");
+        assert_eq!(health.activity().len(), 1);
+        for i in 0..ACTIVITY_LEN {
+            health.note_activity(&format!("slideshow: game{i}"));
+        }
+        let activity = health.activity();
+        assert_eq!(activity.len(), ACTIVITY_LEN);
+        assert_eq!(activity[0].1, "slideshow: game0");
+        health.note_activity(&"x".repeat(MAX_ACTIVITY_CHARS * 2));
+        let last = health.activity().pop().unwrap().1;
+        assert_eq!(last.len(), MAX_ACTIVITY_CHARS);
     }
 }

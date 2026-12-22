@@ -380,6 +380,22 @@ describe('idle slideshow dismissal (INPUT-70)', () => {
   });
 });
 
+describe('heartbeat', () => {
+  it('tells the backend what is on screen as soon as it changes', async () => {
+    await boot();
+    const activities = () =>
+      vi
+        .mocked(invoke)
+        .mock.calls.filter(([cmd]) => cmd === 'ui_heartbeat')
+        .map(([, args]) => (args as { activity: string }).activity);
+    expect(activities()[0]).toBe('loading: no game');
+    expect(activities().slice(-1)[0]).toMatch(/^main: celeste/);
+
+    appActions().setIdleActive(true);
+    await waitFor(() => expect(activities().slice(-1)[0]).toMatch(/^slideshow: \w+ \(s1\.jpg\)$/));
+  });
+});
+
 describe('per-game help', () => {
   it("resolves help.md images inside the running game's package only", async () => {
     const { getByRole, getByAltText } = await boot();

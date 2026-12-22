@@ -187,10 +187,18 @@ pub async fn get_leaderboard(
     blocking(move || p.leaderboard(&id, period.as_deref())).await
 }
 
-/// The page's sign of life, every few seconds (`webview_watchdog.rs`).
+/// The page's sign of life, every few seconds and whenever what it shows
+/// changes (`webview_watchdog.rs`). `activity` describes that, for the report
+/// of a crash.
 #[tauri::command]
-pub fn ui_heartbeat(health: State<'_, std::sync::Arc<crate::webview_watchdog::WebviewHealth>>) {
+pub fn ui_heartbeat(
+    health: State<'_, std::sync::Arc<crate::webview_watchdog::WebviewHealth>>,
+    activity: Option<String>,
+) {
     health.beat();
+    if let Some(activity) = activity {
+        health.note_activity(&activity);
+    }
 }
 
 #[tauri::command]

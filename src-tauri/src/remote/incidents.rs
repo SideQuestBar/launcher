@@ -10,12 +10,14 @@
 //! ([`OutputTail`]).
 //!
 //! Launcher errors are every `log::error!` record (backend and frontend),
-//! taken from the logger by [`log_target`]. Code on that path must not log at
+//! taken from the logger by [`log_target`]; [`log_error`] logs one whose
+//! incident carries more than its message. Code on that path must not log at
 //! error level itself.
 
 use super::outbox::{JsonlOutbox, OutboxRecord};
 use crate::util::lock_or_recover;
 use serde::{Deserialize, Serialize};
+use std::cell::Cell;
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -25,7 +27,7 @@ pub const MAX_BATCH: usize = 100;
 /// Server-side bounds of a record.
 const MAX_MESSAGE_CHARS: usize = 2000;
 const MAX_SOURCE_CHARS: usize = 200;
-const MAX_OUTPUT_LINES: usize = 40;
+pub const MAX_OUTPUT_LINES: usize = 40;
 const MAX_LINE_CHARS: usize = 300;
 /// With the platform out of reach for long, further incidents are dropped
 /// rather than filling the disk.
@@ -73,7 +75,8 @@ pub struct IncidentRecord {
     pub signal: Option<String>,
     /// How long the game had been running.
     pub duration_secs: Option<u64>,
-    /// The last lines the game wrote to stdout / stderr.
+    /// The last lines the game wrote to stdout / stderr; what is known about
+    /// a launcher error that comes with details ([`log_error`]).
     #[serde(default)]
     pub output: Vec<String>,
     /// Launcher errors: the log target (module) that reported it.
@@ -290,7 +293,12 @@ impl Incidents {
             exit_code: details.exit_code,
             signal: details.signal,
             duration_secs: details.duration_secs,
-            output: details.output,
+            output: details
+                .output
+                .iter()
+                .take(MAX_OUTPUT_LINES)
+                .map(|l| truncate_chars(l, MAX_LINE_CHARS))
+                .collect(),
             source: details.source.map(|s| truncate_chars(&s, MAX_SOURCE_CHARS)),
             launcher_version: env!("CARGO_PKG_VERSION").to_string(),
         };
@@ -301,7 +309,7 @@ impl Incidents {
         }
     }
 
-    fn launcher_error(&self, error: EarlyError) {
+    fn launcher_error(&self, error: LauncherError) {
         if !lock_or_recover(&self.limiter).allow(&error.message, Instant::now()) {
             return;
         }
@@ -310,22 +318,23 @@ impl Incidents {
             &error.message,
             Details {
                 source: Some(error.source),
-                ..Details::default()
+                ..error.details
             },
             error.at,
         );
     }
 }
 
-struct EarlyError {
+struct LauncherError {
     message: String,
     source: String,
     at: String,
+    details: Details,
 }
 
 enum LogSink {
     /// Remote management hasn't started (yet): keep the first few.
-    Early(Vec<EarlyError>),
+    Early(Vec<LauncherError>),
     Active(Arc<Incidents>),
 }
 
@@ -371,15 +380,44 @@ fn unformatted(formatted: &str, record: &log::Record) -> String {
     }
 }
 
+thread_local! {
+    /// This thread is logging an error it submits itself ([`log_error`]).
+    static SUBMITTED_SEPARATELY: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Logs an error whose incident carries `details` next to the message. The
+/// details' output follows the message in the log file.
+pub fn log_error(source: &str, message: &str, details: Details) {
+    let mut text = message.to_string();
+    for line in &details.output {
+        text.push_str("\n    ");
+        text.push_str(line);
+    }
+    // The logger calls `capture` on this thread, before `log!` returns.
+    SUBMITTED_SEPARATELY.with(|s| s.set(true));
+    log::error!(target: source, "{text}");
+    SUBMITTED_SEPARATELY.with(|s| s.set(false));
+    submit(LauncherError {
+        message: message.to_string(),
+        source: source.to_string(),
+        at: super::model::now_iso(),
+        details,
+    });
+}
+
 fn capture(record: &log::Record) {
-    if record.level() != log::Level::Error {
+    if record.level() != log::Level::Error || SUBMITTED_SEPARATELY.with(Cell::get) {
         return;
     }
-    let error = EarlyError {
+    submit(LauncherError {
         message: unformatted(&record.args().to_string(), record),
         source: record.target().to_string(),
         at: super::model::now_iso(),
-    };
+        details: Details::default(),
+    });
+}
+
+fn submit(error: LauncherError) {
     // Cloned out so the queue's disk write happens without the sink locked.
     let incidents = match &mut *lock_or_recover(&LOG_SINK) {
         LogSink::Early(errors) => {
@@ -604,6 +642,30 @@ mod tests {
         }
         incidents.report(IncidentKind::LaunchFailed, "nope", Details::default());
         assert_eq!(outbox.len(), MAX_QUEUED);
+    }
+
+    #[test]
+    fn details_of_a_launcher_error_are_kept_within_the_protocol_bounds() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let (incidents, outbox, _) = queue(&dir);
+        incidents.launcher_error(LauncherError {
+            message: "webview: it crashed".into(),
+            source: "webview_watchdog".into(),
+            at: String::new(),
+            details: Details {
+                signal: Some("SIGSEGV".into()),
+                duration_secs: Some(1500),
+                output: vec!["y".repeat(MAX_LINE_CHARS + 1); MAX_OUTPUT_LINES + 1],
+                ..Details::default()
+            },
+        });
+        let record = outbox.pending(1).unwrap().remove(0);
+        assert_eq!(record.kind, IncidentKind::LauncherError);
+        assert_eq!(record.source.as_deref(), Some("webview_watchdog"));
+        assert_eq!(record.signal.as_deref(), Some("SIGSEGV"));
+        assert_eq!(record.duration_secs, Some(1500));
+        assert_eq!(record.output.len(), MAX_OUTPUT_LINES);
+        assert_eq!(record.output[0].chars().count(), MAX_LINE_CHARS);
     }
 
     #[test]

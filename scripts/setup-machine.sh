@@ -457,7 +457,20 @@ step_check() {
   if (( PROBLEMS )) && ! ask "  Continue anyway?" N; then exit 1; fi
 }
 
+# Crashes of the launcher's page (signal, stack trace) are recorded in the
+# system journal, which ordinary users can't read. Read access to the logs,
+# nothing more.
+join_journal_group() {
+  getent group systemd-journal >/dev/null || return 0
+  if id -nG "$KIOSK_USER" | tr ' ' '\n' | grep -qx systemd-journal; then
+    info "$KIOSK_USER can already read the system journal."
+    return
+  fi
+  run usermod -aG systemd-journal "$KIOSK_USER"
+}
+
 step_required() {
+  join_journal_group
   (( PKG_OK )) || {
     skip "no supported package manager"
     info "Install by hand: WebKitGTK 4.1, pactl, libfuse2, xdg-utils, qdbus (Qt 6), kwriteconfig6, xdotool, wmctrl, curl"
@@ -921,7 +934,7 @@ step_check
 DONE+=("System check")
 
 run_step "Required packages" \
-  "Installs what the launcher needs at runtime that is missing: WebKitGTK 4.1, pactl and a PipeWire/PulseAudio server for volume control, libfuse2 for AppImages, xdg-utils for Steam links, and the window-focus helpers (qdbus, kwriteconfig6, xdotool, wmctrl). Installs KDE Plasma too if it is missing." \
+  "Installs what the launcher needs at runtime that is missing: WebKitGTK 4.1, pactl and a PipeWire/PulseAudio server for volume control, libfuse2 for AppImages, xdg-utils for Steam links, and the window-focus helpers (qdbus, kwriteconfig6, xdotool, wmctrl). Installs KDE Plasma too if it is missing. Also lets $KIOSK_USER read the system journal (group systemd-journal, from the next login), where the launcher finds the cause when its page crashed." \
   step_required
 
 run_step "Optional packages" \

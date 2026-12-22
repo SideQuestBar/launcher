@@ -66,7 +66,7 @@ the flag; they live until the process exits.
 | **Foreground enforcement loop** | Closure inside `setup()` in `src-tauri/src/lib.rs` (release builds only) | Forever, but **release-only** - gated by `cfg(not(debug_assertions))` at the call site so dev builds never refocus your editor. | A reference to the shared state plus the compositor-specific focus helpers in `window_utils.rs`. | No frontend traffic - it operates on the OS window directly. | Sleeps 5 s between iterations, checks `shutdown` on every wake. Skips refocus while `gameRunning` is true (the game owns the foreground while it's up). |
 | **Remote management** | `src-tauri/src/remote/mod.rs::Remote::start` | Forever, but **conditional** - only spawned when `remote.enabled: true` (and `url` / `token` are set). | The blocking reqwest client, the sync schedule (`syncIntervalMins`, retry backoff 30 s → 30 min) and the session-upload backoff. Spawns `remote-metrics` (system stats every `metricsIntervalSecs`, `remote/metrics.rs`). Also uploads the incident outbox (`remote/incidents.rs`: failed launches, game crashes, launcher errors - appended where they happen, never from this thread). | Talks to the web platform only (`GET /deployment`, `GET /blobs/…`, `POST /status`, `POST /sessions`, `POST /metrics`, `POST /incidents`); writes under `<appdata>/remote/` and `games/.remote-staging/`. Applies a staged deployment to `games/` as soon as no game is being played (`GameProcessManager::while_idle`, which holds launches off meanwhile) and reloads the library. | Does **not** check `shutdown`; it blocks on its command channel between jobs and dies with the process. A download cut off this way resumes from its `.part` file next time. |
 | **Library watch** | `src-tauri/src/library_watch.rs::spawn` | Forever (one per launcher boot). | An inotify instance on `games/`, each package folder and its `screenshots/` / `launch/` folders, rebuilt after every reload. | `LibraryStore::reload` once the folder has been still for 1.5 s (10 s at most); the store tells its listeners - `library_changed` to the frontend, MQTT discovery, the remote status report - only when something changed. | Checks `shutdown` every second. |
-| **Webview watchdog** | `src-tauri/src/webview_watchdog.rs::spawn` | Forever (one per launcher boot). | The time of the page's last `ui_heartbeat` (sent every 5 s by `App.tsx`) and the reason WebKit gave when the web process ended (`web-process-terminated`). | Ends what is left of the WebKit processes and restarts the launcher (`ActionEffects::restart_launcher`, then `exec` of the same binary if the main thread is stuck too) when the web process ended or the page was silent for 90 s (180 s for the first heartbeat after boot). Idle while a game runs or a `cmd/open_url` page is open; at most 3 restarts in 30 minutes (`<appdata>/webview-restarts.txt`). Logs an error for each (a launcher incident on the platform) and the web process's memory every 30 minutes. Hang detection is off in dev builds. | Checks `shutdown` every 5 s. |
+| **Webview watchdog** | `src-tauri/src/webview_watchdog.rs::spawn` | Forever (one per launcher boot). | The time of the page's last `ui_heartbeat` (sent every 5 s by `App.tsx`), the reason WebKit gave when the web process ended (`web-process-terminated`), what was on screen (the page describes it with the heartbeat, at every change) and the measurements of the web process (`webview_report.rs`, every 15 s). | Ends what is left of the WebKit processes and restarts the launcher (`ActionEffects::restart_launcher`, then `exec` of the same binary if the main thread is stuck too) when the web process ended or the page was silent for 90 s (180 s for the first heartbeat after boot). Idle while a game runs or a `cmd/open_url` page is open; at most 3 restarts in 30 minutes (`<appdata>/webview-restarts.txt`). Logs an error for each (a launcher incident on the platform) with a [crash report](#when-the-page-crashes), and the web process's memory every 30 minutes. Hang detection is off in dev builds. | Checks `shutdown` every 5 s. |
 | **System updates** | `src-tauri/src/system_updates/mod.rs::Worker::spawn` | Forever (one per launcher boot); does nothing with `systemUpdates.mode: off` until an update is asked for. | The check schedule, the last result (`<appdata>/system-updates.json`) and the root helper's services, which it starts with `systemctl` (see [system-updates.md](system-updates.md)). | The status report (`SystemUpdates::on_change`), a toast and `lock_changed` before the machine restarts. | None - it blocks on its channel for at most a minute; the services run on without it. |
 | **Auto-updater check** | `src-tauri/src/updater.rs::spawn_auto_check` | **One-shot** Tokio task, spawned in dev and release builds alike; a no-op unless `updater.enabled: true`. | The Tauri updater handle and the channel-aware endpoint URL. | Nothing - progress and results are only logged; there is no frontend updater UI. | No loop to shut down - the task finishes naturally after the check (or after applying an update, which restarts the process). |
 
@@ -166,6 +166,31 @@ game_process / app_handle.emit / shared state
   ↓
 Frontend reacts to emitted Tauri events
 ```
+
+### When the page crashes
+
+WebKit only says that the web process ended, not why. The watchdog therefore logs two errors, both of
+which become incidents with remote management on:
+
+1. **Right away** - `webview: the web process crashed - restarting the launcher`, with the state it
+   crashed in (`webview_report.rs::Recorder`): how long it ran; its memory, open files by kind (with
+   the soft limit), memory maps, threads and CPU use, last measured at most 15 s before the end, and
+   how they developed since it started; graphics memory; versions of WebKitGTK, the kernel and the
+   NVIDIA driver; the last things on screen; the last lines of the log. A page that hangs gets the
+   same report.
+2. **From the next launcher**, once `systemd-coredump` has recorded the crash (up to a minute later,
+   five at most) - `webview: the web process crashed with SIGSEGV in thread …`, with the stack trace,
+   the memory and open files at that very moment, and what the GPU driver, the kernel and WebKit wrote
+   to the journal around it. `<appdata>/webview-crash.json` holds what to look for in the meantime.
+   `… ended without a crash record` means the process was killed from outside (out of memory) or that
+   the record can't be read, and says which.
+
+The second one needs read access to the system journal, which `setup-machine.sh` gives the cabinet
+user. On a machine set up before that: `sudo usermod -aG systemd-journal <user>`, then reboot.
+
+Frames without a function name (`n/a (libwebkit2gtk-4.1.so.0 + 0x15adfba)`) can be resolved on any
+machine with the same package version: `coredumpctl debug <pid>` on the cabinet, or `gdb` with
+`debuginfod` on the library.
 
 ## State management
 
