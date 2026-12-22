@@ -60,6 +60,39 @@ pub fn signal_pgid(pgid: u32, sig: i32) -> std::io::Result<()> {
     kill_raw(-(pgid as i32), sig)
 }
 
+/// Raises how many files another process of this user may have open to
+/// `wanted`, or to the most it is allowed to be given (its hard limit), and
+/// returns the limit it has now. Never lowers it.
+///
+/// Set on that process alone, not on the launcher for its children to
+/// inherit: games would get it too, and old ones that use `select(2)` break
+/// on a file number above 1023.
+pub fn raise_open_files_limit(pid: u32, wanted: u64) -> std::io::Result<u64> {
+    // For prlimit(2), pid 0 is the calling process.
+    if pid == 0 || pid > i32::MAX as u32 {
+        return Err(std::io::Error::from(std::io::ErrorKind::InvalidInput));
+    }
+    let pid = pid as libc::pid_t;
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: no new limit is given, and `limit` outlives the call.
+    if unsafe { libc::prlimit(pid, libc::RLIMIT_NOFILE, std::ptr::null(), &mut limit) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let raised = wanted.min(limit.rlim_max);
+    if raised <= limit.rlim_cur {
+        return Ok(limit.rlim_cur);
+    }
+    limit.rlim_cur = raised;
+    // SAFETY: `limit` outlives the call, and the old limit isn't asked for.
+    if unsafe { libc::prlimit(pid, libc::RLIMIT_NOFILE, &limit, std::ptr::null_mut()) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(raised)
+}
+
 const WAIT_POLL_INTERVAL: Duration = Duration::from_millis(20);
 
 /// Spawn `cmd`, wait up to `timeout` for it, and return its exit status plus
@@ -208,6 +241,44 @@ mod tests {
         // Signal 0 performs the permission/existence check without
         // delivering anything - safe to aim at ourselves.
         assert!(signal_pid(std::process::id(), 0).is_ok());
+    }
+
+    #[test]
+    fn the_open_files_limit_of_another_process_is_raised_but_never_lowered() {
+        let soft_limit = |pid: u32| -> u64 {
+            let limits = std::fs::read_to_string(format!("/proc/{pid}/limits")).unwrap();
+            let line = limits.lines().find(|l| l.starts_with("Max open files"));
+            line.unwrap()
+                .split_whitespace()
+                .nth(3)
+                .unwrap()
+                .parse()
+                .unwrap()
+        };
+        let mut child = Command::new("sh")
+            .args(["-c", "ulimit -Sn 300; ulimit -Hn 900; echo; exec sleep 30"])
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        // The line says that the limits are set.
+        let mut ready = [0u8; 1];
+        child.stdout.take().unwrap().read_exact(&mut ready).unwrap();
+        let pid = child.id();
+        let own = soft_limit(std::process::id());
+
+        assert_eq!(raise_open_files_limit(pid, 500).unwrap(), 500);
+        assert_eq!(soft_limit(pid), 500);
+        assert_eq!(raise_open_files_limit(pid, 400).unwrap(), 500);
+        assert_eq!(soft_limit(pid), 500);
+        // As far as the hard limit goes.
+        assert_eq!(raise_open_files_limit(pid, 524_288).unwrap(), 900);
+        assert_eq!(soft_limit(pid), 900);
+        assert_eq!(soft_limit(std::process::id()), own);
+
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert!(raise_open_files_limit(pid, 500).is_err());
+        assert!(raise_open_files_limit(0, 500).is_err());
     }
 
     #[test]

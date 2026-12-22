@@ -192,6 +192,24 @@ Frames without a function name (`n/a (libwebkit2gtk-4.1.so.0 + 0x15adfba)`) can 
 machine with the same package version: `coredumpctl debug <pid>` on the cabinet, or `gdb` with
 `debuginfod` on the library.
 
+### Files leaked by the NVIDIA driver
+
+NVIDIA's 580 driver never closes the file behind a GPU fence (`sync_file`) when WebKit waits for it
+in a certain order ([WebKit bug 332147](https://bugs.webkit.org/show_bug.cgi?id=332147)). The web
+process collects them while the page animates - hundreds a minute when someone scrolls through the
+carousel - and at the usual limit of 1024 open files drawing stops for good, with one CPU core at
+100 %. WebKitGTK avoids it since 2.54.4. **The AppImage carries the WebKitGTK of the machine that built
+it** (the `ubuntu-latest` runner), so what is installed on the cabinet makes no difference. Until that
+one is 2.54.4 or newer:
+
+- `webview_report.rs` raises the web process's own limit to 524 288 (`prlimit`) as soon as it finds
+  it. The launcher's limit stays as it is, since games would inherit it.
+- `webview_watchdog.rs` restarts the launcher during the idle slideshow once the web process has
+  20 000 files open: unless the launcher is locked or an update of it is being installed. This is a
+  warning in the log, not an incident.
+
+`ui.softwareRendering: true` avoids the leak too, but the UI is slow with it.
+
 ## State management
 
 The frontend uses SolidJS's built-in reactive store (`createStore` from `solid-js/store`). All state lives in a single `LauncherState` object provided via context from `LauncherStoreProvider` (`src/store/index.tsx`). Components read from `state` and write through `actions`. In development mode every state mutation is logged to the browser console.

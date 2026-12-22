@@ -11,7 +11,8 @@ export interface ShownSlide {
  * What is on screen, in one line for the report of a crashed page
  * (`webview_report.rs`): the last ones before a crash tell whether it is tied
  * to a view, a game or a picture. For developers, so not translated, and it
- * never names the signed-in player.
+ * never names the signed-in player. `webview_watchdog.rs` relies on the
+ * `slideshow:` at the start.
  */
 export function describeActivity(
   state: LauncherState,

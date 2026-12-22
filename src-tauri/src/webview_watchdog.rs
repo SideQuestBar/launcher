@@ -23,6 +23,12 @@
 //! its timers, and a restart would lose track of the game. A termination seen
 //! meanwhile is acted on as soon as the game is over.
 //!
+//! A third restart is preventive and not an error: some NVIDIA drivers leave
+//! a file open in the web process for many of the frames it draws
+//! (`webview_report.rs` raises its limit, which only buys time). Past
+//! [`TOO_MANY_FILES`], the launcher restarts during the idle slideshow, when
+//! nobody is there to notice.
+//!
 //! Cost: one atomic store per heartbeat and a thread that wakes every
 //! [`TICK`], measures the web process every 15 s (`webview_report.rs`) and
 //! logs its memory every [`MEMORY_LOG_EVERY`], so a leak shows in the log
@@ -55,6 +61,12 @@ const RESTART_WINDOW: Duration = Duration::from_secs(30 * 60);
 /// (it goes through the main thread, which may be what is stuck).
 const RESTART_TIMEOUT: Duration = Duration::from_secs(15);
 const MEMORY_LOG_EVERY: Duration = Duration::from_secs(30 * 60);
+/// Open files of the web process from which it is replaced at the next
+/// occasion. A healthy one has 60 to 160.
+const TOO_MANY_FILES: u32 = 20_000;
+/// How `describeActivity` (`src/lib/uiActivity.ts`) begins while the idle
+/// slideshow runs.
+const SLIDESHOW: &str = "slideshow:";
 const HISTORY_FILE: &str = "webview-restarts.txt";
 /// How many changes of what is on screen are remembered.
 const ACTIVITY_LEN: usize = 20;
@@ -138,6 +150,12 @@ fn stalled_for(now: Instant, since: Instant, last_beat: Option<Instant>) -> Opti
     };
     let silent = now.saturating_duration_since(from);
     (silent > limit).then_some(silent)
+}
+
+/// Whether to replace a web process that has leaked too many files now.
+fn should_refresh(open_files: Option<u32>, on_screen: Option<&str>) -> bool {
+    open_files.is_some_and(|n| n >= TOO_MANY_FILES)
+        && on_screen.is_some_and(|s| s.starts_with(SLIDESHOW))
 }
 
 /// Unix seconds of the watchdog's earlier restarts that still count.
@@ -244,7 +262,20 @@ fn run(app: tauri::AppHandle, health: Arc<WebviewHealth>, shutdown: Arc<AtomicBo
             None => stalled_for(now, since, health.last_beat())
                 .map(|silent| format!("the page has not responded for {} s", silent.as_secs())),
         };
-        let Some(problem) = problem else { continue };
+        let Some(problem) = problem else {
+            let activity = health.activity();
+            let on_screen = activity.last().map(|(_, what)| what.as_str());
+            if should_refresh(recorder.open_files(), on_screen) && can_restart_unnoticed(&app) {
+                log::warn!(
+                    "webview: the web process has {} files open - restarting the launcher while \
+                     nobody plays",
+                    recorder.open_files().unwrap_or(0)
+                );
+                restart(&app);
+                return;
+            }
+            continue;
+        };
         if gave_up {
             continue;
         }
@@ -287,6 +318,16 @@ fn run(app: tauri::AppHandle, health: Arc<WebviewHealth>, shutdown: Arc<AtomicBo
         restart(&app);
         return;
     }
+}
+
+/// Whether a restart nobody asked for would undo nothing: a launcher that is
+/// locked would come back unlocked, and a new version that is being downloaded
+/// or installed would be cut off.
+fn can_restart_unnoticed(app: &tauri::AppHandle) -> bool {
+    app.try_state::<AppState>().is_some_and(|s| {
+        !*lock_or_recover(&s.shared.locked)
+            && s.launcher_updates.report().activity == crate::updater::Activity::Idle
+    })
 }
 
 fn restart(app: &tauri::AppHandle) {
@@ -403,6 +444,17 @@ mod tests {
         health.set_terminated("crashed".into());
         assert_eq!(health.take_terminated().unwrap().why, "crashed");
         assert_eq!(health.take_terminated(), None);
+    }
+
+    #[test]
+    fn a_leaking_web_process_is_replaced_during_the_slideshow_only() {
+        let slide = Some("slideshow: gta3 (1.jpg)");
+        assert!(should_refresh(Some(TOO_MANY_FILES), slide));
+        assert!(!should_refresh(Some(TOO_MANY_FILES - 1), slide));
+        assert!(!should_refresh(None, slide));
+        for busy in [None, Some("main: gta3, category ps2")] {
+            assert!(!should_refresh(Some(TOO_MANY_FILES), busy));
+        }
     }
 
     #[test]

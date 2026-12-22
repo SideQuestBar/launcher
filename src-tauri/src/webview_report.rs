@@ -22,7 +22,7 @@
 
 use crate::remote::incidents::{self, Details};
 use crate::remote::metrics;
-use crate::util::{run_with_timeout, sanitize_child_env};
+use crate::util::{raise_open_files_limit, run_with_timeout, sanitize_child_env};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{Read, Seek, SeekFrom};
@@ -44,6 +44,13 @@ const FRAME_LINES: usize = 18;
 const MAIN_THREAD_LINES: usize = 6;
 const JOURNAL_LINES: usize = 10;
 const LOG_TAIL_BYTES: u64 = 256 * 1024;
+
+/// How many files the web process may have open. NVIDIA's 580 driver leaves
+/// one open for many of the frames WebKitGTK draws before 2.54.4
+/// (<https://bugs.webkit.org/show_bug.cgi?id=332147>), and at the usual 1024
+/// the page freezes after some 15 minutes of use. This is the highest limit
+/// systemd gives a session's programs.
+const WEB_OPEN_FILES: u64 = 524_288;
 
 const CRASH_FILE: &str = "webview-crash.json";
 /// How long the crash record may take to appear in the journal.
@@ -345,6 +352,9 @@ impl Recorder {
             self.first = None;
             self.latest = None;
             self.history.clear();
+            if let Err(e) = raise_open_files_limit(pid, WEB_OPEN_FILES) {
+                log::warn!("webview: cannot raise the web process's open files limit: {e}");
+            }
             self.files_limit = std::fs::read_to_string(format!("/proc/{pid}/limits"))
                 .ok()
                 .and_then(|text| open_files_limit(&text));
@@ -481,6 +491,11 @@ impl Recorder {
             out.extend(log.into_iter().map(|l| format!("  {l}")));
         }
         out
+    }
+
+    /// How many files the web process had open when last measured.
+    pub fn open_files(&self) -> Option<u32> {
+        self.latest.as_ref().map(|s| s.web.files.total)
     }
 
     pub fn memory_mb(&self) -> Option<u64> {
