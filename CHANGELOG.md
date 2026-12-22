@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.3] - 2026-12-22
+
+### Added
+
+- **Launcher updates on demand** - MQTT `cmd/check_launcher_update` looks for a new version of the launcher and `cmd/launcher_update` installs it, whatever `updater.enabled` says. Nothing restarts: the new version runs after `cmd/restart` or the next start. A station managed by the SideQuest platform reports what it found, the progress and the version waiting for a restart.
+
 ### Changed
 
 - **The AppImage is built on Arch Linux** instead of Ubuntu, for a current WebKitGTK. It needs **glibc 2.44 or newer** (`ldd --version`), which an up-to-date CachyOS or Arch has. **Update the system of a cabinet before it takes this version**: on an older one the launcher doesn't start. Debian and Ubuntu are no longer supported. `scripts/setup-machine.sh` checks it.
@@ -81,7 +87,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Multi-compositor window focus** - Hyprland, Sway, KDE Plasma (Wayland), generic Wayland, and X11.
 - **File logging** - every session writes a timestamped `~/.local/share/bar.side-quest.launcher/sidequest-launcher-<timestamp>.log` (path configurable, old logs pruned after `retentionDays`). Log level is set in `config.yaml`, via the `RUST_LOG` env var, or with the `--log-level <LEVEL>` CLI flag.
 
-[Unreleased]: https://github.com/SideQuestBar/launcher/compare/v1.1.1...HEAD
+[Unreleased]: https://github.com/SideQuestBar/launcher/compare/v1.1.3...HEAD
+[1.1.3]: https://github.com/SideQuestBar/launcher/compare/v1.1.2...v1.1.3
+[1.1.2]: https://github.com/SideQuestBar/launcher/compare/v1.1.1...v1.1.2
 [1.1.1]: https://github.com/SideQuestBar/launcher/compare/v1.1.0...v1.1.1
 [1.1.0]: https://github.com/SideQuestBar/launcher/compare/v1.0.1...v1.1.0
 [1.0.1]: https://github.com/SideQuestBar/launcher/compare/v1.0.0...v1.0.1
