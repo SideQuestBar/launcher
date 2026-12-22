@@ -938,6 +938,10 @@ pub fn run() {
                 }
                 std::thread::sleep(std::time::Duration::from_millis(50));
             }
+            // The last event: a restart starts the new launcher right after.
+            if let tauri::RunEvent::Exit = event {
+                util::keep_open_files_private();
+            }
         });
 }
 

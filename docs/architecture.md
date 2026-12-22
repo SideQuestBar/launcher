@@ -208,6 +208,10 @@ one is 2.54.4 or newer:
   20 000 files open: unless the launcher is locked or an update of it is being installed. This is a
   warning in the log, not an incident.
 
+At the limit the page either freezes or crashes with SIGTRAP and `Creating pipes for GWakeup: Too many
+open files` in the journal, whichever comes first. A restart hands no open files on to the next
+launcher (`util::keep_open_files_private`), so that one starts with all its room.
+
 `ui.softwareRendering: true` avoids the leak too, but the UI is slow with it.
 
 ## State management

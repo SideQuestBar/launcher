@@ -355,6 +355,7 @@ fn replace_process(app: &tauri::AppHandle) {
     let binary = tauri::process::current_binary(&app.env())
         .or_else(|_| std::env::current_exe())
         .unwrap_or_else(|_| PathBuf::from("sidequest-launcher"));
+    crate::util::keep_open_files_private();
     let err = std::process::Command::new(binary)
         .args(std::env::args_os().skip(1))
         .exec();

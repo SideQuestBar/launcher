@@ -93,6 +93,29 @@ pub fn raise_open_files_limit(pid: u32, wanted: u64) -> std::io::Result<u64> {
     Ok(raised)
 }
 
+/// Keeps what this process has open from the programs it starts from now on
+/// (what a `Command` sets up as their stdin, stdout and stderr still
+/// arrives). For the last moment before the launcher restarts: libraries
+/// leave some of their files inheritable, and every launcher would hold those
+/// of all before it, and hand them on to its web process.
+pub fn keep_open_files_private() {
+    // SAFETY: only sets a flag on descriptors; none is closed or reused.
+    let done = unsafe {
+        libc::syscall(
+            libc::SYS_close_range,
+            3 as libc::c_uint,
+            libc::c_uint::MAX,
+            libc::CLOSE_RANGE_CLOEXEC,
+        )
+    };
+    if done != 0 {
+        log::warn!(
+            "the restarted launcher inherits open files: {}",
+            std::io::Error::last_os_error()
+        );
+    }
+}
+
 const WAIT_POLL_INTERVAL: Duration = Duration::from_millis(20);
 
 /// Spawn `cmd`, wait up to `timeout` for it, and return its exit status plus
@@ -279,6 +302,41 @@ mod tests {
         child.wait().unwrap();
         assert!(raise_open_files_limit(pid, 500).is_err());
         assert!(raise_open_files_limit(0, 500).is_err());
+    }
+
+    #[test]
+    fn a_program_started_after_going_private_inherits_no_open_files() {
+        const CHILD: &str = "SIDEQUEST_TEST_PRIVATE_FILES";
+        // The flag is set on every file of the process: in one of its own, or
+        // it would reach the tests that run beside this one.
+        if std::env::var_os(CHILD).is_none() {
+            let status = Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "util::tests::a_program_started_after_going_private_inherits_no_open_files",
+                ])
+                .env(CHILD, "1")
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
+        }
+        let file = std::fs::File::open("/dev/null").unwrap();
+        let fd = std::os::fd::AsRawFd::as_raw_fd(&file);
+        // SAFETY: `fd` is open; this clears its close-on-exec flag.
+        assert_eq!(unsafe { libc::fcntl(fd, libc::F_SETFD, 0) }, 0);
+        let inherited = || {
+            Command::new("test")
+                .args(["-e", &format!("/proc/self/fd/{fd}")])
+                .status()
+                .unwrap()
+                .success()
+        };
+        assert!(inherited());
+        keep_open_files_private();
+        assert!(!inherited());
+        // Still open here.
+        assert!(file.metadata().is_ok());
     }
 
     #[test]

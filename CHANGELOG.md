@@ -9,7 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- **Freezes on NVIDIA's 580 driver** - the page froze after some 15 minutes of use, sooner the more someone scrolled, until the launcher restarted itself: the driver leaves a file open for many of the frames drawn, and the page's process ran into its limit of 1024 open files. That limit is now 524,288, and a launcher whose page has collected 20,000 restarts during the idle slideshow.
+- **Freezes and crashes on NVIDIA's 580 driver** - the page froze or crashed (`Too many open files`) after some 15 minutes of use, sooner the more someone scrolled, until the launcher restarted itself: the driver leaves a file open for many of the frames drawn, and the page's process ran into its limit of 1024 open files. That limit is now 524,288, and a launcher whose page has collected 20,000 restarts during the idle slideshow.
+- A restarted launcher no longer inherits open files from the one before it, about 10 more with every restart.
 
 ## [1.1.2] - 2026-12-22
 
