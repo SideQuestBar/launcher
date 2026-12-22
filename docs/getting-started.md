@@ -483,7 +483,7 @@ updater:
 - **`stable`** pulls from the latest tagged `v*.*.*` release.
 - **`prerelease`** follows the rolling `rolling-prerelease` tag that master CI updates on every push. Expect rougher edges.
 
-The updater runs in both dev and release builds - the only gate is the `updater.enabled` flag, so with the default `enabled: false` it never touches the network.
+The updater runs in both dev and release builds - the only gate is the `updater.enabled` flag, so with the default `enabled: false` it never touches the network unless a check is asked for over MQTT.
 
 If you'd rather update manually, just replace the AppImage:
 
