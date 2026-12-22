@@ -35,7 +35,11 @@ jobs:
     runs-on: ubuntu-latest
     # The AppImage carries the WebKitGTK of the system it is built on: Arch,
     # for a current one (see .github/actions/setup-build).
-    container: archlinux:base-devel
+    container:
+      image: archlinux:base-devel
+      # An init process that reaps the orphans: without one, a process a test
+      # has killed stays a zombie and looks alive.
+      options: --init
     defaults:
       run:
         shell: bash
