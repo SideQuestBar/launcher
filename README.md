@@ -43,7 +43,7 @@ See [Building from Source](#building-from-source) below.
 
 > **Setting up a cabinet?** `sudo ./scripts/setup-machine.sh <user>` checks the machine, installs everything below (plus Steam, PCSX2 and DuckStation if you want them), configures KDE Plasma for kiosk use and writes `config.yaml`. See [docs/machine-setup.md](docs/machine-setup.md).
 
-- **OS**: Linux (x86_64)
+- **OS**: Linux (x86_64) with **glibc 2.44 or newer** (`ldd --version`): an up-to-date CachyOS or Arch is what it is built on and for. Debian and Ubuntu are not supported
 - **Desktop**: KDE Plasma 6 (Wayland, recommended) or an X11 session. Other Wayland compositors are not supported - see [docs/window-management.md](docs/window-management.md)
 - **Audio**: PulseAudio or PipeWire (with PulseAudio compatibility layer)
 
@@ -54,11 +54,6 @@ See [Building from Source](#building-from-source) below.
 **Arch / CachyOS / Manjaro:**
 ```bash
 sudo pacman -S webkit2gtk-4.1 libpulse
-```
-
-**Ubuntu / Debian:**
-```bash
-sudo apt install libwebkit2gtk-4.1-0 libpulse0
 ```
 
 **Fedora:**

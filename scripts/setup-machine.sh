@@ -27,6 +27,8 @@ ASSUME_YES=0
 DRY_RUN=0
 KEEP_SHELL=0
 APPIMAGE_SRC=""
+# What the AppImage, built on Arch, needs of the system it runs on.
+MIN_GLIBC=2.44
 KIOSK_USER=""
 
 usage() {
@@ -406,6 +408,12 @@ step_check() {
     unknown) check_bad "Distribution" "$PRETTY: not a supported family; install packages by hand" ;;
     *) check_ok "Distribution" "$PRETTY ($FAMILY family)" ;;
   esac
+  local glibc; glibc=$(getconf GNU_LIBC_VERSION 2>/dev/null || true); glibc=${glibc#glibc }
+  if [[ $(printf '%s\n' "$MIN_GLIBC" "${glibc:-0}" | sort -V | head -n1) == "$MIN_GLIBC" ]]; then
+    check_ok "glibc" "$glibc"
+  else
+    check_bad "glibc" "${glibc:-not found}: the launcher needs $MIN_GLIBC or newer (update the system; Debian and Ubuntu are too old)"
+  fi
   if [[ $(uname -m) == x86_64 ]]; then check_ok "Architecture" "x86_64"
   else check_bad "Architecture" "$(uname -m): SideLauncher is built for x86_64 only"
   fi

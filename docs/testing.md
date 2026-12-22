@@ -37,7 +37,7 @@ We explicitly do **not** test:
 - Real Steam, Proton, PCSX2, or DuckStation launches. The launchers are wired against a fake `executable` pointing at `/bin/sleep` in CI.
 - WebKit rendering quirks. They show up immediately in manual smoke tests after a build.
 
-CI runs Linux (Ubuntu, headless). All tests must pass on CI; tests that need a display, a controller, or an emulator are gated behind `#[ignore]` or test runner skip flags with explicit instructions on how to run them locally.
+CI runs Linux (an Arch container, as root, headless). All tests must pass on CI; tests that need a display, a controller, or an emulator are gated behind `#[ignore]` or test runner skip flags with explicit instructions on how to run them locally.
 
 The Rust suite uses the standard `cargo test` runner with `#[cfg(test)]` modules co-located inside the file under test. The frontend suite uses **Vitest** (`bun run test:unit`) and runs `.test.ts(x)` files anywhere in `src/`. Component tests use `@solidjs/testing-library` on top of happy-dom. The full-session end-to-end path is verified manually (§7) rather than by an automated browser-automation suite. The MQTT payload contract is pinned by Rust unit tests on the payload builder (`build_state_payload`) and the action handlers; a full broker round-trip is part of the manual checklist.
 

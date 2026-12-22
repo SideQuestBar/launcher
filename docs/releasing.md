@@ -94,7 +94,11 @@ side.
 
    - Verifies `package.json` / `Cargo.toml` / `tauri.conf.json` all match
      the tag's `X.Y.Z`.
-   - Builds the AppImage and signs it with `TAURI_SIGNING_PRIVATE_KEY`.
+   - Builds the AppImage in an Arch Linux container and signs it with
+     `TAURI_SIGNING_PRIVATE_KEY`. It carries that day's WebKitGTK of Arch, and
+     needs a glibc about as new on the cabinet: **update the cabinets'
+     system before they take a release** - one that is too old downloads the
+     launcher but can't start it (`GLIBC_2.xx not found`).
    - Generates a `latest.json` updater manifest.
    - Builds the `side-launcher-cli` binaries (`bun run cli:build`).
    - Attaches the AppImage, the `.sig`, `latest.json` and the `side-launcher-cli`

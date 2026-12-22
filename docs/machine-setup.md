@@ -7,7 +7,7 @@
 | | Recommended | Why |
 |---|---|---|
 | Desktop | **KDE Plasma 6, Wayland session** | The launcher's focus code is built for KWin (see [window-management.md](window-management.md)). X11 window managers also work; other Wayland compositors don't. |
-| Distro | **CachyOS** or Arch; Debian 13, Ubuntu 24.04+, Fedora, openSUSE Tumbleweed also work | The script knows these package managers. Immutable images (Fedora Atomic, Bazzite, SteamOS, openSUSE Aeon/Kalpa) can run every step except package installs. |
+| Distro | **CachyOS** or Arch, up to date | The launcher is built on Arch and needs **glibc 2.44 or newer**. Fedora and openSUSE Tumbleweed work once they have it; Debian and Ubuntu are not supported (the script still knows their packages, for a launcher built there from source). Immutable images (Fedora Atomic, Bazzite, SteamOS, openSUSE Aeon/Kalpa) can run every step except package installs. |
 | GPU | AMD or Intel (Mesa), or NVIDIA with the proprietary driver | GTX 900/10-series (Maxwell, Pascal) need the **closed** 580xx legacy driver - the open kernel modules only support Turing (GTX 16 / RTX 20) and newer. The system check verifies this. |
 | Controllers | Xbox Wireless (Bluetooth, with xpadneo), DualSense, any XInput pad | |
 
@@ -32,7 +32,7 @@ Every step is explained and asked for before it runs (Enter takes the default, `
 
 ## The steps
 
-1. **System check.** Reports distro and package manager, architecture, systemd, the Plasma version, the login manager, each GPU and its driver (flags a Maxwell/Pascal card on the open kernel module, or `nvidia_drm modeset` off), the audio server, SSE4.1 (PCSX2), Secure Boot (DKMS modules must be signed) and network access. Ends with "Everything looks fine" or a count of problems and warnings; with problems it asks before continuing.
+1. **System check.** Reports distro and package manager, the glibc version, architecture, systemd, the Plasma version, the login manager, each GPU and its driver (flags a Maxwell/Pascal card on the open kernel module, or `nvidia_drm modeset` off), the audio server, SSE4.1 (PCSX2), Secure Boot (DKMS modules must be signed) and network access. Ends with "Everything looks fine" or a count of problems and warnings; with problems it asks before continuing.
 2. **Required packages.** Installs whatever is missing of: WebKitGTK 4.1, `pactl` plus a PipeWire/PulseAudio server (volume control), libfuse2 (AppImages), `xdg-utils` (Steam links), the window-focus helpers `qdbus6`, `kwriteconfig6`, `xdotool` and `wmctrl`, and `curl`. Installs KDE Plasma (with SDDM) if it is missing. The cabinet user also joins the `systemd-journal` group (read access to the system's logs, from the next login): when the launcher's page crashes, its signal and stack trace are only there.
 3. **Optional packages**, each asked separately:
    - **xpadneo** - makes the Xbox button work on Xbox Wireless controllers over Bluetooth. From the distro repository when it has it (CachyOS), otherwise built with upstream's DKMS installer.

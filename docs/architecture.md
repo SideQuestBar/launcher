@@ -198,9 +198,11 @@ NVIDIA's 580 driver never closes the file behind a GPU fence (`sync_file`) when 
 in a certain order ([WebKit bug 332147](https://bugs.webkit.org/show_bug.cgi?id=332147)). The web
 process collects them while the page animates - hundreds a minute when someone scrolls through the
 carousel - and at the usual limit of 1024 open files drawing stops for good, with one CPU core at
-100 %. WebKitGTK avoids it since 2.54.4. **The AppImage carries the WebKitGTK of the machine that built
-it** (the `ubuntu-latest` runner), so what is installed on the cabinet makes no difference. Until that
-one is 2.54.4 or newer:
+100 %. WebKitGTK avoids it since 2.54.4. **The AppImage carries the WebKitGTK of the system it was built
+on**, so what is installed on the cabinet makes no difference. That is why the workflows build in an
+Arch Linux container, and refuse to with an older WebKitGTK (`.github/actions/setup-build`).
+
+Should files pile up all the same, for this or another reason:
 
 - `webview_report.rs` raises the web process's own limit to 524 288 (`prlimit`) as soon as it finds
   it. The launcher's limit stays as it is, since games would inherit it.

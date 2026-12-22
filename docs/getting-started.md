@@ -14,7 +14,7 @@ If you only want the short version, the [README](../README.md) covers it in one 
 
 ### Hardware / OS
 
-- **OS:** Linux, x86_64. Other architectures and Windows / macOS are not supported.
+- **OS:** Linux, x86_64, with **glibc 2.44 or newer** (`ldd --version`): an up-to-date CachyOS or Arch. Debian and Ubuntu are not supported, their glibc is too old. Other architectures and Windows / macOS are not supported.
 - **Desktop:** KDE Plasma 6 (Wayland, recommended) or an X11 session. Other Wayland compositors are not supported ([window-management.md](window-management.md)).
 - **Audio:** PulseAudio, or PipeWire with the PulseAudio compatibility layer.
 - **Input:** Any gilrs-compatible gamepad (Xbox / DualShock / DualSense / generic XInput pads all work). A keyboard is enough for testing.
@@ -27,12 +27,6 @@ Install the WebKit and audio libraries the launcher needs at runtime:
 
 ```bash
 sudo pacman -S webkit2gtk-4.1 libpulse
-```
-
-**Ubuntu / Debian**
-
-```bash
-sudo apt install libwebkit2gtk-4.1-0 libpulse0
 ```
 
 **Fedora**

@@ -7,9 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **The AppImage is built on Arch Linux** instead of Ubuntu, for a current WebKitGTK. It needs **glibc 2.44 or newer** (`ldd --version`), which an up-to-date CachyOS or Arch has. **Update the system of a cabinet before it takes this version**: on an older one the launcher doesn't start. Debian and Ubuntu are no longer supported. `scripts/setup-machine.sh` checks it.
+
 ### Fixed
 
-- **Freezes and crashes on NVIDIA's 580 driver** - the page froze or crashed (`Too many open files`) after some 15 minutes of use, sooner the more someone scrolled, until the launcher restarted itself: the driver leaves a file open for many of the frames drawn, and the page's process ran into its limit of 1024 open files. That limit is now 524,288, and a launcher whose page has collected 20,000 restarts during the idle slideshow.
+- **Freezes and crashes on NVIDIA's 580 driver** - the page froze or crashed (`Too many open files`) after some 15 minutes of use, sooner the more someone scrolled, until the launcher restarted itself: the driver leaves a file open for many of the frames drawn, and the page's process ran into its limit of 1024 open files. The AppImage now carries WebKitGTK 2.54.4 or newer, which avoids the leak. As a safety net, the limit is now 524,288, and a launcher whose page has collected 20,000 restarts during the idle slideshow.
 - A restarted launcher no longer inherits open files from the one before it, about 10 more with every restart.
 
 ## [1.1.2] - 2026-12-22
