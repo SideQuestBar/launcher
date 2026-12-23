@@ -365,6 +365,28 @@ describe('App keyboard routing', () => {
   });
 });
 
+// A Home Assistant automation on "station is online" sends these while the
+// artwork is still loading.
+it('hears of a lock, the restrictions and a running game from before it was listening', async () => {
+  const base = vi.mocked(invoke).getMockImplementation();
+  vi.mocked(invoke).mockImplementation(async (cmd: string, args?: unknown) => {
+    if (cmd !== 'page_ready') return base?.(cmd, args as never);
+    // The backend sends the events once more.
+    handlers.get('game_started')?.({ payload: { gameId: 'hk', restartable: true } });
+    handlers.get('lock_changed')?.({ payload: { locked: true } });
+    handlers.get('only_game_changed')?.({ payload: { onlyGameId: 'hk' } });
+    handlers.get('locked_category_changed')?.({ payload: { lockedCategoryId: 'rpg' } });
+  });
+  await boot();
+
+  await waitFor(() => expect(appState().locked).toBe(true));
+  expect(appState().onlyGameId).toBe('hk');
+  expect(appState().lockedCategoryId).toBe('rpg');
+  expect(appState().selectedCategoryId).toBe('rpg');
+  expect(appState().runningGameId).toBe('hk');
+  expect(appState().view).toBe('playing');
+});
+
 // ── INPUT-70 idle gate (keyboard + controller, on the live path) ────────────
 
 describe('idle slideshow dismissal (INPUT-70)', () => {

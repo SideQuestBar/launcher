@@ -590,6 +590,7 @@ pub fn run() {
             commands::player_sign_out,
             commands::player_toggle_favorite,
             commands::ui_heartbeat,
+            commands::page_ready,
             // ── Debug-only inspection hook (stripped from release builds) ──
             #[cfg(debug_assertions)]
             commands::_test_inspect_state,

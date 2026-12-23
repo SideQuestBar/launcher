@@ -714,6 +714,9 @@ function LauncherApp() {
 
       await registerStep('MQTT state listeners', () => useMqttStateListeners({ state, actions }));
 
+      // Has the backend send again what happened before these were listening.
+      invoke('page_ready').catch((err) => logError('page_ready failed', err));
+
       await registerStep('player', () =>
         usePlayer({
           state,

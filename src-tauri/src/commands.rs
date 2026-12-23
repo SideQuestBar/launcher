@@ -1,11 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use crate::config::UiConfig;
-use crate::game_process::LaunchRequest;
-use crate::types::{Category, Game, LauncherError, LauncherStatus};
+use crate::game_process::{GameProcessManager, LaunchRequest};
+use crate::mqtt_state::SharedLauncherState;
+use crate::types::{
+    Category, Game, LauncherError, LauncherStatus, LockChangedPayload,
+    LockedCategoryChangedPayload, OnlyGameChangedPayload,
+};
+use crate::util::lock_or_recover;
 use crate::AppState;
+use serde_json::json;
 use std::collections::HashMap;
 use std::sync::atomic::Ordering;
-use tauri::State;
+use tauri::{Emitter, State};
 
 const DEFAULT_HELP_MD: &str = include_str!("../help.md");
 const LICENSES_JSON: &str = include_str!("../licenses.json");
@@ -174,6 +180,51 @@ pub async fn get_leaderboard(
     }
     let p = players(&app_handle)?;
     blocking(move || p.leaderboard(&id, period.as_deref())).await
+}
+
+/// Called by the page once it listens to everything: a lock, a restriction or
+/// a game started over MQTT while it was loading would otherwise be lost on it.
+#[tauri::command]
+pub async fn page_ready(
+    app_handle: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<(), LauncherError> {
+    repeat_events(&state.shared, &state.game_process, &|event, payload| {
+        let _ = app_handle.emit(event, payload);
+    });
+    Ok(())
+}
+
+/// Emits the events that led to the current state again. Each while its value
+/// is locked, so that the event of a change comes after it.
+fn repeat_events(
+    shared: &SharedLauncherState,
+    game_process: &GameProcessManager,
+    emit: &dyn Fn(&str, serde_json::Value),
+) {
+    game_process.with_running_game(|game| emit("game_started", json!(game)));
+    let locked = lock_or_recover(&shared.locked);
+    if *locked {
+        emit("lock_changed", json!(LockChangedPayload { locked: true }));
+    }
+    drop(locked);
+    let only_game_id = lock_or_recover(&shared.only_game_id);
+    if only_game_id.is_some() {
+        let only_game_id = only_game_id.clone();
+        emit(
+            "only_game_changed",
+            json!(OnlyGameChangedPayload { only_game_id }),
+        );
+    }
+    drop(only_game_id);
+    let locked_category_id = lock_or_recover(&shared.locked_category_id);
+    if locked_category_id.is_some() {
+        let locked_category_id = locked_category_id.clone();
+        emit(
+            "locked_category_changed",
+            json!(LockedCategoryChangedPayload { locked_category_id }),
+        );
+    }
 }
 
 /// The page's sign of life, every few seconds and whenever what it shows
@@ -766,6 +817,49 @@ pub async fn _test_inspect_state(
 mod tests {
     use super::*;
     use crate::types::{sample_game, Launcher};
+    use std::sync::{Arc, Mutex};
+
+    // A lock sent while the page was still loading was acknowledged, but the
+    // station stayed playable.
+    #[test]
+    fn a_page_that_starts_late_gets_the_events_it_missed() {
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let shared = SharedLauncherState::new(tx);
+        let nowhere = std::env::temp_dir().join("sidelauncher-no-such-playtime.json");
+        let playtime = Arc::new(crate::playtime::PlaytimeStore::load(nowhere));
+        let game_process = GameProcessManager::new(playtime);
+        let missed = || {
+            let events = Mutex::new(Vec::new());
+            repeat_events(&shared, &game_process, &|event, payload| {
+                events.lock().unwrap().push((event.to_string(), payload));
+            });
+            events.into_inner().unwrap()
+        };
+        assert_eq!(missed(), []);
+
+        *shared.locked.lock().unwrap() = true;
+        *shared.only_game_id.lock().unwrap() = Some("tetris".into());
+        *shared.locked_category_id.lock().unwrap() = Some("arcade".into());
+        game_process.pretend_running("tetris");
+        assert_eq!(
+            missed(),
+            [
+                (
+                    "game_started".to_string(),
+                    json!({ "gameId": "tetris", "restartable": false })
+                ),
+                ("lock_changed".to_string(), json!({ "locked": true })),
+                (
+                    "only_game_changed".to_string(),
+                    json!({ "onlyGameId": "tetris" })
+                ),
+                (
+                    "locked_category_changed".to_string(),
+                    json!({ "lockedCategoryId": "arcade" })
+                ),
+            ]
+        );
+    }
 
     #[test]
     fn find_option_picks_the_requested_option() {

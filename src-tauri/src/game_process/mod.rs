@@ -372,6 +372,12 @@ impl GameProcessManager {
             || self.is_restarting()
     }
 
+    #[cfg(test)]
+    pub fn pretend_running(&self, game_id: &str) {
+        *lock_or_recover(&self.game_running) = true;
+        *lock_or_recover(&self.current_game_id) = Some(game_id.into());
+    }
+
     /// Whether a game is up and taking input, not frozen behind the launcher.
     pub fn in_play(&self) -> bool {
         self.is_running()

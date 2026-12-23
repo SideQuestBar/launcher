@@ -636,6 +636,15 @@ impl GameProcessManager {
         }
     }
 
+    /// Gives `f` the `game_started` of the running game, if there is one. That
+    /// game can't end meanwhile: its `game_stopped` comes after what `f` sends.
+    pub fn with_running_game(&self, f: impl FnOnce(GameStartedPayload)) {
+        let running = lock_or_recover(&self.game_running);
+        if let Some(game_id) = self.current_game_id_snapshot().filter(|_| *running) {
+            f(self.started_payload(&game_id));
+        }
+    }
+
     /// Launches a Steam game and tracks it via two independent signals so a
     /// single failure path (slow Steam cold-start, Flatpak/Snap sandboxing,
     /// reaper PID hidden, …) doesn't leave an orphan running with no UI to

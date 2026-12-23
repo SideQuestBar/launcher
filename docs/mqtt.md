@@ -301,6 +301,8 @@ When `locked` is `true`:
 
 The `locked` state is reflected in the published state payload so other subscribers can see it.
 
+The lock, `only_game` and `locked_category` are not saved: a launcher that restarts comes back without them. An automation that wants them to hold sets them again when the availability topic turns `online`; a command that arrives while the launcher is still loading its artwork takes effect as soon as the carousel appears.
+
 ---
 
 ## `only_game` mode
