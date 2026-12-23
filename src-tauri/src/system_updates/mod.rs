@@ -288,6 +288,10 @@ impl SystemUpdates {
     }
 }
 
+fn check_interval(cfg: &SystemUpdatesConfig) -> chrono::Duration {
+    chrono::Duration::hours(i64::from(cfg.check_interval_hours.clamp(1, 720)))
+}
+
 /// The start of the window `now` is in, if it is in one.
 fn window_start(now: NaiveDateTime, cfg: &SystemUpdatesConfig) -> Option<NaiveDateTime> {
     let (from, to) = (cfg.from.0, cfg.to.0);
@@ -454,6 +458,10 @@ impl Worker {
             }
             None => {}
         }
+        // Planned with a clock that was ahead, and has been set right since.
+        if self.next_check > utc + check_interval(&cfg) {
+            self.next_check = utc;
+        }
         let asked = matches!(command, Some(Command::Check));
         if (cfg.mode != SystemUpdateMode::Off || asked) && self.next_check <= utc {
             if self.machine.playing() && !asked {
@@ -493,8 +501,7 @@ impl Worker {
                 self.saved.security = found.security;
                 self.saved.packages = found.packages;
                 self.check_error = None;
-                self.next_check = now
-                    + chrono::Duration::hours(i64::from(cfg.check_interval_hours.clamp(1, 720)));
+                self.next_check = now + check_interval(cfg);
                 self.save();
             }
             Err(e) => {

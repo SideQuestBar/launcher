@@ -266,6 +266,24 @@ fn a_running_game_puts_a_check_off() {
     assert_eq!(fake.with(|s| s.checks), 1);
 }
 
+// The clock was a day ahead at boot: nothing was checked until it got there.
+#[test]
+fn a_clock_that_is_set_back_does_not_stop_the_checks() {
+    let dir = TempDir::new().unwrap();
+    let fake = Fake::new(local(at(22, 12, 0)));
+    let (_, mut worker) = worker(SystemUpdateMode::Notify, &fake, &dir);
+    fake.forward(-chrono::Duration::days(1));
+    worker.step(None);
+    assert_eq!(fake.with(|s| s.checks), 1);
+    // From here on every six hours, as configured.
+    fake.forward(MINUTE * 60 * 6 - MINUTE);
+    worker.step(None);
+    assert_eq!(fake.with(|s| s.checks), 1);
+    fake.forward(MINUTE);
+    worker.step(None);
+    assert_eq!(fake.with(|s| s.checks), 2);
+}
+
 #[test]
 fn a_failed_check_keeps_the_last_count() {
     let dir = TempDir::new().unwrap();
