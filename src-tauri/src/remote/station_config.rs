@@ -36,6 +36,11 @@ const MANAGED_SECTIONS: [&str; 8] = [
 const LIVE_SECTION: &str = "systemUpdates";
 /// `remote.*` keys that stay whatever the local file says.
 const LOCAL_REMOTE_KEYS: [&str; 3] = ["enabled", "url", "token"];
+/// `(section, setting)` that stay as the local file has them when the platform
+/// doesn't send them. It never holds a password it wasn't given, and a config
+/// saved there before it knew `softwareRendering` would leave the machines that
+/// need it with a blank window.
+const KEPT_UNLESS_SENT: [(&str, &str); 2] = [("mqtt", "password"), ("ui", "softwareRendering")];
 
 const HEADER: &str =
     "# Managed from the SideQuest platform: the station's Config tab writes this\n\
@@ -113,16 +118,17 @@ pub fn merge(local: Yaml, managed: &Map<String, Value>) -> Result<Mapping, Strin
             }
             Some(value) => {
                 let mut new = yaml(value)?;
-                // The platform never holds a password it wasn't given: without
-                // one in its config, the station keeps its own.
-                if section == "mqtt" && value.get("password").is_none() {
+                for (_, name) in KEPT_UNLESS_SENT.iter().filter(|(s, _)| *s == section) {
+                    if value.get(name).is_some() {
+                        continue;
+                    }
                     let kept = root
-                        .get(key("mqtt"))
-                        .and_then(|m| m.get("password"))
-                        .filter(|p| !p.is_null())
+                        .get(key(section))
+                        .and_then(|m| m.get(*name))
+                        .filter(|v| !v.is_null())
                         .cloned();
-                    if let (Some(password), Yaml::Mapping(m)) = (kept, &mut new) {
-                        m.insert(key("password"), password);
+                    if let (Some(kept), Yaml::Mapping(m)) = (kept, &mut new) {
+                        m.insert(key(name), kept);
                     }
                 }
                 root.insert(key(section), new);
@@ -371,6 +377,23 @@ remote:
     }
 
     #[test]
+    fn software_rendering_stays_unless_the_platform_sets_it() {
+        let local = "ui:\n  softwareRendering: true\n  showClock: true\n";
+        let merged = |value: Value| -> LauncherConfig {
+            let root = merge(serde_norway::from_str(local).unwrap(), &managed(value)).unwrap();
+            serde_norway::from_value(Yaml::Mapping(root)).unwrap()
+        };
+        // Saved on the platform before it knew the setting.
+        let kept = merged(json!({ "ui": { "language": "fr" } }));
+        assert_eq!(kept.ui.language, "fr");
+        assert!(kept.ui.software_rendering);
+        assert!(!kept.ui.show_clock);
+
+        let set = merged(json!({ "ui": { "softwareRendering": false } }));
+        assert!(!set.ui.software_rendering);
+    }
+
+    #[test]
     fn a_null_section_is_removed() {
         assert!(merged(json!({ "mqtt": null })).mqtt.is_none());
     }
@@ -551,6 +574,7 @@ remote:
       "uiScale": 1,
       "launchDelaySecs": 5,
       "enablePlaytimeTracking": false,
+      "softwareRendering": false,
       "idleMode": {
         "idleTimeoutSecs": 0,
         "startDelaySecs": 0,
