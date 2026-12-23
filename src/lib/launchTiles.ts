@@ -29,15 +29,21 @@ export interface LaunchTile {
 
 /**
  * The picker's tiles: one per launch option, except that a personal-save
- * option becomes one tile per slot for a signed-in player - and is hidden
- * on a station without personal saves (its index still counts, so option
- * numbers match the manifest everywhere). `shown` narrows them down to the
- * options a category lists for the game, in its order.
+ * option becomes one tile per slot for a signed-in player, in front of the
+ * others. It is hidden from guests, unless the game would have nothing else
+ * to start, and on a station without personal saves (its index still counts,
+ * so option numbers match the manifest everywhere). `shown` narrows them down
+ * to the options a category lists for the game, in its order.
  */
 export function launchTiles(game: Game, player: TilePlayer, shown?: number[]): LaunchTile[] {
-  const tiles = allLaunchTiles(game, player);
-  if (!shown) return tiles;
-  return shown.flatMap((index) => tiles.filter((tile) => tile.optionIndex === index));
+  const all = allLaunchTiles(game, player);
+  const tiles = shown
+    ? shown.flatMap((index) => all.filter((tile) => tile.optionIndex === index))
+    : all;
+  const personal = tiles.filter((tile) => tile.option.personalSave);
+  const others = tiles.filter((tile) => !tile.option.personalSave);
+  if (!player.info) return others.length ? others : personal;
+  return [...personal, ...others];
 }
 
 /** Only where players can sign in, and before anyone did. */

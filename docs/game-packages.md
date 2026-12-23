@@ -311,7 +311,7 @@ Every `pcsx2` / `duckstation` option runs on one of three kinds of memory cards:
 |---|---|
 | `pcsx2` / `duckstation` (default) | The cabinet's **shared** cards: everyone who picks this option plays and saves on the same cards. Nothing of it reaches a player's profile - unless the game has [`saves`](#saved-progression-saves), which swaps a signed-in player's own card in. |
 | `pcsx2` / `duckstation` with `memoryCards: <folder>` | A **preset** shipped in the package, e.g. a save with everything unlocked. It is copied fresh before every launch and whatever the game saves is thrown away when it exits, so every player starts from the same point. |
-| `personal-save` | One of the signed-in player's **three personal slots** for this game, kept on the SideQuest platform so they can continue on any cabinet. The picker shows "My save 1", "My save 2" and "My save 3"; a player who isn't signed in is asked to sign in first. Only on cabinets with player sign-in - elsewhere the option is hidden. |
+| `personal-save` | One of the signed-in player's **three personal slots** for this game, kept on the SideQuest platform so they can continue on any cabinet. The picker shows "My save 1", "My save 2" and "My save 3" before the game's other options. Guests don't see it (unless it is all the game offers in that tab: then it asks them to sign in). Only on cabinets with player sign-in - elsewhere the option is hidden. |
 
 A preset folder holds the memory-card files as the emulator names them in its
 memory-card folder, e.g. `Mcd001.ps2` (and `Mcd002.ps2`) for PCSX2, or the

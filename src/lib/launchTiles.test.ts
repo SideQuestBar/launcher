@@ -35,13 +35,18 @@ describe('launchTiles', () => {
     expect(tiles.map((t) => t.optionIndex)).toEqual([0, 2]);
   });
 
-  it('is one tile per option, with a sign-in tile for guests', () => {
+  it('is one tile per option, without personal-save for guests', () => {
     const tiles = launchTiles(game, { ...DEFAULT_PLAYER_STATE, personalSaves: true });
     expect(tiles.map((t) => [t.optionIndex, t.slot, t.signIn])).toEqual([
       [0, null, false],
-      [1, null, true],
       [2, null, false],
     ]);
+  });
+
+  it('keeps the sign-in tile when a guest would have nothing else to start', () => {
+    const on = { ...DEFAULT_PLAYER_STATE, personalSaves: true };
+    const tiles = launchTiles(game, on, [1]);
+    expect(tiles.map((t) => [t.optionIndex, t.slot, t.signIn])).toEqual([[1, null, true]]);
   });
 
   it("offers the player's own save, or the sign-in", () => {
@@ -81,11 +86,12 @@ describe('launchTiles', () => {
         { game: 'other', slot: 2, updatedAt: 'x' },
       ],
     });
+    // The player's slots come first, whatever the option's place.
     expect(tiles.map((t) => [t.optionIndex, t.slot, t.filled, t.savedAt])).toEqual([
-      [0, null, false, null],
       [1, 1, true, null],
       [1, 2, false, null],
       [1, 3, true, 't3'],
+      [0, null, false, null],
       [2, null, false, null],
     ]);
     expect(tiles.some((t) => t.signIn)).toBe(false);

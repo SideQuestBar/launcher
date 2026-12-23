@@ -594,19 +594,16 @@ describe('launch-options picker', () => {
     };
   };
 
-  it('A on the personal-save tile of a guest opens the sign-in panel over the picker', () => {
+  it("a guest doesn't get the personal-save tile: A starts the only other option", () => {
+    const game = personalGame();
     const { ctx, actions, startLaunchOrCountdown } = makeCtx({
-      currentGame: personalGame(),
-      state: {
-        launchPickerOpen: true,
-        selectedLaunchOptionIndex: 1,
-        player: { ...DEFAULT_PLAYER_STATE, enabled: true, personalSaves: true },
-      },
+      currentGame: game,
+      state: { player: { ...DEFAULT_PLAYER_STATE, enabled: true, personalSaves: true } },
     });
     dispatchAction('a', 'pad', ctx);
-    expect(actions.setView).toHaveBeenCalledWith('account');
-    expect(actions.closeLaunchPicker).not.toHaveBeenCalled();
-    expect(startLaunchOrCountdown).not.toHaveBeenCalled();
+    expect(actions.openLaunchPicker).not.toHaveBeenCalled();
+    expect(actions.setView).not.toHaveBeenCalled();
+    expect(startLaunchOrCountdown).toHaveBeenCalledWith(game, 0, null);
   });
 
   it('A on a slot tile launches the personal-save option on that slot', () => {
@@ -615,8 +612,8 @@ describe('launch-options picker', () => {
       currentGame: game,
       state: {
         launchPickerOpen: true,
-        // Play, My save 1, My save 2, My save 3
-        selectedLaunchOptionIndex: 2,
+        // My save 1, My save 2, My save 3, Play
+        selectedLaunchOptionIndex: 1,
         player: {
           ...DEFAULT_PLAYER_STATE,
           enabled: true,

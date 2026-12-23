@@ -222,6 +222,7 @@ describe('LauncherStore launch picker', () => {
       id: 'ico',
       launchOptions: [
         launchOption({ label: 'Play', type: 'pcsx2', isoPath: '/g/ico.iso' }),
+        launchOption({ label: 'Unlocked', type: 'pcsx2', isoPath: '/g/ico.iso' }),
         launchOption({ type: 'pcsx2', isoPath: '/g/ico.iso', personalSave: true }),
       ],
     });
@@ -230,27 +231,30 @@ describe('LauncherStore launch picker', () => {
   it('walks the slot tiles of a personal-save option and keeps its focus across sign-in / out', () => {
     const [state, actions] = mountStore();
     actions.setData([personal()], [{ id: 'c', label: 'C', gameIds: ['ico'] }]);
-    actions.openLaunchPicker();
-    expect(state.launchPickerOpen).toBe(false);
     actions.setPlayer({ enabled: true, personalSaves: true });
     actions.openLaunchPicker();
+    // A guest doesn't see personal-save at all.
+    expect(actions.currentLaunchTiles().map((t) => t.optionIndex)).toEqual([0, 1]);
     actions.navigateLaunchOption('right');
-    expect(actions.currentLaunchTiles()[state.selectedLaunchOptionIndex].signIn).toBe(true);
 
     actions.setPlayer({ info: ada });
     expect(state.launchPickerOpen).toBe(true);
-    expect(actions.currentLaunchTiles()).toHaveLength(4);
+    expect(actions.currentLaunchTiles()).toHaveLength(5);
+    expect(actions.currentLaunchTiles()[state.selectedLaunchOptionIndex].optionIndex).toBe(1);
+    actions.closeLaunchPicker();
+    actions.openLaunchPicker();
+    // The player's slots come first.
     expect(actions.currentLaunchTiles()[state.selectedLaunchOptionIndex].slot).toBe(1);
     actions.navigateLaunchOption('right');
     actions.navigateLaunchOption('right');
     expect(actions.currentLaunchTiles()[state.selectedLaunchOptionIndex].slot).toBe(3);
     actions.navigateLaunchOption('right');
-    expect(state.selectedLaunchOptionIndex).toBe(0);
-
+    expect(actions.currentLaunchTiles()[state.selectedLaunchOptionIndex].optionIndex).toBe(0);
     actions.navigateLaunchOption('left');
+
     actions.setPlayer({ info: null });
     expect(actions.currentLaunchTiles()).toHaveLength(2);
-    expect(state.selectedLaunchOptionIndex).toBe(1);
+    expect(state.selectedLaunchOptionIndex).toBe(0);
   });
 });
 

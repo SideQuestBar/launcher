@@ -130,8 +130,9 @@ describe('LaunchOptionsPicker', () => {
     expect(onLaunch).toHaveBeenCalledWith(1);
   });
 
-  it('shows a sign-in tile for a personal-save option while nobody is signed in', () => {
-    const { getByRole, getByText } = render(() => <Picker game={ps2()} selectedIndex={1} />);
+  it('shows a sign-in tile for a personal-save option a guest has nothing else to start', () => {
+    const only = { ...ps2(), launchOptions: [ps2().launchOptions[1]] };
+    const { getByRole, getByText } = render(() => <Picker game={only} selectedIndex={0} />);
     expect(getByRole('button', { name: 'My saves' })).toHaveAttribute('aria-current', 'true');
     expect(getByText(t('launchOptions.signInForSaves'))).toBeInTheDocument();
   });
@@ -147,17 +148,19 @@ describe('LaunchOptionsPicker', () => {
     };
     const onLaunch = vi.fn();
     const { getAllByRole, getByText } = render(() => (
-      <Picker game={ps2()} player={player} selectedIndex={2} onLaunch={onLaunch} />
+      <Picker game={ps2()} player={player} selectedIndex={1} onLaunch={onLaunch} />
     ));
+    // The player's slots come first.
     const tiles = getAllByRole('button');
     expect(tiles).toHaveLength(4);
-    expect(tiles[1].textContent).toContain(t('launchOptions.personalSlot', { n: '1' }));
-    expect(tiles[1].textContent).toContain(t('launchOptions.emptySlot'));
-    expect(tiles[2].textContent).toContain(t('launchOptions.personalSlot', { n: '2' }));
-    expect(tiles[2].textContent).toContain('2026');
-    expect(tiles[3].textContent).toContain(t('launchOptions.emptySlot'));
+    expect(tiles[0].textContent).toContain(t('launchOptions.personalSlot', { n: '1' }));
+    expect(tiles[0].textContent).toContain(t('launchOptions.emptySlot'));
+    expect(tiles[1].textContent).toContain(t('launchOptions.personalSlot', { n: '2' }));
+    expect(tiles[1].textContent).toContain('2026');
+    expect(tiles[2].textContent).toContain(t('launchOptions.emptySlot'));
+    expect(tiles[3].textContent).toContain('Play');
     expect(getByText('Your own memory cards.')).toBeInTheDocument();
-    fireEvent.click(tiles[3]);
-    expect(onLaunch).toHaveBeenCalledWith(3);
+    fireEvent.click(tiles[2]);
+    expect(onLaunch).toHaveBeenCalledWith(2);
   });
 });
