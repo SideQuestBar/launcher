@@ -79,9 +79,9 @@ pub struct MqttTlsConfig {
     #[serde(default)]
     pub enabled: bool,
     /// Path to a PEM CA certificate (or bundle) used to verify the broker,
-    /// e.g. the self-signed CA of a local Mosquitto. `~` is expanded.
-    /// Required when `enabled` is true - the launcher refuses to start an
-    /// unverifiable TLS session rather than silently fall back to plain TCP.
+    /// e.g. the self-signed CA of a local Mosquitto. `~` is expanded. Without
+    /// it, the broker is verified with the CAs the system trusts. When neither
+    /// can be read, MQTT stays off rather than falling back to plain TCP.
     pub ca_cert: Option<String>,
 }
 

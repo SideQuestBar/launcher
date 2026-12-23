@@ -16,7 +16,7 @@ mqtt:
   allow_system_actions: false  # optional, honour restart/reboot/shutdown commands (default false)
   tls:                         # optional, TLS for the broker connection
     enabled: true              # switch `port` too - brokers conventionally use 8883 for TLS
-    ca_cert: ~/certs/mqtt-ca.pem  # PEM CA bundle used to verify the broker (required)
+    ca_cert: ~/certs/mqtt-ca.pem  # optional, PEM CA bundle used to verify the broker; default the system's CAs
 ```
 
 The `machine_id` defaults to the system hostname when not set. All topics are namespaced under `<topic_prefix>/<machine_id>/…`.
@@ -354,6 +354,6 @@ Subscriptions are re-established on every reconnect (the client uses MQTT's defa
 ## Security notes
 
 - `allow_system_actions` defaults to `false`, which blocks `restart`, `reboot`, and `shutdown` regardless of how they are received (per-command topic or HA button). Only enable it if every account on the broker is trusted with power control of the machine.
-- Username/password travel in plaintext unless TLS is enabled. Set `mqtt.tls.enabled: true` with a `ca_cert` PEM bundle (the broker's CA, e.g. your local Mosquitto CA) to encrypt the connection; the launcher refuses to start an unverifiable TLS session rather than silently fall back to plain TCP.
+- Username/password travel in plaintext unless TLS is enabled. Set `mqtt.tls.enabled: true` to encrypt the connection, with the broker's CA as a `ca_cert` PEM bundle if it isn't one the system trusts (e.g. your local Mosquitto CA); the launcher refuses to start an unverifiable TLS session rather than silently fall back to plain TCP.
 - Setting only `username` without `password` (or vice versa) is silently ignored; the launcher logs a warning at startup so you can spot the misconfiguration.
 - Retained inbound commands are ignored. A single retained `cmd/shutdown` left on the broker would otherwise be replayed on every reconnect and put the machine into a power-off / boot / power-off loop that cannot be escaped from the cabinet.

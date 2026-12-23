@@ -178,26 +178,13 @@ pub fn spawn_mqtt_thread(
             // Fail closed: a TLS request without a verifiable CA must not
             // silently degrade to plain TCP (the whole point is to keep
             // credentials and shutdown commands off the wire in cleartext).
-            let Some(ca_path) = &tls.ca_cert else {
-                log::error!("MQTT: tls.enabled is set but tls.ca_cert is missing - MQTT disabled");
-                return;
-            };
-            let ca_path = crate::config::expand_tilde(ca_path);
-            let ca = match std::fs::read(&ca_path) {
-                Ok(bytes) => bytes,
+            match tls_configuration(tls.ca_cert.as_deref()) {
+                Ok(tls) => mqttoptions.set_transport(Transport::Tls(tls)),
                 Err(e) => {
-                    log::error!(
-                        "MQTT: failed to read tls.ca_cert '{ca_path}': {e} - MQTT disabled"
-                    );
+                    log::error!("MQTT: {e} - MQTT disabled");
                     return;
                 }
             };
-            mqttoptions.set_transport(Transport::Tls(TlsConfiguration::Simple {
-                ca,
-                alpn: None,
-                client_auth: None,
-            }));
-            log::info!("MQTT: TLS enabled (CA: {ca_path})");
         }
 
         let (client, connection) = Client::new(mqttoptions, REQUEST_CHANNEL_CAP);
@@ -296,6 +283,48 @@ fn mqtt_options(config: &MqttConfig, machine_id: &str, topics: &Topics) -> MqttO
         options.set_credentials(u, p);
     }
     options
+}
+
+/// How the broker is verified: with the CA in `ca_cert`, or with those the
+/// system trusts.
+fn tls_configuration(ca_cert: Option<&str>) -> Result<TlsConfiguration, String> {
+    let Some(ca_path) = ca_cert.filter(|p| !p.trim().is_empty()) else {
+        return system_tls(rustls_native_certs::load_native_certs());
+    };
+    let ca_path = crate::config::expand_tilde(ca_path);
+    let ca = std::fs::read(&ca_path)
+        .map_err(|e| format!("failed to read tls.ca_cert '{ca_path}': {e}"))?;
+    log::info!("MQTT: TLS enabled (CA: {ca_path})");
+    Ok(TlsConfiguration::Simple {
+        ca,
+        alpn: None,
+        client_auth: None,
+    })
+}
+
+/// Trusts the certificates `found` on the system. rumqttc's own default does
+/// that too, but panics over a single one it can't read.
+fn system_tls(found: rustls_native_certs::CertificateResult) -> Result<TlsConfiguration, String> {
+    for e in &found.errors {
+        log::warn!("MQTT: skipped some of the system's CA certificates: {e}");
+    }
+    let mut roots = rustls::RootCertStore::empty();
+    let (trusted, _) = roots.add_parsable_certificates(found.certs);
+    if trusted == 0 {
+        return Err(
+            "tls.enabled is set, but the system has no CA certificates to verify the broker \
+             with: install them (the package ca-certificates) or set tls.ca_cert"
+                .into(),
+        );
+    }
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let config = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(|e| format!("can't set up TLS: {e}"))?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    log::info!("MQTT: TLS enabled (the system's {trusted} CA certificates)");
+    Ok(TlsConfiguration::Rustls(Arc::new(config)))
 }
 
 /// Exponential backoff capped at 60s.
@@ -507,6 +536,60 @@ mod tests {
         // The MQTT thread refuses these, so there is no identity to report.
         assert!(status_identity(&cfg(Some("cab/01"), "gamestation")).is_none());
         assert!(status_identity(&cfg(Some("cab-01"), "game#")).is_none());
+    }
+
+    /// A CA certificate, valid until 2126.
+    const CA: &str = "-----BEGIN CERTIFICATE-----
+MIIBWjCCAQCgAwIBAgIUJ6YihlIdXvIqkziVPm+Jbqyp8n0wCgYIKoZIzj0EAwIw
+EjEQMA4GA1UEAwwHVGVzdCBDQTAgFw0yNjEyMjMxNzU2MDhaGA8yMTI2MTEyOTE3
+NTYwOFowEjEQMA4GA1UEAwwHVGVzdCBDQTBZMBMGByqGSM49AgEGCCqGSM49AwEH
+A0IABGo760aOzrJchCNkZ8WU1blqp6J/mbGMdRhqAy0mYOuSPrPW2IQOF+y5P/1K
+2/klKGACc7Ejxf3vYX8EP1bz+kKjMjAwMB0GA1UdDgQWBBShF4rA3B+5gr3GJ2zn
+Yn4h7kthfTAPBgNVHRMBAf8EBTADAQH/MAoGCCqGSM49BAMCA0gAMEUCIQDF9+jL
+xhEIFxwV56732UkBJrvEIo8exRDhGeEnY0HfpQIgaxFRem3+zVNKqR1X8+4eWZMC
+otANN/YYktQD6ejQ7ow=
+-----END CERTIFICATE-----
+";
+
+    #[test]
+    fn a_broker_without_its_own_ca_is_verified_with_the_systems() {
+        use rustls::pki_types::{pem::PemObject, CertificateDer};
+        // What a machine may have next to it must not matter.
+        let mut found = rustls_native_certs::CertificateResult::default();
+        found.certs.push(CertificateDer::from(b"garbage".to_vec()));
+        found
+            .certs
+            .push(CertificateDer::from_pem_slice(CA.as_bytes()).unwrap());
+        assert!(matches!(system_tls(found), Ok(TlsConfiguration::Rustls(_))));
+
+        let none = system_tls(rustls_native_certs::CertificateResult::default());
+        let Err(message) = none else {
+            panic!("nothing could be verified with no certificate at all");
+        };
+        assert!(message.contains("tls.ca_cert"), "{message}");
+
+        for unset in [None, Some(""), Some(" ")] {
+            match tls_configuration(unset) {
+                Ok(tls) => assert!(matches!(tls, TlsConfiguration::Rustls(_))),
+                // This machine has no certificates.
+                Err(e) => assert_eq!(e, message),
+            }
+        }
+    }
+
+    #[test]
+    fn a_ca_certificate_that_is_set_is_the_one_used() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("ca.pem");
+        let Err(e) = tls_configuration(path.to_str()) else {
+            panic!("a missing file must not fall back to another CA");
+        };
+        assert!(e.contains(path.to_str().unwrap()), "{e}");
+        std::fs::write(&path, CA).unwrap();
+        assert!(matches!(
+            tls_configuration(path.to_str()),
+            Ok(TlsConfiguration::Simple { ca, .. }) if ca == CA.as_bytes()
+        ));
     }
 
     /// A broker on a local port: answers what the client waits for and hands

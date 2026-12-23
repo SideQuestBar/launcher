@@ -82,7 +82,8 @@ categories: []
 #   allow_system_actions: false # honour restart/reboot/shutdown commands (opt-in!)
 #   tls:                       # optional; remember to switch port (usually 8883)
 #     enabled: false
-#     ca_cert: ~/certs/mqtt-ca.pem # PEM CA used to verify the broker (required)
+#     ca_cert: ~/certs/mqtt-ca.pem # optional, PEM CA used to verify the broker;
+#                                  # without it, the CAs the system trusts
 
 # ---------------------------------------------------------------------------
 # Runners - global emulator / compatibility layer configuration

@@ -302,7 +302,7 @@ mqtt:
   allow_system_actions: false  # optional, honour restart/reboot/shutdown commands (default false)
   tls:                         # optional, TLS for the broker connection
     enabled: true              # switch `port` too (brokers conventionally use 8883)
-    ca_cert: ~/certs/mqtt-ca.pem  # PEM CA bundle used to verify the broker (required)
+    ca_cert: ~/certs/mqtt-ca.pem  # optional, PEM CA bundle used to verify the broker; default the system's CAs
 ```
 
 | Field | Type | Default | Description |
@@ -318,7 +318,7 @@ mqtt:
 | `discovery_prefix` | string | `homeassistant` | Discovery topic prefix; ignored when `discovery: false` |
 | `allow_system_actions` | boolean | `false` | Honour `restart`/`reboot`/`shutdown` commands received over MQTT. Opt-in: enabling it hands power control to every broker account |
 | `tls.enabled` | boolean | `false` | Enable TLS for the broker connection |
-| `tls.ca_cert` | string | - | Path to a PEM CA certificate/bundle used to verify the broker. Required when `tls.enabled` is true; without it MQTT is disabled rather than falling back to plain TCP |
+| `tls.ca_cert` | string | - | Path to a PEM CA certificate/bundle used to verify the broker, e.g. your local Mosquitto CA. Without it, the broker is verified with the CAs the system trusts. MQTT is disabled rather than falling back to plain TCP when the file can't be read or, without one, the system has no CA certificates (package `ca-certificates`) |
 
 See [mqtt.md](mqtt.md) for the full topic and payload reference, including LWT availability semantics, per-command topics, command-result acknowledgements, and discovery entity layout.
 

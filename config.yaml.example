@@ -14,7 +14,8 @@ mqtt:
                                # publish to the broker can then power this machine off.
 #   tls:                       # optional, TLS for the broker connection
 #     enabled: true            # remember to switch `port` too (brokers use 8883 for TLS)
-#     ca_cert: ~/certs/mqtt-ca.pem  # PEM CA bundle used to verify the broker (required)
+#     ca_cert: ~/certs/mqtt-ca.pem  # optional, PEM CA bundle used to verify the broker;
+#                                   # without it, the CAs the system trusts
 
 # ---------------------------------------------------------------------------
 # Runners - global emulator / compatibility layer configuration
