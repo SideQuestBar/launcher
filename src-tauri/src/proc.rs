@@ -70,7 +70,7 @@ impl ProcSource for LinuxProcSource {
     }
 
     fn read_status(&self, pid: u32) -> Option<String> {
-        std::fs::read_to_string(format!("/proc/{}/status", pid)).ok()
+        read_text(&format!("/proc/{pid}/status"))
     }
 
     fn read_cmdline(&self, pid: u32) -> Option<Vec<u8>> {
@@ -82,12 +82,18 @@ impl ProcSource for LinuxProcSource {
     }
 
     fn read_stat(&self, pid: u32) -> Option<String> {
-        std::fs::read_to_string(format!("/proc/{}/stat", pid)).ok()
+        read_text(&format!("/proc/{pid}/stat"))
     }
 
     fn read_environ(&self, pid: u32) -> Option<Vec<u8>> {
         std::fs::read(format!("/proc/{}/environ", pid)).ok()
     }
+}
+
+/// A file that holds the name of a process, which isn't always valid UTF-8.
+fn read_text(path: &str) -> Option<String> {
+    let bytes = std::fs::read(path).ok()?;
+    Some(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 /// Returns the direct children of `ppid` (PIDs whose `PPid:` line equals
@@ -439,6 +445,32 @@ mod tests {
         let src = FakeProc::new().with_cmdline(42, &["foo"]);
         assert!(process_exists(&src, 42));
         assert!(!process_exists(&src, 43));
+    }
+
+    // The kernel cuts names at 15 bytes, also inside a character. The session of
+    // a game with such a name ended while it ran, and closing it missed it.
+    #[test]
+    fn a_name_cut_inside_a_character_hides_no_process() {
+        use std::os::unix::process::CommandExt;
+        let name = r"printf 'abcdefghijklmn\303\251' > /proc/$$/comm";
+        let mut child = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(format!("{name}; while :; do sleep 0.05; done"))
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        let cut = || {
+            std::fs::read(format!("/proc/{pid}/comm")).is_ok_and(|n| n == b"abcdefghijklmn\xc3\n")
+        };
+        let is_cut = crate::util::wait_until(cut, std::time::Duration::from_secs(3));
+        let group = read_pgid(&LinuxProcSource, pid);
+        let children = find_children(&LinuxProcSource, std::process::id());
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(is_cut);
+        assert_eq!(group, Some(pid));
+        assert!(children.contains(&pid));
     }
 
     #[test]
