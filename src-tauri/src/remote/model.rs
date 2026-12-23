@@ -113,6 +113,20 @@ pub struct StagedDeployment {
     /// Package ids with a fresh tree under `.remote-staging/pkgs/<id>`. Every
     /// other package of the deployment is already applied unchanged.
     pub staged_packages: Vec<String>,
+    /// Packages that stay in place and get single files back; those are
+    /// staged under `.remote-staging/pkgs/<id>` too.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub repairs: Vec<Repair>,
+}
+
+/// Files to put back into a package folder (see [`super::repair`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Repair {
+    /// The deployed package with only the files to put back.
+    pub package: PackageEntry,
+    /// The folder isn't managed yet: it had no manifest.
+    pub adopt: bool,
 }
 
 /// `applied.json`.
@@ -157,6 +171,9 @@ pub struct ApplyJournal {
     pub remove: Vec<String>,
     /// Deployed packages already applied unchanged.
     pub keep: Vec<String>,
+    /// Packages that get files back ([`StagedDeployment::repairs`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub repair: Vec<String>,
 }
 
 /// Where remote management keeps its state.
@@ -766,6 +783,10 @@ mod tests {
             deployment: dep.clone(),
             staged_at: now_iso(),
             staged_packages: vec!["celeste".into()],
+            repairs: vec![Repair {
+                package: dep.games[0].clone(),
+                adopt: true,
+            }],
         };
         let p = dir.path().join("remote/staged.json");
         write_json_atomic(&p, &staged).unwrap();

@@ -11,6 +11,9 @@
 //! - **replace `id`**: if `pkgs/<id>` exists, move `games/<id>` (if any) to
 //!   `trash/<id>`, then move `pkgs/<id>` to `games/<id>`. If `pkgs/<id>` is
 //!   gone the package was already moved in.
+//! - **repair `id`**: move the files staged for it into `games/<id>` where
+//!   they are still needed; everything else in the folder stays
+//!   ([`super::repair`]).
 //! - **remove `id`**: move `games/<id>` to `trash/<id>` if it is still there.
 //!
 //! Moves are `rename(2)`s within the games filesystem (the staging area lives
@@ -20,13 +23,16 @@
 //! is done (and flushed) is `applied.json` written; then `staged.json`, the
 //! journal and the trash are removed.
 //!
-//! Packages not listed in the previous `applied.json` are never touched.
+//! Packages not listed in the previous `applied.json` are never touched,
+//! except for a folder without a manifest that a repair completes.
 
 use super::model::{
     io_err, now_iso, read_json, remove_dir_all_if_exists, remove_file_durable, sanitize_rel_path,
     syncfs, write_json_atomic, AppliedDeployment, ApplyJournal, PackageEntry, RemotePaths,
     StagedDeployment,
 };
+use super::repair;
+use std::collections::HashSet;
 use std::path::Path;
 
 /// Result of an apply.
@@ -37,7 +43,8 @@ pub struct ApplyResult {
     pub applied: Option<AppliedDeployment>,
     /// Revision applied by this call, if any.
     pub newly_applied: Option<String>,
-    /// Problem that stopped a staged deployment from being applied.
+    /// Problem that stopped a staged deployment from being applied, or one of
+    /// its packages from being repaired.
     pub error: Option<String>,
 }
 
@@ -117,18 +124,19 @@ pub fn apply_pending(paths: &RemotePaths) -> ApplyResult {
     };
 
     match execute(paths, &journal) {
-        Ok(now) => {
+        Ok((now, error)) => {
             log::info!(
-                "remote: applied revision {} ({} replaced, {} removed, {} unchanged)",
+                "remote: applied revision {} ({} replaced, {} repaired, {} removed, {} unchanged)",
                 now.revision,
                 journal.replace.len(),
+                journal.repair.len(),
                 journal.remove.len(),
                 journal.keep.len()
             );
             ApplyResult {
                 newly_applied: Some(now.revision.clone()),
                 applied: Some(now),
-                error: None,
+                error,
             }
         }
         Err(e) => {
@@ -146,11 +154,17 @@ pub fn apply_pending(paths: &RemotePaths) -> ApplyResult {
 /// Cheap completeness check before anything moves: every staged file exists
 /// with its expected size. The hashes were verified while staging.
 fn check_staged_trees(paths: &RemotePaths, staged: &StagedDeployment) -> Result<(), String> {
+    let mut trees = Vec::new();
     for id in &staged.staged_packages {
         let pkg = staged
             .deployment
             .package(id)
             .ok_or_else(|| format!("staged package '{id}' is not in the deployment"))?;
+        trees.push(pkg);
+    }
+    trees.extend(staged.repairs.iter().map(|r| &r.package));
+    for pkg in trees {
+        let id = &pkg.id;
         let root = paths.staged_pkg(id);
         for f in &pkg.files {
             let p = root.join(sanitize_rel_path(&f.path)?);
@@ -171,7 +185,19 @@ pub(crate) fn plan(
     let managed = |id: &str| applied.is_some_and(|a| a.is_managed(id));
     let mut replace = Vec::new();
     let mut keep = Vec::new();
+    let mut repair = Vec::new();
     for pkg in &staged.deployment.games {
+        if let Some(r) = staged.repairs.iter().find(|r| r.package.id == pkg.id) {
+            if r.adopt && !repair::is_adoptable(&paths.live_pkg(&pkg.id)) {
+                log::warn!(
+                    "remote: games/{} changed since the sync and is not managed - leaving it alone",
+                    pkg.id
+                );
+                continue;
+            }
+            repair.push(pkg.id.clone());
+            continue;
+        }
         if staged.staged_packages.contains(&pkg.id) {
             if !managed(&pkg.id) && std::fs::symlink_metadata(paths.live_pkg(&pkg.id)).is_ok() {
                 log::warn!(
@@ -199,6 +225,7 @@ pub(crate) fn plan(
         replace,
         remove,
         keep,
+        repair,
     }
 }
 
@@ -276,13 +303,31 @@ fn replace_package(paths: &RemotePaths, id: &str) -> Result<(), String> {
     move_into_games(paths, id, &staged, &live)
 }
 
-/// Runs the journal's steps and records the result. Idempotent.
+/// Runs the journal's steps and records the result, along with the first
+/// repair that failed. Idempotent.
 pub(crate) fn execute(
     paths: &RemotePaths,
     journal: &ApplyJournal,
-) -> Result<AppliedDeployment, String> {
+) -> Result<(AppliedDeployment, Option<String>), String> {
     for id in &journal.replace {
         replace_package(paths, id)?;
+    }
+    // A folder that can't be written to (copied in as root) must not hold the
+    // rest of the deployment back; the next sync tries again.
+    let mut failed: Option<String> = None;
+    let mut not_adopted: HashSet<&str> = HashSet::new();
+    for r in &journal.staged.repairs {
+        let id = r.package.id.as_str();
+        if !journal.repair.iter().any(|j| j == id) {
+            continue;
+        }
+        if let Err(e) = repair::restore(paths, r) {
+            log::warn!("remote: cannot repair games/{id}: {e}");
+            failed.get_or_insert_with(|| format!("cannot repair games/{id}: {e}"));
+            if r.adopt {
+                not_adopted.insert(id);
+            }
+        }
     }
     for id in &journal.remove {
         move_to_trash(paths, id)?;
@@ -293,7 +338,12 @@ pub(crate) fn execute(
     let games: Vec<PackageEntry> = dep
         .games
         .iter()
-        .filter(|g| journal.replace.contains(&g.id) || journal.keep.contains(&g.id))
+        .filter(|g| {
+            [&journal.replace, &journal.keep, &journal.repair]
+                .iter()
+                .any(|ids| ids.contains(&g.id))
+        })
+        .filter(|g| !not_adopted.contains(g.id.as_str()))
         .filter(|g| paths.live_pkg(&g.id).is_dir())
         .cloned()
         .collect();
@@ -326,7 +376,7 @@ pub(crate) fn execute(
             log::warn!("remote: cannot clean up {}: {e}", dir.display());
         }
     }
-    Ok(applied)
+    Ok((applied, failed))
 }
 
 #[cfg(test)]

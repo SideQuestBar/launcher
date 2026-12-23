@@ -36,6 +36,7 @@ pub mod metrics;
 pub mod model;
 pub mod outbox;
 pub mod player;
+pub mod repair;
 pub mod saves;
 pub mod screenshots;
 pub mod sessions;

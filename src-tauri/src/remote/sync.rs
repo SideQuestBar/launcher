@@ -13,13 +13,17 @@
 //! hash, the currently applied package (hard link, or copy when the mode
 //! differs or linking fails), and finally `GET /blobs/<sha256>` into a
 //! resumable `downloads/<sha256>.part`.
+//!
+//! A package folder that is damaged, incomplete or gone is staged again even
+//! when the deployment itself didn't change (see [`super::repair`]).
 
 use super::client::SyncSource;
 use super::model::{
     file_mode, io_err, now_iso, read_json, remove_dir_all_if_exists, remove_file_durable,
     sanitize_rel_path, screen_deployment, sha256_file, syncfs, write_json_atomic,
-    AppliedDeployment, FileEntry, PackageEntry, RemotePaths, StagedDeployment,
+    AppliedDeployment, Deployment, FileEntry, PackageEntry, RemotePaths, Repair, StagedDeployment,
 };
+use super::repair;
 use std::collections::{HashMap, HashSet};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -78,7 +82,9 @@ pub fn sync(
     let etag = staged
         .as_ref()
         .map(|s| s.deployment.revision.as_str())
-        .or(applied.map(|a| a.revision.as_str()));
+        .or(applied
+            .filter(|a| !repair::is_due(paths, a))
+            .map(|a| a.revision.as_str()));
 
     let Some(dep) = src.deployment(etag).map_err(|e| e.to_string())? else {
         // Without staged.json the ETag was the applied revision, so anything
@@ -90,7 +96,11 @@ pub fn sync(
     };
     let dep = screen_deployment(dep, applied).map_err(|e| format!("deployment rejected: {e}"))?;
 
-    if applied.is_some_and(|a| a.revision == dep.revision) {
+    let (to_stage, repairs) = changes(paths, applied, &dep);
+    if applied.is_some_and(|a| a.revision == dep.revision)
+        && to_stage.is_empty()
+        && repairs.is_empty()
+    {
         if staged.is_some() || paths.staging.exists() {
             discard_staged(paths)?;
         }
@@ -103,37 +113,28 @@ pub fn sync(
     let staged_json = paths.staged_json();
     remove_file_durable(&staged_json).map_err(io_err("cannot remove", &staged_json))?;
 
-    let mut to_stage: Vec<&PackageEntry> = Vec::new();
-    for pkg in &dep.games {
-        let live = paths.live_pkg(&pkg.id);
-        if is_unchanged(pkg, applied, &live) {
-            continue;
-        }
-        let managed = applied.is_some_and(|a| a.is_managed(&pkg.id));
-        if !managed && std::fs::symlink_metadata(&live).is_ok() {
-            log::warn!(
-                "remote: games/{} was installed by hand, not by remote management - leaving it \
-                 alone (delete the folder to let the deployment manage it)",
-                pkg.id
-            );
-            continue;
-        }
-        to_stage.push(pkg);
-    }
-
-    let downloaded_bytes = if to_stage.is_empty() {
+    let sources: Vec<Source> = to_stage
+        .iter()
+        .map(|pkg| Source { pkg, link: true })
+        .chain(repairs.iter().map(|r| Source {
+            pkg: &r.package,
+            link: false,
+        }))
+        .collect();
+    let downloaded_bytes = if sources.is_empty() {
         for dir in [paths.pkgs_dir(), paths.downloads_dir()] {
             remove_dir_all_if_exists(&dir).map_err(io_err("cannot remove", &dir))?;
         }
         0
     } else {
-        stage_packages(src, paths, applied, &to_stage, progress)?
+        stage_packages(src, paths, applied, &sources, progress)?
     };
 
     let staged = StagedDeployment {
         deployment: dep.clone(),
         staged_at: now_iso(),
         staged_packages: to_stage.iter().map(|p| p.id.clone()).collect(),
+        repairs,
     };
     if paths.staging.exists() {
         syncfs(&paths.staging);
@@ -146,6 +147,66 @@ pub fn sync(
     })
 }
 
+/// The packages of `dep` to install or replace, and those that only get
+/// files back.
+fn changes<'a>(
+    paths: &RemotePaths,
+    applied: Option<&AppliedDeployment>,
+    dep: &'a Deployment,
+) -> (Vec<&'a PackageEntry>, Vec<Repair>) {
+    let mut to_stage = Vec::new();
+    let mut repairs = Vec::new();
+    for pkg in &dep.games {
+        let live = paths.live_pkg(&pkg.id);
+        if is_unchanged(pkg, applied, &live) {
+            // The platform may no longer have the files of a version that
+            // stays only because the new one was refused.
+            if dep.rejected.iter().any(|r| r.id == pkg.id) {
+                continue;
+            }
+            if let Some(repair) = repair::needed(paths, pkg, false) {
+                log::warn!(
+                    "remote: games/{} is damaged - restoring {} file(s), first {}",
+                    pkg.id,
+                    repair.package.files.len(),
+                    repair.package.files[0].path
+                );
+                repairs.push(repair);
+            }
+            continue;
+        }
+        let managed = applied.is_some_and(|a| a.is_managed(&pkg.id));
+        if managed || std::fs::symlink_metadata(&live).is_err() {
+            to_stage.push(pkg);
+        } else if repair::is_adoptable(&live) {
+            if let Some(repair) = repair::needed(paths, pkg, true) {
+                log::warn!(
+                    "remote: games/{} has no manifest - completing it with {} file(s) of the \
+                     deployment, which manages it from now on",
+                    pkg.id,
+                    repair.package.files.len()
+                );
+                repairs.push(repair);
+            }
+        } else {
+            log::warn!(
+                "remote: games/{} was installed by hand, not by remote management - leaving it \
+                 alone (delete the folder to let the deployment manage it)",
+                pkg.id
+            );
+        }
+    }
+    (to_stage, repairs)
+}
+
+/// A package whose files are staged.
+struct Source<'a> {
+    pkg: &'a PackageEntry,
+    /// Whether staged files may be hard links to live ones. Not for a repair:
+    /// the live file stays, and a game writing to one would change both.
+    link: bool,
+}
+
 /// A file still to be fetched, grouped by blob.
 struct Pending {
     dest: PathBuf,
@@ -156,7 +217,7 @@ fn stage_packages(
     src: &dyn SyncSource,
     paths: &RemotePaths,
     applied: Option<&AppliedDeployment>,
-    to_stage: &[&PackageEntry],
+    to_stage: &[Source],
     progress: &mut dyn FnMut(u64, u64),
 ) -> Result<u64, String> {
     let pkgs = paths.pkgs_dir();
@@ -167,7 +228,7 @@ fn stage_packages(
     remove_dir_all_if_exists(&paths.trash_dir()).ok();
 
     // Drop trees of packages this deployment doesn't stage.
-    let wanted: HashSet<&str> = to_stage.iter().map(|p| p.id.as_str()).collect();
+    let wanted: HashSet<&str> = to_stage.iter().map(|s| s.pkg.id.as_str()).collect();
     for entry in std::fs::read_dir(&pkgs).map_err(io_err("cannot read", &pkgs))? {
         let entry = entry.map_err(io_err("cannot read", &pkgs))?;
         let keep = entry
@@ -197,7 +258,7 @@ fn stage_packages(
     let mut pending_order: Vec<String> = Vec::new();
     let mut trees: Vec<(PathBuf, HashSet<PathBuf>)> = Vec::new();
 
-    for pkg in to_stage {
+    for Source { pkg, link } in to_stage {
         let root = paths.staged_pkg(&pkg.id);
         std::fs::create_dir_all(&root).map_err(io_err("cannot create", &root))?;
         let mut expected: HashSet<PathBuf> = HashSet::new();
@@ -206,7 +267,7 @@ fn stage_packages(
             let dest = root.join(&rel);
             expected.insert(rel.clone());
             prepare_parents(&root, &rel).map_err(io_err("cannot create parents of", &dest))?;
-            if verified_file(&dest, f) {
+            if verified_file(&dest, f) && (*link || !is_linked(&dest)) {
                 ensure_own_mode(&dest, f.mode)?;
                 placed.entry(f.sha256.clone()).or_insert(dest);
                 continue;
@@ -217,7 +278,11 @@ fn stage_packages(
                 continue;
             }
             if let Some(from) = local.get(f.sha256.as_str()).filter(|p| verified_file(p, f)) {
-                link_or_copy(from, &dest, f.mode)?;
+                if *link {
+                    link_or_copy(from, &dest, f.mode)?;
+                } else {
+                    copy_file(from, &dest, f.mode)?;
+                }
                 placed.insert(f.sha256.clone(), dest);
                 continue;
             }
@@ -289,6 +354,11 @@ fn verified_file(path: &Path, entry: &FileEntry) -> bool {
     }
 }
 
+fn is_linked(path: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::symlink_metadata(path).is_ok_and(|m| m.nlink() > 1)
+}
+
 fn set_mode(path: &Path, mode: u32) -> Result<(), String> {
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(file_mode(mode)))
         .map_err(io_err("cannot chmod", path))
@@ -311,7 +381,7 @@ fn ensure_own_mode(path: &Path, mode: u32) -> Result<(), String> {
     set_mode(path, mode)
 }
 
-fn remove_path(path: &Path) -> std::io::Result<()> {
+pub(super) fn remove_path(path: &Path) -> std::io::Result<()> {
     match std::fs::symlink_metadata(path) {
         Ok(m) if m.is_dir() => std::fs::remove_dir_all(path),
         Ok(_) => std::fs::remove_file(path),
@@ -322,7 +392,7 @@ fn remove_path(path: &Path) -> std::io::Result<()> {
 
 /// Makes every ancestor of `root/rel` a real directory, replacing a file (or
 /// symlink) left there by an older staging of the package.
-fn prepare_parents(root: &Path, rel: &Path) -> std::io::Result<()> {
+pub(super) fn prepare_parents(root: &Path, rel: &Path) -> std::io::Result<()> {
     let mut cur = root.to_path_buf();
     let Some(parent) = rel.parent() else {
         return Ok(());
@@ -340,7 +410,7 @@ fn prepare_parents(root: &Path, rel: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-fn copy_file(from: &Path, to: &Path, mode: u32) -> Result<(), String> {
+pub(super) fn copy_file(from: &Path, to: &Path, mode: u32) -> Result<(), String> {
     std::fs::copy(from, to).map_err(io_err("cannot copy to", to))?;
     set_mode(to, mode)?;
     std::fs::File::open(to)
@@ -387,7 +457,7 @@ fn prune_tree(root: &Path, rel: &Path, expected: &HashSet<PathBuf>) -> std::io::
 pub(crate) mod tests {
     use super::*;
     use crate::remote::client::ApiError;
-    use crate::remote::model::{to_hex, Deployment};
+    use crate::remote::model::to_hex;
     use sha2::{Digest, Sha256};
     use std::cell::RefCell;
 
@@ -478,6 +548,11 @@ pub(crate) mod tests {
         let games = dir.path().join("games");
         std::fs::create_dir_all(&games).unwrap();
         RemotePaths::new(&dir.path().join("appdata"), &games)
+    }
+
+    fn install(p: &RemotePaths, id: &str, manifest: &[u8]) {
+        std::fs::create_dir_all(p.live_pkg(id)).unwrap();
+        std::fs::write(p.live_pkg(id).join("manifest.yaml"), manifest).unwrap();
     }
 
     #[test]
@@ -612,8 +687,8 @@ pub(crate) mod tests {
         let dir = tempfile::TempDir::new().unwrap();
         let p = paths(&dir);
         let v1 = FakeSource::new("r1", &[("managed", &[("manifest.yaml", b"m", 0o644)])]);
-        std::fs::create_dir_all(p.live_pkg("managed")).unwrap();
-        std::fs::create_dir_all(p.live_pkg("local")).unwrap();
+        install(&p, "managed", b"m");
+        install(&p, "local", b"by hand");
         let applied = AppliedDeployment {
             revision: "r1".into(),
             generated_at: None,
@@ -645,6 +720,7 @@ pub(crate) mod tests {
         assert!(p.staged_json().exists());
 
         let r1 = FakeSource::new("r1", &[("g", &[("manifest.yaml", b"1", 0o644)])]);
+        install(&p, "g", b"1");
         let applied = AppliedDeployment {
             revision: "r1".into(),
             generated_at: None,
@@ -673,6 +749,7 @@ pub(crate) mod tests {
         assert!(p.pkgs_dir().exists());
 
         let r1 = FakeSource::new("r1", &[("g", &[("manifest.yaml", b"1", 0o644)])]);
+        install(&p, "g", b"1");
         let applied = AppliedDeployment {
             revision: "r1".into(),
             generated_at: None,
