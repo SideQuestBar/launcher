@@ -21,7 +21,7 @@ use crate::types::{
     GameStartedPayload, GameStoppedPayload, Launcher, LauncherError, LauncherStatus,
 };
 use std::{
-    io::{BufRead, BufReader},
+    io::{BufRead, BufReader, Read},
     os::unix::process::CommandExt,
     process::{Child, Command, Stdio},
     sync::{
@@ -274,8 +274,23 @@ fn finish_session(
     (gid, elapsed_secs, restart)
 }
 
+/// The longest piece of a game's output handed on as one line.
+const MAX_LINE_BYTES: usize = 4096;
+
+/// Where the text starts and ends that a terminal shows of `line`: what follows
+/// a carriage return replaces what was there.
+fn shown(line: &[u8]) -> (usize, usize) {
+    let end = line
+        .iter()
+        .rposition(|b| *b != b'\r')
+        .map_or(0, |at| at + 1);
+    let start = line[..end].iter().rposition(|b| *b == b'\r');
+    (start.map_or(0, |at| at + 1), end)
+}
+
 /// Streams `reader` line by line into `on_line`, decoding with
-/// `String::from_utf8_lossy`.
+/// `String::from_utf8_lossy`. Never holds more than [`MAX_LINE_BYTES`]: a game
+/// may rewrite one status line for hours, or write no newline at all.
 ///
 /// `BufRead::lines()` yields `Err(InvalidData)` for a line that isn't valid
 /// UTF-8, and the `map_while(Result::ok)` this replaced ended the iterator
@@ -284,26 +299,29 @@ fn finish_session(
 /// is to terminate the process. One Latin-1 or binary log line was enough to
 /// kill a running game mid-session. Lossy decoding keeps the pipe drained
 /// until real EOF.
-fn drain_lines<R: std::io::Read>(reader: R, mut on_line: impl FnMut(String)) {
+fn drain_lines<R: Read>(reader: R, mut on_line: impl FnMut(String)) {
     let mut reader = BufReader::new(reader);
-    let mut buf = Vec::new();
+    let mut line = Vec::new();
     loop {
-        buf.clear();
-        match reader.read_until(b'\n', &mut buf) {
-            Ok(0) => return,
-            Ok(_) => {
-                if buf.last() == Some(&b'\n') {
-                    buf.pop();
-                    if buf.last() == Some(&b'\r') {
-                        buf.pop();
-                    }
-                }
-                on_line(String::from_utf8_lossy(&buf).into_owned());
-            }
+        let room = (MAX_LINE_BYTES - line.len()) as u64;
+        let ended = match reader.by_ref().take(room).read_until(b'\n', &mut line) {
+            Ok(0) if line.is_empty() => return,
+            Ok(0) => true,
+            Ok(_) => line.last() == Some(&b'\n'),
             Err(e) => {
                 log::debug!("game output reader stopped: {e}");
                 return;
             }
+        };
+        if line.last() == Some(&b'\n') {
+            line.pop();
+        }
+        let (start, end) = shown(&line);
+        if ended || start == 0 {
+            on_line(String::from_utf8_lossy(&line[start..end]).into_owned());
+            line.clear();
+        } else {
+            line.drain(..start);
         }
     }
 }
@@ -1515,6 +1533,34 @@ mod tests {
         let mut lines = Vec::new();
         drain_lines(&b"windows\r\nunix\ntail-no-newline"[..], |l| lines.push(l));
         assert_eq!(lines, vec!["windows", "unix", "tail-no-newline"]);
+    }
+
+    // A game that rewrote its status line 60 times a second cost the launcher
+    // 20 MB of memory an hour.
+    #[test]
+    fn drain_lines_keeps_what_a_terminal_shows_of_a_rewritten_line() {
+        let lines = |output: &str| {
+            let mut lines = Vec::new();
+            drain_lines(output.as_bytes(), |l| lines.push(l));
+            lines
+        };
+        assert_eq!(lines("10 %\r100 %\ndone\r\n"), ["100 %", "done"]);
+        // Text written with `\r\n` in Windows' text mode.
+        assert_eq!(lines("one\r\r\n\r\ntwo"), ["one", "", "two"]);
+
+        let status = "x".repeat(99);
+        let hours = format!("{status}\r").repeat(MAX_LINE_BYTES);
+        assert_eq!(lines(&hours), [status.as_str()]);
+        assert_eq!(lines(&format!("{hours}crash\n")), ["crash"]);
+    }
+
+    #[test]
+    fn drain_lines_hands_over_an_endless_line_in_parts() {
+        let output = "0123456789".repeat(MAX_LINE_BYTES / 4);
+        let mut lines = Vec::new();
+        drain_lines(output.as_bytes(), |l| lines.push(l));
+        assert!(lines.iter().all(|l| l.len() <= MAX_LINE_BYTES));
+        assert_eq!(lines.concat(), output);
     }
 
     // The `xdg-open` child used to be dropped without a `wait()`, leaving a
