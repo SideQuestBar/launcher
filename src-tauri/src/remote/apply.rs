@@ -24,7 +24,9 @@
 //! journal and the trash are removed.
 //!
 //! Packages not listed in the previous `applied.json` are never touched,
-//! except for a folder without a manifest that a repair completes.
+//! except for a folder without a manifest that a repair completes. And nothing
+//! is while one of them still holds the save files of a game that was cut off
+//! ([`super::saves::files_in_package`]): what the game wrote is nowhere else.
 
 use super::model::{
     io_err, now_iso, read_json, remove_dir_all_if_exists, remove_file_durable, sanitize_rel_path,
@@ -32,6 +34,7 @@ use super::model::{
     StagedDeployment,
 };
 use super::repair;
+use super::saves::files_in_package;
 use std::collections::HashSet;
 use std::path::Path;
 
@@ -46,6 +49,9 @@ pub struct ApplyResult {
     /// Problem that stopped a staged deployment from being applied, or one of
     /// its packages from being repaired.
     pub error: Option<String>,
+    /// Nothing was touched, because a package it replaces, repairs or removes
+    /// still holds the save files of a game that was cut off.
+    pub waiting: bool,
 }
 
 /// Applies `staged.json` (or finishes an interrupted apply). Never fails:
@@ -72,6 +78,7 @@ pub fn apply_pending(paths: &RemotePaths) -> ApplyResult {
         }
     };
     let journal = match journal {
+        Some(j) if holds_save_files(paths, &j) => return waiting(applied),
         Some(j) => {
             log::warn!(
                 "remote: finishing the interrupted apply of revision {}",
@@ -87,6 +94,7 @@ pub fn apply_pending(paths: &RemotePaths) -> ApplyResult {
                         applied,
                         newly_applied: None,
                         error: None,
+                        waiting: false,
                     }
                 }
                 Err(e) => {
@@ -95,6 +103,7 @@ pub fn apply_pending(paths: &RemotePaths) -> ApplyResult {
                         applied,
                         newly_applied: None,
                         error: Some(e),
+                        waiting: false,
                     };
                 }
             };
@@ -109,14 +118,19 @@ pub fn apply_pending(paths: &RemotePaths) -> ApplyResult {
                     applied,
                     newly_applied: None,
                     error: Some(format!("staged deployment incomplete: {e}")),
+                    waiting: false,
                 };
             }
             let journal = plan(paths, applied.as_ref(), staged);
+            if holds_save_files(paths, &journal) {
+                return waiting(applied);
+            }
             if let Err(e) = write_json_atomic(&paths.journal_json(), &journal) {
                 return ApplyResult {
                     applied,
                     newly_applied: None,
                     error: Some(format!("cannot write the apply journal: {e}")),
+                    waiting: false,
                 };
             }
             journal
@@ -137,6 +151,7 @@ pub fn apply_pending(paths: &RemotePaths) -> ApplyResult {
                 newly_applied: Some(now.revision.clone()),
                 applied: Some(now),
                 error,
+                waiting: false,
             }
         }
         Err(e) => {
@@ -146,8 +161,27 @@ pub fn apply_pending(paths: &RemotePaths) -> ApplyResult {
                 applied,
                 newly_applied: None,
                 error: Some(format!("apply failed: {e}")),
+                waiting: false,
             }
         }
+    }
+}
+
+fn holds_save_files(paths: &RemotePaths, journal: &ApplyJournal) -> bool {
+    // Repaired ones too: a shipped file put back among the save files would be
+    // taken for one of them.
+    let mut touched = [&journal.replace, &journal.repair, &journal.remove]
+        .into_iter()
+        .flatten();
+    touched.any(|id| files_in_package(paths, id))
+}
+
+fn waiting(applied: Option<AppliedDeployment>) -> ApplyResult {
+    ApplyResult {
+        applied,
+        newly_applied: None,
+        error: None,
+        waiting: true,
     }
 }
 
@@ -571,6 +605,107 @@ mod tests {
             b"a2"
         );
         assert!(!p.journal_json().exists());
+    }
+
+    /// The record a launch leaves while a game runs on exchanged save files.
+    fn cut_off_game(p: &RemotePaths, game: &str, root: &Path) {
+        let record = serde_json::json!({
+            "playerId": "u1", "sessionId": "S1", "game": game, "slot": 1,
+            "emulator": "files", "baseline": {},
+            "files": {
+                "root": root.canonicalize().unwrap(), "rules": ["*.sav"],
+                "offLimits": { "folders": [], "package": "", "files": [] },
+                "phase": "mounted",
+            },
+        });
+        write_json_atomic(&p.mounted_save(), &record).unwrap();
+    }
+
+    // The files are only in the old package: replacing it first loses what
+    // the player just did.
+    #[test]
+    fn a_package_waits_until_the_save_files_of_a_game_cut_off_in_it_are_out() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let p = paths(&dir);
+        let r1 = FakeSource::new(
+            "r1",
+            &[
+                ("neon", &[("manifest.yaml", b"n1", 0o644)]),
+                ("old", &[("manifest.yaml", b"o1", 0o644)]),
+            ],
+        );
+        stage(&r1, &p);
+        apply_pending(&p);
+        let saves = p.live_pkg("neon").join("build/Saves");
+        write(&saves.join("slot1.sav"), b"progress");
+        cut_off_game(&p, "neon", &saves);
+
+        // A new version, then the end of the game: both keep.
+        let neon2: &[(&str, &[u8], u32)] = &[("manifest.yaml", b"n2", 0o644)];
+        for next in [
+            FakeSource::new("r2", &[("neon", neon2)]),
+            FakeSource::new("r3", &[]),
+        ] {
+            stage(&next, &p);
+            let res = apply_pending(&p);
+            assert!(res.waiting);
+            assert_eq!((res.newly_applied, res.error), (None, None));
+            assert_eq!(res.applied.unwrap().revision, "r1");
+            assert_eq!(live_ids(&p), vec!["neon", "old"]);
+            assert_eq!(std::fs::read(saves.join("slot1.sav")).unwrap(), b"progress");
+            assert!(p.staged_json().exists() && !p.journal_json().exists());
+        }
+
+        // The same with an apply that was cut off itself.
+        let applied: AppliedDeployment = read_json(&p.applied_json()).unwrap().unwrap();
+        let staged: StagedDeployment = read_json(&p.staged_json()).unwrap().unwrap();
+        write_json_atomic(&p.journal_json(), &plan(&p, Some(&applied), staged)).unwrap();
+        assert!(apply_pending(&p).waiting);
+        assert_eq!(live_ids(&p), vec!["neon", "old"]);
+
+        // A record nobody can read might be about any package.
+        std::fs::write(p.mounted_save(), b"{ half a rec").unwrap();
+        assert!(apply_pending(&p).waiting);
+
+        std::fs::remove_file(p.mounted_save()).unwrap();
+        let res = apply_pending(&p);
+        assert!(!res.waiting);
+        assert_eq!(res.newly_applied.as_deref(), Some("r3"));
+        assert!(live_ids(&p).is_empty());
+    }
+
+    #[test]
+    fn save_files_somewhere_else_hold_no_package_back() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let p = paths(&dir);
+        let r1 = FakeSource::new(
+            "r1",
+            &[
+                ("neon", &[("manifest.yaml", b"n1", 0o644)]),
+                ("other", &[("manifest.yaml", b"o1", 0o644)]),
+            ],
+        );
+        stage(&r1, &p);
+        apply_pending(&p);
+        let revision = |r: &str| {
+            let other: &[(&str, &[u8], u32)] = &[("manifest.yaml", r.as_bytes(), 0o644)];
+            let mut src = FakeSource::new(r, &[("other", other)]);
+            src.dep.games.push(r1.dep.package("neon").unwrap().clone());
+            stage(&src, &p);
+            apply_pending(&p).newly_applied
+        };
+
+        // In a package this deployment leaves as it is.
+        let saves = p.live_pkg("neon").join("Saves");
+        std::fs::create_dir_all(&saves).unwrap();
+        cut_off_game(&p, "neon", &saves);
+        assert_eq!(revision("r2").as_deref(), Some("r2"));
+
+        // Outside the games folder.
+        let home = dir.path().join("home/Other");
+        std::fs::create_dir_all(&home).unwrap();
+        cut_off_game(&p, "other", &home);
+        assert_eq!(revision("r3").as_deref(), Some("r3"));
     }
 
     #[test]

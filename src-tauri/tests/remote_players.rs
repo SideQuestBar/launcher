@@ -10,6 +10,7 @@ use sidequest_launcher_lib::remote::model::RemotePaths;
 use sidequest_launcher_lib::remote::player::{PlayerEvent, Players};
 use sidequest_launcher_lib::remote::saves::{FileSource, FileTarget, SaveKind, Saves};
 use sidequest_launcher_lib::remote::uploads::Uploads;
+use sidequest_launcher_lib::remote::{apply, boot};
 use sidequest_launcher_lib::save_files::OffLimits;
 use sidequest_launcher_lib::{Launcher, LauncherError};
 use std::collections::HashMap;
@@ -1155,6 +1156,181 @@ fn an_interrupted_exchange_is_taken_back_at_the_next_start() {
         }
         assert_eq!(platform.lock().unwrap().saves_put.len(), uploads, "{phase}");
     }
+}
+
+/// `neon` at `revision` as the platform deploys it: a manifest, no saves.
+fn neon_package(revision: &str) -> serde_json::Value {
+    serde_json::json!([{
+        "id": "neon", "version": revision,
+        "files": [{ "path": "manifest.yaml", "sha256": sha(revision.as_bytes()), "size": revision.len() }],
+    }])
+}
+
+/// The record of player u1's game, cut off while its save was in `root`.
+fn cut_off_in(appdata: &Path, root: &Path) {
+    let target = neon_target(appdata, root);
+    write_json(
+        &appdata.join("remote/mounted-save.json"),
+        serde_json::json!({
+            "playerId": "u1", "sessionId": "S1", "game": "neon", "slot": 1,
+            "emulator": "files",
+            "baseline": { "Saves/slot1.sav": [sha(b"ada 1"), 5] },
+            "files": {
+                "root": root, "rules": target.rules,
+                "offLimits": target.off_limits, "phase": "mounted",
+            },
+        }),
+    );
+}
+
+// The package folder holds what the game wrote. An update that waited for the
+// game to end must not replace it at the next start before that is collected.
+#[test]
+fn an_update_waits_until_a_game_cut_off_in_its_package_is_collected() {
+    let (url, platform) = start_platform(cloud_files());
+    let mut saves = std::path::PathBuf::new();
+    let s = station_after(&url, |appdata, _| {
+        let games = appdata.join("games");
+        write_tree(&games.join("neon"), &[("manifest.yaml", "r1")]);
+        write_tree(
+            &games.join(".remote-staging/pkgs/neon"),
+            &[("manifest.yaml", "r2")],
+        );
+        write_json(
+            &appdata.join("remote/applied.json"),
+            serde_json::json!({
+                "revision": "r1", "appliedAt": "t", "categories": [],
+                "games": neon_package("r1"),
+            }),
+        );
+        write_json(
+            &appdata.join("remote/staged.json"),
+            serde_json::json!({
+                "deployment": { "revision": "r2", "games": neon_package("r2") },
+                "stagedAt": "t", "stagedPackages": ["neon"],
+            }),
+        );
+        let root = games.join("neon/build");
+        let cache = appdata.join("remote/players/u1/saves/neon/1");
+        write_tree(&cache, &[("Saves/slot1.sav", "ada 1")]);
+        write_tree(&root, &[("Saves/new.sav", "ada, chapter 2")]);
+        std::os::unix::fs::symlink(cache.join("Saves/slot1.sav"), root.join("Saves/slot1.sav"))
+            .unwrap();
+        write_tree(&appdata.join("remote/guest-saves"), &GUEST[..2]);
+        saves = root.canonicalize().unwrap();
+        cut_off_in(appdata, &saves);
+
+        let cfg = RemoteConfig {
+            enabled: true,
+            url: url.clone(),
+            token: TOKEN.into(),
+            ..RemoteConfig::default()
+        };
+        let booted = boot(&cfg, appdata, &games).unwrap();
+        assert_eq!(booted.applied().unwrap().revision, "r1");
+        assert!(saves.join("Saves/new.sav").exists());
+    });
+    assert_eq!(tree(&saves), pairs(&GUEST[..2]), "the station's are back");
+    wait_for("the upload", || {
+        platform.lock().unwrap().saves_put.len() == 1
+    });
+    assert_eq!(
+        platform.lock().unwrap().files.as_ref().unwrap().1,
+        pairs(&[
+            ("Saves/new.sav", "ada, chapter 2"),
+            ("Saves/slot1.sav", "ada 1"),
+        ])
+    );
+
+    let paths = RemotePaths::new(&s.appdata, &s.appdata.join("games"));
+    assert_eq!(
+        apply::apply_pending(&paths).newly_applied.as_deref(),
+        Some("r2")
+    );
+    let manifest = s.appdata.join("games/neon/manifest.yaml");
+    assert_eq!(std::fs::read_to_string(manifest).unwrap(), "r2");
+}
+
+// Older launchers replaced the package first: its save folder is gone, and
+// they refused every launch from then on.
+#[test]
+fn a_station_whose_save_folder_is_gone_recovers_at_the_next_start() {
+    for installed in [true, false] {
+        let (url, platform) = start_platform(cloud_files());
+        let s = station_after(&url, |appdata, _| {
+            let games = appdata.join("games");
+            std::fs::create_dir_all(&games).unwrap();
+            if installed {
+                write_tree(&games.join("neon"), &[("manifest.yaml", "r2")]);
+            }
+            let cache = appdata.join("remote/players/u1/saves/neon/1");
+            write_tree(&cache, &[("Saves/slot1.sav", "ada further")]);
+            write_tree(&appdata.join("remote/guest-saves"), &GUEST[..2]);
+            cut_off_in(appdata, &games.canonicalize().unwrap().join("neon/build"));
+        });
+        assert!(!s.appdata.join("remote/mounted-save.json").exists());
+        s.players.saves().settle().unwrap();
+        let cache = s.appdata.join("remote/players/u1/saves/neon/1");
+        assert_eq!(tree(&cache), pairs(&[("Saves/slot1.sav", "ada further")]));
+
+        let neon = s.appdata.join("games/neon");
+        if installed {
+            assert_eq!(tree(&neon.join("build")), pairs(&GUEST[..2]));
+        } else {
+            // A folder made for them would pass for a game installed by hand.
+            assert!(!neon.exists());
+            let kept = std::fs::read_dir(s.appdata.join("remote"))
+                .unwrap()
+                .flatten()
+                .find(|e| e.file_name().to_string_lossy().starts_with("guest-saves"))
+                .expect("the station's files are kept");
+            assert_eq!(tree(&kept.path()), pairs(&GUEST[..2]));
+        }
+        std::thread::sleep(Duration::from_millis(150));
+        assert!(
+            platform.lock().unwrap().saves_put.is_empty(),
+            "never an empty save in place of theirs"
+        );
+
+        // And the player goes on with what they had.
+        let root = game_folder(&s.appdata.join(".."));
+        sign_in(&s);
+        s.players
+            .prepare_files("neon", neon_target(&s.appdata, &root), FileSource::Own)
+            .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(root.join("Saves/slot1.sav")).unwrap(),
+            "ada further"
+        );
+    }
+}
+
+#[test]
+fn a_game_that_deletes_its_save_folder_costs_nobody_their_save() {
+    let (url, platform) = start_platform(cloud_files());
+    let s = station(&url);
+    let root = game_folder(&s.appdata.join(".."));
+    let target = || neon_target(&s.appdata, &root);
+    sign_in(&s);
+    s.players
+        .prepare_files("neon", target(), FileSource::Own)
+        .unwrap();
+    std::fs::remove_dir_all(&root).unwrap();
+    s.players.session_ended("neon");
+    s.players.saves().settle().unwrap();
+    assert_eq!(tree(&root), pairs(&GUEST[..2]), "the station's are back");
+
+    s.players
+        .prepare_files("neon", target(), FileSource::Own)
+        .unwrap();
+    assert_eq!(
+        tree(&root),
+        pairs(&[
+            ("Saves/deep/a/b.dat", "ada b"),
+            ("Saves/slot1.sav", "ada 1"),
+        ])
+    );
+    assert!(platform.lock().unwrap().saves_put.is_empty());
 }
 
 #[test]

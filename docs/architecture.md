@@ -83,8 +83,10 @@ config/mod.rs    load config.yaml (launcher settings + categories)
   ↓
 remote/          only with remote.enabled: apply a staged deployment
                  (swap games/<id> folders, or put back missing files in a
-                 damaged one, journaled), and use the applied
-                 deployment's categories instead of config.yaml's
+                 damaged one, journaled) - later, from the remote thread, if a
+                 package still holds the save files of a game that was cut
+                 off - and use the applied deployment's categories instead of
+                 config.yaml's
   ↓
 games.rs         scan games/<id>/manifest.yaml next to the config,
                  auto-detect cover/background/logo/screenshots/launch

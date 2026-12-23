@@ -484,6 +484,25 @@ fn a_game_cut_off_by_a_crash_is_collected_at_the_next_start() {
     );
 }
 
+// An empty save would become everybody's, on every station.
+#[test]
+fn a_save_folder_that_is_gone_does_not_empty_the_common_save() {
+    let (url, platform) = start_platform(Platform {
+        version: 4,
+        files: Some(pairs(&[("Saves/slot1.sav", "chapter 9")])),
+        ..Platform::default()
+    });
+    let a = Station::new(Some(&url));
+    let sa = a.start();
+    a.launch(&sa);
+    std::fs::remove_dir_all(&a.root).unwrap();
+    sa.finish("neon");
+    assert_eq!(tree(&a.root), pairs(&GUEST[..1]));
+    assert_eq!(a.starts_on(&sa), "chapter 9");
+    std::thread::sleep(Duration::from_millis(150));
+    assert!(platform.lock().unwrap().puts.is_empty());
+}
+
 #[test]
 fn an_upload_the_platform_can_never_take_is_dropped() {
     let (url, platform) = start_platform(Platform {

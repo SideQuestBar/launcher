@@ -366,6 +366,30 @@ struct FileMount {
     phase: Phase,
 }
 
+/// Whether the save files of a game that was cut off, or couldn't be taken
+/// back when it ended, are still in `games/<id>`. The package has to stay
+/// until [`Saves::recover`] or [`Saves::settle`] took them out.
+pub(super) fn files_in_package(paths: &RemotePaths, id: &str) -> bool {
+    let active: ActiveSave = match read_json(&paths.mounted_save()) {
+        Ok(Some(active)) => active,
+        Ok(None) => return false,
+        // Could be any package. `recover` drops such a record.
+        Err(_) => return true,
+    };
+    let package = package_dir(paths, id);
+    active.game == id
+        && active
+            .files
+            .is_some_and(|m| m.root.starts_with(&package) || package.starts_with(&m.root))
+}
+
+/// `games/<id>` as a mount's `root` (without links) begins inside it, whether
+/// the package is there or not.
+fn package_dir(paths: &RemotePaths, id: &str) -> PathBuf {
+    let games = paths.games.canonicalize();
+    games.unwrap_or_else(|_| paths.games.clone()).join(id)
+}
+
 /// Where a game keeps its save files on this station, for one launch.
 ///
 /// With [`FileSource::New`] and [`FileSource::Preset`] also used without a
@@ -872,7 +896,8 @@ impl Saves {
             Some(dir) => snapshot_tree(dir).map_err(|e| format!("{}: {e}", dir.display()))?,
             None => Snapshot::new(),
         };
-        self.set_orphans_aside();
+        // Left by a mount whose record was lost.
+        self.set_stash_aside("without a record of their game")?;
         std::fs::create_dir_all(&target.root).map_err(io_err("cannot create", &target.root))?;
         let root = target
             .root
@@ -964,20 +989,34 @@ impl Saves {
         Ok(())
     }
 
-    /// Station files in the stash that no record says where to put back
-    /// (the record was lost): kept for the operator.
-    fn set_orphans_aside(&self) {
+    /// Station files in the stash that have no place to go back to: kept for
+    /// the operator.
+    fn set_stash_aside(&self, why: &str) -> Result<(), String> {
         let stash = self.paths.guest_saves_dir();
         if save_files::list_tree(&stash).is_ok_and(|files| files.is_empty()) {
-            return;
+            return Ok(());
         }
         let aside = stash.with_file_name(format!("guest-saves.lost-{}", uuid::Uuid::new_v4()));
-        match std::fs::rename(&stash, &aside) {
-            Ok(()) => log::error!(
-                "remote: found save files of this station without a record of their game - kept in {}",
-                aside.display()
-            ),
-            Err(e) => log::warn!("remote: cannot move {}: {e}", stash.display()),
+        std::fs::rename(&stash, &aside).map_err(io_err("cannot move", &stash))?;
+        log::error!(
+            "remote: found save files of this station {why} - kept in {}",
+            aside.display()
+        );
+        Ok(())
+    }
+
+    /// Whether the station's files can go back into the save folder `root` of
+    /// `game`, which is made for them if need be. Not when a file has its name
+    /// by now, and not when its package is gone: the folder would pass for a
+    /// game installed by hand.
+    fn takes_files_back(&self, game: &str, root: &Path) -> bool {
+        match std::fs::metadata(root) {
+            Ok(m) => m.is_dir(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotADirectory => false,
+            Err(_) => {
+                let package = package_dir(&self.paths, game);
+                !root.starts_with(&package) || package.is_dir()
+            }
         }
     }
 
@@ -1008,9 +1047,24 @@ impl Saves {
             return Ok(());
         };
         let matcher = Matcher::parse(&mount.rules)?;
+        // A game may delete its own save folder, and it goes with the package.
+        // That is no empty save: the copy stays as it is.
+        let there = match std::fs::metadata(&mount.root) {
+            Ok(m) => m.is_dir(),
+            Err(e) => !matches!(
+                e.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ),
+        };
         let mut phase = mount.phase;
         if phase == Phase::Mounted {
-            if let Some(key) = active.common.clone() {
+            if !there {
+                log::warn!(
+                    "remote: '{}' has no save folder any more ({}) - nothing to collect",
+                    active.game,
+                    mount.root.display()
+                );
+            } else if let Some(key) = active.common.clone() {
                 self.collect_common(active, &key, &mount, &matcher, recovered)?;
             } else if !active.player_id.is_empty() {
                 self.collect_files(active, &mount, &matcher, recovered)?;
@@ -1019,12 +1073,18 @@ impl Saves {
             self.set_phase(active, phase)?;
         }
         if matches!(phase, Phase::Filling | Phase::Clearing) {
-            self.remove_links(&mount.root, &matcher, &mount.off_limits)?;
-            for rel in save_files::scan(&mount.root, &matcher, &mount.off_limits)? {
-                let path = mount.root.join(&rel);
-                std::fs::remove_file(&path).map_err(io_err("cannot remove", &path))?;
+            if there {
+                self.remove_links(&mount.root, &matcher, &mount.off_limits)?;
+                for rel in save_files::scan(&mount.root, &matcher, &mount.off_limits)? {
+                    let path = mount.root.join(&rel);
+                    std::fs::remove_file(&path).map_err(io_err("cannot remove", &path))?;
+                }
             }
             self.set_phase(active, Phase::Returning)?;
+        }
+        if !self.takes_files_back(&active.game, &mount.root) {
+            let why = format!("whose place is gone ({})", mount.root.display());
+            return self.set_stash_aside(&why);
         }
         let stash = self.paths.guest_saves_dir();
         for rel in save_files::list_tree(&stash)? {

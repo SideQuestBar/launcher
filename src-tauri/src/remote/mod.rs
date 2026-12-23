@@ -118,7 +118,9 @@ fn validate_config(cfg: &RemoteConfig) -> Result<(), String> {
 
 /// Boot-time step, called before the game library loads. Returns `None` -
 /// having read or written nothing - when remote management is disabled or
-/// misconfigured.
+/// misconfigured. A deployment that would replace a package with a cut-off
+/// game's save files in it is left to the remote thread, which starts after
+/// they are recovered.
 pub fn boot(cfg: &RemoteConfig, app_data_dir: &Path, games_dir: &Path) -> Option<RemoteBoot> {
     if !cfg.enabled {
         return None;
@@ -978,9 +980,10 @@ impl Worker {
     }
 
     /// Applies a staged deployment (or finishes an interrupted apply) and
-    /// reloads the library - unless a game is being played, in which case
-    /// [`Self::run`] tries again every [`APPLY_RETRY`]. Returns whether
-    /// anything was applied or failed (the status report changed).
+    /// reloads the library - unless a game is being played (or left save files
+    /// in a package), in which case [`Self::run`] tries again every
+    /// [`APPLY_RETRY`]. Returns whether anything was applied or failed (the
+    /// status report changed).
     fn apply_staged(&mut self) -> bool {
         if !self.paths.staged_json().exists() && !self.paths.journal_json().exists() {
             self.apply_waiting = false;
@@ -991,12 +994,18 @@ impl Worker {
         (self.packages_idle)(&mut || {
             let _hold = library.hold();
             let applied = apply::apply_pending(paths);
+            if applied.waiting {
+                return;
+            }
             library.set_deployment(applied.applied.as_ref().map(deployment));
             result = Some(applied);
         });
         let Some(result) = result else {
             if !self.apply_waiting {
-                log::info!("remote: a staged deployment waits for the game being played to end");
+                log::info!(
+                    "remote: a staged deployment waits for the game being played to end, or for \
+                     its save files to be put away"
+                );
             }
             self.apply_waiting = true;
             return false;
@@ -1414,6 +1423,37 @@ mod tests {
         assert!(worker.report.games[0].managed);
 
         assert!(!worker.apply_staged(), "nothing left to apply");
+    }
+
+    #[test]
+    fn a_staged_deployment_waits_for_save_files_still_in_a_package() {
+        use sync::tests::{paths, FakeSource};
+        let dir = tempfile::TempDir::new().unwrap();
+        let p = paths(&dir);
+        let src = FakeSource::new("r1", &[("neon", &[("manifest.yaml", b"n1", 0o644)])]);
+        sync::sync(&src, &p, None, &mut |_, _| {}).unwrap();
+        let root = p.games.canonicalize().unwrap().join("neon/Saves");
+        let record = serde_json::json!({
+            "playerId": "", "sessionId": "", "game": "neon", "slot": 1,
+            "emulator": "files", "baseline": {},
+            "files": {
+                "root": root, "rules": ["*.sav"],
+                "offLimits": { "folders": [], "package": "", "files": [] },
+                "phase": "mounted",
+            },
+        });
+        model::write_json_atomic(&p.mounted_save(), &record).unwrap();
+        let library = LibraryStore::load(&p.games, vec![], None);
+        let idle = Arc::new(AtomicBool::new(true));
+        let mut worker = idle_worker(p.clone(), library, idle);
+
+        assert!(!worker.apply_staged());
+        assert!(worker.apply_waiting, "it looks again");
+        assert!(!p.live_pkg("neon").exists());
+
+        std::fs::remove_file(p.mounted_save()).unwrap();
+        assert!(worker.apply_staged());
+        assert_eq!(worker.report.applied_revision.as_deref(), Some("r1"));
     }
 
     fn enabled_cfg() -> RemoteConfig {

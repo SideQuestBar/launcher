@@ -703,10 +703,12 @@ pub fn run() {
                 let packages_idle: remote::PackagesIdle = Box::new(move |change| {
                     idle_process.while_idle(|| {
                         // An exited game's saved files are still being put
-                        // back into its package.
-                        let mounted = idle_handle
-                            .try_state::<AppState>()
-                            .is_some_and(|s| s.saves.is_mounted());
+                        // back into its package. When that failed (a full
+                        // disk), it may work now; if not, the package waits.
+                        let mounted = idle_handle.try_state::<AppState>().is_some_and(|s| {
+                            let _ = s.saves.settle();
+                            s.saves.is_mounted()
+                        });
                         if !mounted {
                             change();
                         }
