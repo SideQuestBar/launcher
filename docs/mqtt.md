@@ -156,9 +156,9 @@ Send the payload directly to a dedicated per-command topic:
 | `<prefix>/<machine_id>/cmd/open_url` | `<url>` (plain string) or `{"url":"…"}` | Show a web page full screen over the launcher, in Firefox's kiosk mode (a profile of its own under the app data directory; `firefox` must be on `$PATH`). Only `http` / `https` URLs. The launcher is locked while the page is up (`locked` turns `ON`, and back `OFF` when the page closes unless it was locked before) so controllers can't drive the carousel behind it, and the page is kept in the foreground. A new URL replaces the page. Refused while a game is running |
 | `<prefix>/<machine_id>/cmd/close_url` | (ignored) | Close the page opened with `open_url` and bring the launcher back. Acks `ok=true` / `no page was open` when there is none |
 | `<prefix>/<machine_id>/cmd/quit` | (ignored) | Close the launcher and leave the desktop, for maintenance on the machine (gated by `allow_system_actions`). A running game and an open page are closed first. Nothing restarts the launcher afterwards - it comes back at the next login or reboot, or when somebody starts it - and it can't be reached over MQTT meanwhile |
-| `<prefix>/<machine_id>/cmd/restart` | (ignored) | Restart the launcher process (gated by `allow_system_actions`) |
-| `<prefix>/<machine_id>/cmd/reboot` | (ignored) | Reboot the machine (gated by `allow_system_actions`) |
-| `<prefix>/<machine_id>/cmd/shutdown` | (ignored) | Power off the machine (gated by `allow_system_actions`) |
+| `<prefix>/<machine_id>/cmd/restart` | (ignored) | Restart the launcher process (gated by `allow_system_actions`). A running game and an open page are closed first; the restart waits until the game's saves are collected and its session is recorded, for 10 seconds at most, and no other game starts meanwhile |
+| `<prefix>/<machine_id>/cmd/reboot` | (ignored) | Reboot the machine (gated by `allow_system_actions`). Closes a running game and an open page first, like `restart` |
+| `<prefix>/<machine_id>/cmd/shutdown` | (ignored) | Power off the machine (gated by `allow_system_actions`). Closes a running game and an open page first, like `restart` |
 
 Per-command topics map cleanly to Home Assistant `button` / `switch` / `select` entities - each entity's `command_topic` is a single fixed topic with a fixed (or templatable) payload.
 

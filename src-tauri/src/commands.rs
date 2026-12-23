@@ -651,15 +651,13 @@ pub async fn system_restart(state: State<'_, AppState>) -> Result<(), LauncherEr
     Ok(())
 }
 
-/// Restart the launcher process itself (in-process Tauri restart). This is
-/// distinct from `system_restart`, which reboots the whole machine.
+/// Restart the launcher process itself (in-process Tauri restart), a moment
+/// later. This is distinct from `system_restart`, which reboots the whole
+/// machine. See [`system_shutdown`] for the effects routing.
 #[tauri::command]
-#[allow(unreachable_code)]
-pub async fn restart_launcher(app_handle: tauri::AppHandle) -> Result<(), LauncherError> {
+pub async fn restart_launcher(state: State<'_, AppState>) -> Result<(), LauncherError> {
     log::info!("restart_launcher requested");
-    // `AppHandle::restart()` returns `!` in Tauri 2; the trailing `Ok(())`
-    // keeps the function signature legitimate even though it's never reached.
-    app_handle.restart();
+    state.effects.restart_launcher();
     Ok(())
 }
 

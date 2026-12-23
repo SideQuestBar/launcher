@@ -32,7 +32,7 @@ use std::{
 };
 use tauri::Emitter;
 
-use crate::util::{lock_or_recover, sanitize_child_env};
+use crate::util::{lock_or_recover, sanitize_child_env, wait_until};
 
 /// Interval between playtime checkpoints. Bounds how much of a session a hard
 /// power cut on a cabinet can destroy (the failure mode `PlaytimeStore`'s
@@ -178,20 +178,6 @@ fn take_restart(handles: &SessionHandles) -> Option<LaunchRequest> {
 /// closed game. Longer than the SIGTERM grace period, after which the rest is
 /// killed.
 const EXIT_WAIT: Duration = Duration::from_secs(10);
-
-/// Polls `gone` until it holds or `timeout` is over; whether it did.
-fn wait_until(gone: impl Fn() -> bool, timeout: Duration) -> bool {
-    let deadline = Instant::now() + timeout;
-    loop {
-        if gone() {
-            return true;
-        }
-        if Instant::now() >= deadline {
-            return false;
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    }
-}
 
 /// The very end of a session: back to the launcher, or, for `restart`, the
 /// game once more. `gone` tells that no process of the ended session is left:

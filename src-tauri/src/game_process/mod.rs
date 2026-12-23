@@ -101,6 +101,8 @@ pub struct GameProcessManager {
     /// is up again (or failed to start): no other launch and no package
     /// change gets in between.
     pub(super) restarting: Arc<AtomicBool>,
+    /// The launcher itself is about to end, see [`Self::refuse_launches`].
+    leaving: AtomicBool,
     /// Held for a whole launch, see [`Self::launch_exclusive`].
     launch_lock: Mutex<()>,
     /// Held while game packages change on disk ([`Self::while_idle`]); a
@@ -126,6 +128,7 @@ impl GameProcessManager {
             playtime,
             session_launch: Arc::new(Mutex::new(None)),
             restarting: Arc::new(AtomicBool::new(false)),
+            leaving: AtomicBool::new(false),
             launch_lock: Mutex::new(()),
             packages_lock: Mutex::new(()),
         }
@@ -216,8 +219,14 @@ impl GameProcessManager {
         result
     }
 
+    /// From here on no game starts: the launcher is about to end, and the game
+    /// would run on out of its reach.
+    pub fn refuse_launches(&self) {
+        self.leaving.store(true, Ordering::SeqCst);
+    }
+
     fn unless_stopped(&self) -> Result<(), LauncherError> {
-        if self.stop_requested.load(Ordering::SeqCst) {
+        if self.stop_requested.load(Ordering::SeqCst) || self.leaving.load(Ordering::SeqCst) {
             return Err(LauncherError::Cancelled);
         }
         Ok(())

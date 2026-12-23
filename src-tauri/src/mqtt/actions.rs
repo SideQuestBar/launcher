@@ -211,19 +211,7 @@ pub(super) fn dispatch_action(
     };
 
     match action {
-        "restart" | "reboot" | "shutdown" => {
-            run_system_action(action, cfg.allow_system_actions, effects, &publish_result);
-        }
-        "quit" => {
-            // Leave a clean desktop behind: no game, no page.
-            if cfg.allow_system_actions {
-                if game_process.is_running() {
-                    if let Err(e) = game_process.stop() {
-                        log::warn!("MQTT quit: cannot stop the running game: {e}");
-                    }
-                }
-                crate::browser::close(app_handle, shared);
-            }
+        "restart" | "quit" | "reboot" | "shutdown" => {
             run_system_action(action, cfg.allow_system_actions, effects, &publish_result);
         }
         "open_url" => {
@@ -677,7 +665,7 @@ fn extract_category_id(payload: &[u8], parsed: &Option<Value>) -> Option<String>
     extract_id(payload, parsed, "categoryId")
 }
 
-/// Gate and run one of the three destructive system verbs. Factored out of
+/// Gate and run one of the destructive system verbs. Factored out of
 /// `dispatch_action` (which needs an `AppHandle` and a live MQTT client) so
 /// the verb table is unit-testable with a `RecordingEffects` fake.
 ///

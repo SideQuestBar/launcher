@@ -59,7 +59,7 @@ const MAX_RESTARTS: usize = 3;
 const RESTART_WINDOW: Duration = Duration::from_secs(30 * 60);
 /// How long the regular restart gets before the process is replaced by force
 /// (it goes through the main thread, which may be what is stuck).
-const RESTART_TIMEOUT: Duration = Duration::from_secs(15);
+const RESTART_TIMEOUT: Duration = crate::effects::WIND_DOWN.saturating_add(Duration::from_secs(15));
 const MEMORY_LOG_EVERY: Duration = Duration::from_secs(30 * 60);
 /// Open files of the web process from which it is replaced at the next
 /// occasion. A healthy one has 60 to 160.

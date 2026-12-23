@@ -23,6 +23,20 @@ pub fn lock_or_recover<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     })
 }
 
+/// Polls `done` until it holds or `timeout` is over; whether it did.
+pub fn wait_until(done: impl Fn() -> bool, timeout: Duration) -> bool {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if done() {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
 fn kill_raw(target: i32, sig: i32) -> std::io::Result<()> {
     // SAFETY: kill(2) has no memory-safety preconditions; any pid/sig
     // combination is valid to *call*, errors come back via errno.
