@@ -43,6 +43,12 @@ const AVAILABILITY_OFFLINE: &str = "offline";
 /// that empties the queue afterwards.
 const REQUEST_CHANNEL_CAP: usize = 256;
 
+/// Largest packet in either direction. rumqttc's 10 KiB are too little for
+/// Home Assistant's select with a few hundred games, and an exceeded limit
+/// ends the connection: a large message retained on a command topic would do
+/// so after every reconnect.
+const MAX_PACKET_SIZE: usize = 256 * 1024;
+
 pub(super) use crate::util::lock_or_recover;
 
 /// Map a `0`/`1`/`2` config value to a [`rumqttc::QoS`]. Any other input
@@ -278,6 +284,7 @@ fn mqtt_options(config: &MqttConfig, machine_id: &str, topics: &Topics) -> MqttO
     let client_id = format!("sidelauncher-{}", machine_id);
     let mut options = MqttOptions::new(&client_id, &config.host, config.port);
     options.set_keep_alive(Duration::from_secs(30));
+    options.set_max_packet_size(MAX_PACKET_SIZE, MAX_PACKET_SIZE);
     // LWT: broker auto-publishes "offline" if our connection drops without a clean disconnect.
     options.set_last_will(LastWill::new(
         topics.availability.clone(),
@@ -703,5 +710,22 @@ mod tests {
         broker.wait_for_game("hollow-knight");
         select("celeste");
         broker.wait_for_game("celeste");
+    }
+
+    #[test]
+    fn large_packets_pass_in_both_directions() {
+        let large = "x".repeat(100 * 1024);
+        let broker = FakeBroker::start(false);
+        let (_shared, messages) = connect(broker.port, vec![("ha/select".into(), large.clone())]);
+        broker.wait_for("the large discovery message", |p| match p {
+            Packet::Publish(p) if p.topic == "ha/select" => {
+                assert_eq!(p.payload.len(), large.len());
+                Some(())
+            }
+            _ => None,
+        });
+        broker.send("gs/cab-01/cmd/notify", large.as_bytes());
+        let message = messages.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert_eq!(message.payload.len(), large.len());
     }
 }
