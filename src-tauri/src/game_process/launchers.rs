@@ -371,6 +371,38 @@ fn kill_process_group_members(pgid: u32) -> Vec<u32> {
     targets
 }
 
+/// How soon after its launch the program in the package has to exit to be taken
+/// for one that only starts the real game. What a game that was played for
+/// longer leaves behind are its helpers, and nobody waits for those.
+const HANDOVER: Duration = Duration::from_secs(3 * 60);
+
+/// Whether this is the command line of a Windows program of the game, and not
+/// of one that Wine or Proton runs beside it, nor of a crash reporter (it stays
+/// until somebody clicks, which nobody can at a cabinet).
+fn is_windows_game(cmdline: &[u8]) -> bool {
+    let program = cmdline.split(|b| *b == 0).next().unwrap_or_default();
+    let program = String::from_utf8_lossy(program)
+        .to_lowercase()
+        .replace('/', "\\");
+    let program = program.trim_start_matches(r"\??\");
+    let name = program.rsplit('\\').next().unwrap_or_default();
+    let on_a_drive = program.get(1..3) == Some(r":\");
+    (on_a_drive || name.ends_with(".exe"))
+        && !program.starts_with(r"c:\windows\")
+        && name != "xalia.exe"
+        && !name.contains("crash")
+}
+
+/// A running Windows program of the game that was launched with `tag`.
+fn windows_game(tag: &str) -> Option<u32> {
+    use crate::proc::ProcSource;
+    let is_game = |pid: &u32| {
+        let cmdline = crate::proc::LinuxProcSource.read_cmdline(*pid);
+        cmdline.is_some_and(|cmdline| is_windows_game(&cmdline))
+    };
+    super::tagged_processes(tag).into_iter().find(is_game)
+}
+
 /// Waits for the rest of a launch whose direct child has exited: when that was
 /// a wrapper that forked the real game, members of the pgrp are still alive.
 /// Two early-exit paths:
@@ -379,13 +411,40 @@ fn kill_process_group_members(pgid: u32) -> Vec<u32> {
 ///   * 60 s sanity cap - non-Steam runaways (Wine helper, orphaned daemon)
 ///     shouldn't pin the launcher forever.
 ///
+/// The real game that a Windows program started (the child exited within
+/// [`HANDOVER`], `played` is how long it ran) is waited for without a cap. Wine
+/// has usually moved it out of the pgrp.
+///
 /// Returns the seconds it took.
-fn drain_launch(pgid: u32, tag: &str, stop_requested: &AtomicBool) -> u64 {
+fn drain_launch(handles: &SessionHandles, pgid: u32, tag: &str, played: Duration) -> u64 {
     const PGRP_DRAIN_TIMEOUT_SECS: u64 = 60;
+    let stop_requested = &handles.stop_requested;
     let proc_src = crate::proc::LinuxProcSource;
+    let mut pgrp_alive = crate::proc::process_group_alive(&proc_src, pgid);
+    let mut game_secs: u64 = 0;
+    while let Some(game) = (played < HANDOVER)
+        .then(|| windows_game(tag))
+        .flatten()
+        .filter(|_| !stop_requested.load(Ordering::SeqCst))
+    {
+        if game_secs == 0 {
+            log::info!(
+                "Direct child of pgid {pgid} exited but had started another Windows program (pid {game}) - keeping game state until that exits"
+            );
+        }
+        pgrp_alive = pgrp_alive && crate::proc::process_group_alive(&proc_src, pgid);
+        if !pgrp_alive {
+            // The number is free for reuse: a pause or a stop would hit others.
+            *lock_or_recover(&handles.watched) = None;
+            *lock_or_recover(&handles.process_group) = crate::proc::read_pgid(&proc_src, game);
+        }
+        std::thread::sleep(Duration::from_secs(1));
+        game_secs += 1;
+    }
+
     let mut waited_secs: u64 = 0;
     let mut gave_up = false;
-    while crate::proc::process_group_alive(&proc_src, pgid) {
+    while pgrp_alive && crate::proc::process_group_alive(&proc_src, pgid) {
         if stop_requested.load(Ordering::SeqCst) {
             let killed = kill_process_group_members(pgid);
             log::info!(
@@ -419,7 +478,7 @@ fn drain_launch(pgid: u32, tag: &str, stop_requested: &AtomicBool) -> u64 {
     {
         log::warn!("Processes of the closed game (pgid {pgid}) are still there");
     }
-    waited_secs
+    game_secs + waited_secs
 }
 
 /// Give the compositor a beat to react to the game window disappearing,
@@ -1296,6 +1355,7 @@ impl GameProcessManager {
 
         let handles = SessionHandles::from_manager(self);
         spawn_playtime_checkpointer(handles.clone());
+        let launched = Instant::now();
         let process_arc = Arc::clone(&self.current_process);
         let shared_arc = Arc::clone(&shared);
         let stop_requested_arc = Arc::clone(&self.stop_requested);
@@ -1314,7 +1374,7 @@ impl GameProcessManager {
             let status = taken.as_mut().and_then(|c| c.wait().ok());
             let exit_code = status.and_then(|s| s.code());
 
-            let waited_extra_secs = drain_launch(game_pgid, &tag, &stop_requested_arc);
+            let waited_extra_secs = drain_launch(&handles, game_pgid, &tag, launched.elapsed());
 
             let exit = GameExit::of(
                 status,
@@ -1771,11 +1831,100 @@ mod tests {
 
         // What the stop does; the group is empty already.
         super::super::kill_tagged_processes(&tag);
-        drain_launch(starter.id(), &tag, &AtomicBool::new(true));
+        let handles = test_handles(&dir);
+        handles.stop_requested.store(true, Ordering::SeqCst);
+        drain_launch(&handles, starter.id(), &tag, Duration::from_secs(600));
         let has_saved = saved.exists();
         let _ = game.kill();
         let _ = game.wait();
         assert!(has_saved, "its save would have been collected too early");
+    }
+
+    #[test]
+    fn a_windows_program_of_the_game_is_told_from_wines_own() {
+        let cmdline = |args: &[&str]| args.join("\0").into_bytes();
+        for game in [
+            &[r"Z:\games\Real Game\real.exe", "-windowed"][..],
+            &["real.exe"],
+            &["Z:/games/REAL.EXE"],
+            // An unquoted path, cut at the first space.
+            &[r"Z:\games\Real", r"Game\real"],
+        ] {
+            assert!(is_windows_game(&cmdline(game)), "{game:?}");
+        }
+        for other in [
+            &["/opt/proton/files/bin/wineserver"][..],
+            &[
+                "python3",
+                "/opt/proton/proton",
+                "run",
+                "/games/launcher.exe",
+            ],
+            &[r"C:\windows\system32\services.exe"],
+            &[r"c:\windows\system32\steam.exe", r"Z:\games\launcher.exe"],
+            &[r"\??\C:\windows\system32\conhost.exe", "--headless"],
+            &["C:/Windows/system32/explorer.exe", "/desktop"],
+            &[r"Z:\opt\proton\files\share\xalia\xalia.exe"],
+            // They stay until somebody clicks.
+            &[r"Z:\games\UnityCrashHandler64.exe", "--attach"],
+            &["CrashReportClient.exe"],
+            &[],
+        ] {
+            assert!(!is_windows_game(&cmdline(other)), "{other:?}");
+        }
+    }
+
+    /// What `drain_launch` does when the program of a launch exits after
+    /// `played` and leaves a Windows program behind that runs for 1.5 s: how
+    /// long it takes, and the group the game is found by meanwhile.
+    fn drain_with_a_windows_program(played: Duration) -> (Duration, bool) {
+        let tag = super::super::game_tag_entry();
+        let (name, value) = tag.split_once('=').unwrap();
+        let mut game = Command::new("sh")
+            .arg0(r"Z:\games\real.exe")
+            .args(["-c", "sleep 1.5; :"])
+            .env(name, value)
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let mut starter = Command::new("true").process_group(0).spawn().unwrap();
+        let _ = starter.wait();
+        let dir = tempfile::TempDir::new().unwrap();
+        let handles = test_handles(&dir);
+
+        let (took, found) = std::thread::scope(|scope| {
+            let drain = scope.spawn(|| {
+                let started = Instant::now();
+                drain_launch(&handles, starter.id(), &tag, played);
+                started.elapsed()
+            });
+            let group = Some(game.id());
+            let found = wait_until(
+                || *lock_or_recover(&handles.process_group) == group,
+                Duration::from_secs(1),
+            );
+            (drain.join().unwrap(), found)
+        });
+        let _ = game.kill();
+        let _ = game.wait();
+        (took, found)
+    }
+
+    // The exe in the package started the real game and exited: the session
+    // ended, the launcher came up over the game every 5 s and nothing could
+    // close it.
+    #[test]
+    fn a_windows_game_that_another_program_started_keeps_its_session() {
+        let (took, found) = drain_with_a_windows_program(Duration::from_secs(5));
+        assert!(took >= Duration::from_millis(1400), "{took:?}");
+        assert!(found, "a pause or a stop would go to a group that is gone");
+    }
+
+    // A helper of the game that hangs must not keep the launcher waiting.
+    #[test]
+    fn what_a_windows_game_leaves_behind_does_not_keep_its_session() {
+        let (took, _) = drain_with_a_windows_program(Duration::from_secs(600));
+        assert!(took < Duration::from_millis(500), "{took:?}");
     }
 
     #[test]

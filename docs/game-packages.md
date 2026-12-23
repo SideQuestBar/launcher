@@ -380,6 +380,9 @@ needs a `pcsx2` or `duckstation` option to borrow the disc from (without one it 
 | `extraEnv` | mapping | no | Extra environment variables, e.g. `{ DXVK_HUD: "fps" }`. Only graphics / compatibility variables are honoured: names starting with `DXVK_`, `VKD3D_`, `VK_`, `PROTON_`, `PROTONFIXES_`, `WINE`, `STEAM_`, `MANGOHUD`, `SDL_`, `RADV_`, `MESA_`, `__GL`, `__NV_`, `GAMEMODE` or `GAMESCOPE_`. |
 | `extraArgs` | list of text | no | Arguments passed to the `.exe`. |
 
+Name the game's own `.exe` where you can. One that starts the real game and exits works too, as long
+as it does so within three minutes of the launch; an `.exe` that exits later ends the session.
+
 ### Paths
 
 Every path points at a file **inside your package**, written relative to the package

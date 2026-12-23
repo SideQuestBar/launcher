@@ -247,6 +247,8 @@ launch()
 
 After the direct child exits, the watcher keeps polling the game's process group for up to **60 seconds** before emitting `game_stopped` - wrapper scripts and launchers that re-fork (Wine helpers, mono bootstrappers) would otherwise flip the launcher back to the menu while the actual game is still running. Survivors past the 60 s cap are killed.
 
+A Windows `.exe` that only starts the real game and exits, within 3 minutes of the launch, doesn't end the session: it lasts, without a cap, for as long as a Windows program of the game runs. Programs of the prefix itself (`C:\windows\…`), Proton's Xalia and crash reporters (`*crash*.exe`) don't count. After more than 3 minutes the exit ends the session at once, so that a helper that hangs can't keep the cabinet in a finished game.
+
 Every executable / Proton launch carries a unique `SIDELAUNCHER_GAME=<launcher pid>-<nanos>` environment variable, inherited by everything the game starts. Wine `setsid()`s and double-forks wineserver and the Windows game itself, so they leave both the process group and the process tree; `stop()` (and the 60 s cap) therefore also find processes by that variable in `/proc/<pid>/environ`, send them `SIGTERM` - wineserver writes the prefix's registry on it - and `SIGKILL` whatever still carries it 3 seconds later, from a background thread. The session ends once they are all gone (10 seconds at most). Pausing and resuming reach them the same way, and *Resume* looks for the game's window among them.
 
 ### `pcsx2` / `duckstation`
