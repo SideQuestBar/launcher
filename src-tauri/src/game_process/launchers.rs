@@ -173,9 +173,10 @@ fn take_restart(handles: &SessionHandles) -> Option<LaunchRequest> {
     Some(launch.request)
 }
 
-/// How long a restart waits for what is left of the closed game. Longer than
-/// the SIGTERM grace period, after which the rest is killed.
-const RESTART_WAIT: Duration = Duration::from_secs(10);
+/// How long the end of a session, and a restart, wait for what is left of the
+/// closed game. Longer than the SIGTERM grace period, after which the rest is
+/// killed.
+const EXIT_WAIT: Duration = Duration::from_secs(10);
 
 /// Polls `gone` until it holds or `timeout` is over; whether it did.
 fn wait_until(gone: impl Fn() -> bool, timeout: Duration) -> bool {
@@ -205,7 +206,7 @@ fn after_session(
         refocus_launcher_after_exit(app_handle);
         return;
     };
-    if !wait_until(gone, RESTART_WAIT) {
+    if !wait_until(gone, EXIT_WAIT) {
         log::warn!(
             "restarting '{}' although processes of the closed game are still there",
             request.game_id
@@ -362,6 +363,57 @@ fn kill_process_group_members(pgid: u32) -> Vec<u32> {
     targets
 }
 
+/// Waits for the rest of a launch whose direct child has exited: when that was
+/// a wrapper that forked the real game, members of the pgrp are still alive.
+/// Two early-exit paths:
+///   * `stop()` flipped `stop_requested` - the user clicked Stop and is
+///     waiting on us. SIGKILL the pgrp and bail.
+///   * 60 s sanity cap - non-Steam runaways (Wine helper, orphaned daemon)
+///     shouldn't pin the launcher forever.
+///
+/// Returns the seconds it took.
+fn drain_launch(pgid: u32, tag: &str, stop_requested: &AtomicBool) -> u64 {
+    const PGRP_DRAIN_TIMEOUT_SECS: u64 = 60;
+    let proc_src = crate::proc::LinuxProcSource;
+    let mut waited_secs: u64 = 0;
+    let mut gave_up = false;
+    while crate::proc::process_group_alive(&proc_src, pgid) {
+        if stop_requested.load(Ordering::SeqCst) {
+            let killed = kill_process_group_members(pgid);
+            log::info!(
+                "Pgrp {pgid} drain interrupted by stop request - SIGKILL'd {} member(s): {killed:?}",
+                killed.len()
+            );
+            break;
+        }
+        if waited_secs == 0 {
+            log::info!(
+                "Direct child of pgid {pgid} exited but pgrp still has live members - keeping game state until they exit"
+            );
+        }
+        std::thread::sleep(Duration::from_secs(1));
+        waited_secs += 1;
+        if waited_secs > PGRP_DRAIN_TIMEOUT_SECS {
+            let killed = kill_process_group_members(pgid);
+            super::kill_tagged_processes(tag);
+            log::warn!(
+                "Pgrp {pgid} still alive after {PGRP_DRAIN_TIMEOUT_SECS}s - SIGKILL'd {} member(s) {killed:?} and flipping back to menu",
+                killed.len()
+            );
+            gave_up = true;
+            break;
+        }
+    }
+    // What had left the group was told to end as well: a game that saves then
+    // has to be done before its save is collected.
+    if (gave_up || stop_requested.load(Ordering::SeqCst))
+        && !wait_until(|| super::tagged_processes(tag).is_empty(), EXIT_WAIT)
+    {
+        log::warn!("Processes of the closed game (pgid {pgid}) are still there");
+    }
+    waited_secs
+}
+
 /// Give the compositor a beat to react to the game window disappearing,
 /// then pull focus back to the launcher.
 fn refocus_launcher_after_exit(app_handle: &tauri::AppHandle) {
@@ -440,6 +492,20 @@ fn steam_command(app_id: u64, args: &[String]) -> (&'static str, Vec<String>) {
     let mut argv = vec!["-applaunch".to_string(), app_id.to_string()];
     argv.extend(args.iter().cloned());
     ("steam", argv)
+}
+
+/// Closes what is there of a stopped Steam game and waits until all of it is
+/// gone, `stopping` (what the stop has already told to end) included: a game
+/// that saves when it is told to quit has to be done before the save is
+/// collected.
+fn end_steam_app(app_id: u64, stopping: &Mutex<Vec<u32>>) {
+    let mut pids = std::mem::take(&mut *lock_or_recover(stopping));
+    pids.extend(super::kill_steam_app(app_id));
+    let proc_src = crate::proc::LinuxProcSource;
+    let gone = || !pids.iter().any(|p| crate::proc::is_running(&proc_src, *p));
+    if !wait_until(gone, EXIT_WAIT) {
+        log::warn!("Steam game (AppId={app_id}) is still there after it was killed");
+    }
 }
 
 impl GameProcessManager {
@@ -675,6 +741,7 @@ impl GameProcessManager {
         let handles = SessionHandles::from_manager(self);
         let watched_arc = Arc::clone(&handles.watched);
         let steam_app_id_arc = Arc::clone(&self.current_steam_app_id);
+        let stopping = Arc::clone(&self.stopping);
         let stop_requested_arc = Arc::clone(&self.stop_requested);
         let shared_arc = Arc::clone(&shared);
         let needle = format!("AppId={app_id}\0");
@@ -805,7 +872,7 @@ impl GameProcessManager {
             // belt-and-suspenders that prevents orphans on fast stops.
             if stop_requested_arc.load(std::sync::atomic::Ordering::SeqCst) {
                 log::info!("Steam game (AppId={app_id}) cleanup running final kill_steam_app sweep after stop request");
-                super::kill_steam_app(app_id);
+                end_steam_app(app_id, &stopping);
             }
 
             if let Ok(mut sid) = steam_app_id_arc.lock() {
@@ -1152,49 +1219,7 @@ impl GameProcessManager {
             let status = taken.as_mut().and_then(|c| c.wait().ok());
             let exit_code = status.and_then(|s| s.code());
 
-            // The direct child has exited, but if it was a wrapper that
-            // forked the real game, members of the pgrp are still alive.
-            // Poll the pgrp until it's drained before flipping the
-            // launcher back to "no game running". Two early-exit paths:
-            //   * `stop()` flipped `stop_requested` - the user clicked
-            //     Stop and is waiting on us. SIGKILL the pgrp and bail.
-            //   * 60 s sanity cap - non-Steam runaways (Wine helper,
-            //     orphaned daemon) shouldn't pin the launcher forever.
-            let proc_src = crate::proc::LinuxProcSource;
-            let mut waited_extra_secs: u64 = 0;
-            const PGRP_DRAIN_TIMEOUT_SECS: u64 = 60;
-            while crate::proc::process_group_alive(&proc_src, game_pgid) {
-                if stop_requested_arc.load(std::sync::atomic::Ordering::SeqCst) {
-                    let killed = kill_process_group_members(game_pgid);
-                    log::info!(
-                        "Pgrp {} drain interrupted by stop request - SIGKILL'd {} member(s): {:?}",
-                        game_pgid,
-                        killed.len(),
-                        killed
-                    );
-                    break;
-                }
-                if waited_extra_secs == 0 {
-                    log::info!(
-                        "Direct child of pgid {} exited but pgrp still has live members - keeping game state until they exit",
-                        game_pgid
-                    );
-                }
-                std::thread::sleep(std::time::Duration::from_secs(1));
-                waited_extra_secs += 1;
-                if waited_extra_secs > PGRP_DRAIN_TIMEOUT_SECS {
-                    let killed = kill_process_group_members(game_pgid);
-                    super::kill_tagged_processes(&tag);
-                    log::warn!(
-                        "Pgrp {} still alive after {}s - SIGKILL'd {} member(s) {:?} and flipping back to menu",
-                        game_pgid,
-                        PGRP_DRAIN_TIMEOUT_SECS,
-                        killed.len(),
-                        killed
-                    );
-                    break;
-                }
-            }
+            let waited_extra_secs = drain_launch(game_pgid, &tag, &stop_requested_arc);
 
             let exit = GameExit::of(
                 status,
@@ -1210,7 +1235,7 @@ impl GameProcessManager {
                 waited_extra_secs,
             );
             after_session(&app_handle, &shared_arc, restart, || {
-                crate::proc::find_processes_by_environ(&proc_src, &tag).is_empty()
+                super::tagged_processes(&tag).is_empty()
             });
         });
 
@@ -1505,6 +1530,69 @@ mod tests {
             .get_envs()
             .any(|(k, v)| k == OsStr::new("HOME") && v == Some(OsStr::new("/home/player")));
         assert!(kept_home);
+    }
+
+    // "Exit game" used to collect the save while the game was still writing it:
+    // the rest went into the files of the next guest.
+    #[test]
+    fn a_closed_steam_game_is_gone_before_its_session_ends() {
+        let app_id = 4_200_000_000 + u64::from(std::process::id());
+        let dir = tempfile::TempDir::new().unwrap();
+        let (ready, saved) = (dir.path().join("ready"), dir.path().join("saved"));
+        let mut game = Command::new("sh")
+            .arg("-c")
+            .arg(format!(
+                "trap 'sleep 0.7; echo yes > {}; exit' TERM; echo > {}; \
+                 while :; do sleep 0.05; done",
+                saved.display(),
+                ready.display()
+            ))
+            .arg("sh")
+            .arg(format!("AppId={app_id}"))
+            .spawn()
+            .unwrap();
+        assert!(wait_until(|| ready.exists(), Duration::from_secs(3)));
+
+        // Told twice: by the stop, and by the sweep after it.
+        let started = Instant::now();
+        let stopping = Mutex::new(super::super::kill_steam_app(app_id));
+        end_steam_app(app_id, &stopping);
+        let (has_saved, took) = (saved.exists(), started.elapsed());
+        let _ = game.kill();
+        let _ = game.wait();
+        assert!(has_saved, "its save would have been collected too early");
+        // It stays a zombie until its parent reaps it, which can take forever.
+        assert!(took < Duration::from_secs(2), "{took:?}");
+    }
+
+    #[test]
+    fn a_closed_game_outside_its_group_is_gone_before_its_session_ends() {
+        let tag = super::super::game_tag_entry();
+        let (name, value) = tag.split_once('=').unwrap();
+        let dir = tempfile::TempDir::new().unwrap();
+        let (ready, saved) = (dir.path().join("ready"), dir.path().join("saved"));
+        let mut game = Command::new("setsid")
+            .args(["sh", "-c"])
+            .arg(format!(
+                "trap 'sleep 0.7; echo yes > {}; exit' TERM; echo > {}; \
+                 while :; do sleep 0.05; done",
+                saved.display(),
+                ready.display()
+            ))
+            .env(name, value)
+            .spawn()
+            .unwrap();
+        assert!(wait_until(|| ready.exists(), Duration::from_secs(3)));
+        let mut starter = Command::new("true").process_group(0).spawn().unwrap();
+        let _ = starter.wait();
+
+        // What the stop does; the group is empty already.
+        super::super::kill_tagged_processes(&tag);
+        drain_launch(starter.id(), &tag, &AtomicBool::new(true));
+        let has_saved = saved.exists();
+        let _ = game.kill();
+        let _ = game.wait();
+        assert!(has_saved, "its save would have been collected too early");
     }
 
     #[test]

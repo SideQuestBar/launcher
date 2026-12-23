@@ -71,6 +71,10 @@ pub struct GameProcessManager {
     /// the orphan-process case the previous implementation could not
     /// recover from.
     pub(super) current_steam_app_id: Arc<Mutex<Option<u64>>>,
+    /// The processes [`stop`] told to end, of a Steam game. The game itself is
+    /// among them but can't be found again once Steam's wrappers around it
+    /// are gone.
+    pub(super) stopping: Arc<Mutex<Vec<u32>>>,
     /// The `NAME=value` environment entry of the running executable / Proton
     /// launch (see [`game_tag_entry`]). [`stop`] kills every process started
     /// with it: Wine double-forks and `setsid`s wineserver and the Windows
@@ -114,6 +118,7 @@ impl GameProcessManager {
             watched_pid: Arc::new(Mutex::new(None)),
             process_group: Arc::new(Mutex::new(None)),
             current_steam_app_id: Arc::new(Mutex::new(None)),
+            stopping: Arc::new(Mutex::new(Vec::new())),
             game_tag: Arc::new(Mutex::new(None)),
             stop_requested: Arc::new(AtomicBool::new(false)),
             game_started_at: Arc::new(Mutex::new(None)),
@@ -275,7 +280,8 @@ impl GameProcessManager {
             .lock()
             .map_err(|_| LauncherError::LockPoisoned)?
         {
-            kill_steam_app(app_id);
+            let pids = kill_steam_app(app_id);
+            lock_or_recover(&self.stopping).extend(pids);
             // kill_steam_app already swept descendants + pgrps for every
             // AppId=<id> root. Returning here avoids the fall-through
             // sending `kill -9 -<pid>` against a stale (and possibly
@@ -306,6 +312,7 @@ impl GameProcessManager {
     /// as soon as the direct (wrapper) child exits.
     pub(super) fn clear_stale_stop_request(&self) {
         self.stop_requested.store(false, Ordering::SeqCst);
+        lock_or_recover(&self.stopping).clear();
     }
 
     pub fn is_running(&self) -> bool {
@@ -617,14 +624,16 @@ pub(super) fn kill_tagged_processes(tag: &str) {
 ///
 /// The cmdline needle is NUL-terminated (`AppId=480\0`) so partial-prefix
 /// collisions (e.g. `AppId=4801`) don't return spurious matches.
-pub fn kill_steam_app(app_id: u64) {
+///
+/// Returns the processes it told to end.
+pub fn kill_steam_app(app_id: u64) -> Vec<u32> {
     let needle = format!("AppId={app_id}\0");
     let src = crate::proc::LinuxProcSource;
     let roots = crate::proc::find_processes_by_cmdline(&src, &needle);
 
     if roots.is_empty() {
         log::info!("kill_steam_app: no processes matching AppId={app_id} found");
-        return;
+        return Vec::new();
     }
 
     // Snapshot every PID we want gone - root + descendants - before sending
@@ -646,8 +655,10 @@ pub fn kill_steam_app(app_id: u64) {
         all_pids.len()
     );
 
+    // SIGCONT: a game closed from the menu is frozen and couldn't act on it.
     for pid in &all_pids {
         let _ = crate::util::signal_pid(*pid, libc::SIGTERM);
+        let _ = crate::util::signal_pid(*pid, libc::SIGCONT);
     }
     // Also TERM each pgrp so anything reparented to PID 1 gets caught.
     // The process_exists check shrinks the PID-recycle race window: a
@@ -658,9 +669,11 @@ pub fn kill_steam_app(app_id: u64) {
     for root in &roots {
         if crate::proc::process_exists(&src, *root) {
             let _ = crate::util::signal_pgid(*root, libc::SIGTERM);
+            let _ = crate::util::signal_pgid(*root, libc::SIGCONT);
         }
     }
 
+    let stopping = all_pids.clone();
     std::thread::spawn(move || {
         let src = crate::proc::LinuxProcSource;
         std::thread::sleep(std::time::Duration::from_secs(3));
@@ -679,6 +692,7 @@ pub fn kill_steam_app(app_id: u64) {
             }
         }
     });
+    stopping
 }
 
 #[cfg(test)]
@@ -963,6 +977,26 @@ mod tests {
         crate::util::signal_pid(game.pid, libc::SIGSTOP).unwrap();
         assert!(becomes(|| game.state() == Some('T')));
         kill_tagged_processes(&tag);
+        assert!(becomes(|| saved.exists()));
+    }
+
+    #[test]
+    fn a_paused_steam_game_can_still_save_when_it_is_closed() {
+        // No real app has such an id: the sweep only matches this process.
+        let app_id = 4_100_000_000 + u64::from(std::process::id());
+        let dir = tempfile::TempDir::new().unwrap();
+        let saved = dir.path().join("saved");
+        let game = Escaped::spawn(
+            &game_tag_entry(),
+            &format!(
+                "(sh -c 'trap \"echo yes > {}; exit\" TERM; echo $$ > $PIDFILE; \
+                 while :; do sleep 0.05; done' sh AppId={app_id} &); exit 0",
+                saved.display()
+            ),
+        );
+        crate::util::signal_pid(game.pid, libc::SIGSTOP).unwrap();
+        assert!(becomes(|| game.state() == Some('T')));
+        kill_steam_app(app_id);
         assert!(becomes(|| saved.exists()));
     }
 

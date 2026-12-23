@@ -238,6 +238,12 @@ pub fn read_state<S: ProcSource + ?Sized>(src: &S, pid: u32) -> Option<char> {
     after_comm.trim_start().chars().next()
 }
 
+/// Whether `pid` is still running. A zombie isn't: it has ended and waits for
+/// its parent to notice, which can take forever.
+pub fn is_running<S: ProcSource + ?Sized>(src: &S, pid: u32) -> bool {
+    read_state(src, pid).is_some_and(|state| state != 'Z')
+}
+
 /// Returns true if any process currently in `/proc` belongs to the given
 /// process group. Used to tell whether a game spawned in its own pgrp is
 /// still alive after the direct child (a wrapper, shell, or launcher) has

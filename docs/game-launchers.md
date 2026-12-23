@@ -46,7 +46,7 @@ The launcher opens `steam://rungameid/<appId>` via `xdg-open`. With `args`, it r
 
 The discovery phase polls both signals every 500 ms with **no deadline**: Steam may cold-boot or sit installing an update for many minutes before the game actually starts, and a timeout would flip the launcher back to the menu while the game later comes up untracked. A heartbeat is logged every 30 seconds while waiting, and the user can always cancel via the in-game menu (Guide → Exit game), which aborts discovery within one poll interval. The first positive signal puts the launcher into the monitoring phase, which polls every second and only declares the game stopped after **5 consecutive idle polls** with no `AppId=<id>` PIDs. Exit detection is deliberately **PID-only** - the `StateAppRunning` flag is used for discovery only, not for deciding when the game has stopped.
 
-`stop()` for Steam games does a comprehensive sweep: snapshots every PID with `AppId=<id>\0` in cmdline plus all of their descendants, sends `SIGTERM` to each PID and the corresponding process groups, then returns. A background thread waits 3 seconds and sends `SIGKILL` to any survivors - the caller (a Tauri command handler or the MQTT thread) is never blocked for the grace period, and "the game is gone" is signalled by the watcher's `game_stopped` event rather than by `stop()` returning. This works whether or not discovery ever managed to attach to a reaper, so an orphan game can always be killed from the UI.
+`stop()` for Steam games does a comprehensive sweep: snapshots every PID with `AppId=<id>\0` in cmdline plus all of their descendants, sends `SIGTERM` to each PID and the corresponding process groups, then returns. A background thread waits 3 seconds and sends `SIGKILL` to any survivors - the caller (a Tauri command handler or the MQTT thread) is never blocked for the grace period, and "the game is gone" is signalled by the watcher's `game_stopped` event rather than by `stop()` returning. The watcher ends the session only once every process that got the signals has ended (10 seconds at most): a game that saves when it is told to quit is done before its [saved progression](game-packages.md#saved-progression-saves) is collected. This works whether or not discovery ever managed to attach to a reaper, so an orphan game can always be killed from the UI.
 
 ### Steam install detection
 
@@ -247,7 +247,7 @@ launch()
 
 After the direct child exits, the watcher keeps polling the game's process group for up to **60 seconds** before emitting `game_stopped` - wrapper scripts and launchers that re-fork (Wine helpers, mono bootstrappers) would otherwise flip the launcher back to the menu while the actual game is still running. Survivors past the 60 s cap are killed.
 
-Every executable / Proton launch carries a unique `SIDELAUNCHER_GAME=<launcher pid>-<nanos>` environment variable, inherited by everything the game starts. Wine `setsid()`s and double-forks wineserver and the Windows game itself, so they leave both the process group and the process tree; `stop()` (and the 60 s cap) therefore also find processes by that variable in `/proc/<pid>/environ`, send them `SIGTERM` - wineserver writes the prefix's registry on it - and `SIGKILL` whatever still carries it 3 seconds later, from a background thread. Pausing and resuming reach them the same way, and *Resume* looks for the game's window among them.
+Every executable / Proton launch carries a unique `SIDELAUNCHER_GAME=<launcher pid>-<nanos>` environment variable, inherited by everything the game starts. Wine `setsid()`s and double-forks wineserver and the Windows game itself, so they leave both the process group and the process tree; `stop()` (and the 60 s cap) therefore also find processes by that variable in `/proc/<pid>/environ`, send them `SIGTERM` - wineserver writes the prefix's registry on it - and `SIGKILL` whatever still carries it 3 seconds later, from a background thread. The session ends once they are all gone (10 seconds at most). Pausing and resuming reach them the same way, and *Resume* looks for the game's window among them.
 
 ### `pcsx2` / `duckstation`
 
@@ -285,6 +285,7 @@ stop()  // Steam-specific path
   ↓ SIGTERM each + each pgrp
   ↓ return (caller is not blocked)
   ↓ background thread: wait 3s → SIGKILL survivors
+  ↓ watcher: wait until all of them are gone (10s at most) → emit game_stopped
 ```
 
 ### In-game menu (Guide button)
