@@ -1,4 +1,6 @@
-# Publishes a full GitHub release with auto-generated notes when a vX.Y.Z tag is pushed.
+# Publishes a full GitHub release with auto-generated notes when a vX.Y.Z tag
+# is pushed, or for the tag it is run on: that is how release-please.yml starts
+# it, and how to build a release again.
 #
 # Auto-update signing
 # ───────────────────
@@ -21,6 +23,7 @@ on:
   push:
     tags:
       - "v*.*.*"
+  workflow_dispatch:
 
 concurrency:
   group: release-${{ github.ref }}

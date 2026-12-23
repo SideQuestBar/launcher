@@ -4,8 +4,8 @@ This document is the source of truth for how SideLauncher releases work - the
 three release "tracks", how versions are bumped, how the changelog gets
 written, and what to do when things go wrong.
 
-The release pipeline is fully automated end-to-end. You should almost never
-need to bump a version number, edit `CHANGELOG.md`, or push a git tag by hand;
+The release pipeline is automated: you ask for a release PR and merge it. You
+should almost never need to bump a version number, edit `CHANGELOG.md`, or push a git tag by hand;
 those steps are handled by [release-please](https://github.com/googleapis/release-please)
 and the workflows under [`.github/workflows/`](../.github/workflows/).
 
@@ -20,7 +20,7 @@ workflow and serves a different audience.
 |---|---|---|---|---|
 | **Per-commit pre-release** | Every push to `master` | `prerelease-<short-sha>` (last 10 kept) | Anyone bisecting or testing a specific commit | [`release-prerelease.yml`](../.github/workflows/release-prerelease.yml) |
 | **Rolling pre-release** | Every push to `master` (replaces the previous rolling build) | `rolling-prerelease` | Cabinets on the `prerelease` update channel | [`release-prerelease.yml`](../.github/workflows/release-prerelease.yml) |
-| **Stable release** | A `vX.Y.Z` git tag is pushed | `vX.Y.Z` | Cabinets on the `stable` update channel | [`release.yml`](../.github/workflows/release.yml) |
+| **Stable release** | The release PR is merged, or a `vX.Y.Z` git tag is pushed by hand | `vX.Y.Z` | Cabinets on the `stable` update channel | [`release.yml`](../.github/workflows/release.yml) |
 
 The auto-updater inside the launcher reads `latest.json` from one of two URLs
 depending on the configured channel:
@@ -71,10 +71,11 @@ side.
    Anyone on the `prerelease` update channel picks the new build up at the
    next launcher boot.
 
-3. **Wait for a release-please PR to open.** As soon as one or more
-   non-`chore`/`ci`/`test` conventional commits land on master,
-   [`release-please.yml`](../.github/workflows/release-please.yml) opens a
-   PR titled `chore(main): release X.Y.Z`. The PR contains:
+3. **Ask for a release PR.** Run
+   [`release-please.yml`](../.github/workflows/release-please.yml) (Actions →
+   Release Please → Run workflow). If one or more non-`chore`/`ci`/`test`
+   conventional commits landed on master since the last release, it opens a PR
+   titled `chore(master): release X.Y.Z`. The PR contains:
 
    - A bumped version number in `package.json`, `src-tauri/Cargo.toml`,
      `src-tauri/tauri.conf.json` and `cli/package.json` (all four
@@ -84,18 +85,22 @@ side.
      commits grouped under "Features", "Bug Fixes", etc.
    - An update to `.release-please-manifest.json` recording the new version.
 
-   The PR keeps updating itself: every new conventional commit on master
-   rewrites the PR with the next version + the updated changelog. Don't
-   close it; leave it open as the "draft of the next release".
+   Run the workflow again after further commits: it rewrites the open PR with
+   the next version + the updated changelog.
 
-4. **Merge the release PR when you're ready to ship.** When you merge it,
-   release-please reacts with two side-effects:
+4. **Merge the release PR when you're ready to ship.** That runs
+   `release-please.yml` once more, which:
 
-   - It pushes a `vX.Y.Z` git tag at the merge commit.
-   - It creates a GitHub Release for the tag (initially without artefacts).
+   - pushes a `vX.Y.Z` git tag at the merge commit,
+   - creates a GitHub Release for the tag, marked as a pre-release as long as
+     it has no artefacts: the previous one stays the latest, where stations
+     look for updates,
+   - starts the next step (GitHub would not do that by itself for a tag made by
+     a workflow).
 
-5. **Stable artefacts publish automatically.** The new tag fires
-   [`release.yml`](../.github/workflows/release.yml), which:
+5. **Stable artefacts publish automatically.**
+   [`release.yml`](../.github/workflows/release.yml), started like this or by a
+   tag pushed by hand:
 
    - Verifies `package.json` / `Cargo.toml` / `tauri.conf.json` all match
      the tag's `X.Y.Z`.
@@ -107,8 +112,8 @@ side.
    - Generates a `latest.json` updater manifest.
    - Builds the `side-launcher-cli` binaries (`bun run cli:build`).
    - Attaches the AppImage, the `.sig`, `latest.json` and the `side-launcher-cli`
-     binaries to the release
-     that release-please created, and marks it as the latest release.
+     binaries to the release that release-please created (or to a new one), and
+     marks it as the latest release.
 
    Cabinets on the `stable` update channel pick the new build up at the
    next launcher boot.
@@ -159,8 +164,8 @@ cherry-pick the fix, run the script above with the next patch version.
 ### Option B - Reset the release-please PR
 
 If you want to ship an older SHA *and* keep release-please managing future
-versions: revert the unwanted commits on `master`, let release-please update
-its PR with the now-clean changelog, then merge. Heavier but keeps the
+versions: revert the unwanted commits on `master`, run `release-please.yml` to
+update its PR with the now-clean changelog, then merge. Heavier but keeps the
 automation honest.
 
 ---
@@ -202,14 +207,18 @@ The matching public key lives in
 public key in the same release - otherwise every existing cabinet will reject
 the next update.
 
-`GITHUB_TOKEN` is provided automatically by Actions; no setup needed.
+`GITHUB_TOKEN` is provided automatically by Actions. For release-please to open
+its PR with it, *Allow GitHub Actions to create and approve pull requests* has to
+be on (Settings → Actions → General).
 
 ---
 
 ## Smoke test before merging the release PR
 
-The release PR will already be green in CI (lint, typecheck, tests, debug
-build). Before merging, do at least:
+CI doesn't run on the release PR by itself, since a workflow opened it (close and
+reopen it to start the checks). It only changes versions and the changelog, so
+check that CI is green on the `master` commit it is based on. Before merging, do
+at least:
 
 1. **Pull the latest rolling pre-release** and run it on a real cabinet for
    a few minutes. Carousel scroll, launch a game, exit, look at the in-game
@@ -223,7 +232,7 @@ build). Before merging, do at least:
    > needed). Don't ship the output - the auto-updater can't verify it.
 2. **Read the release PR's auto-generated changelog**. Anything missing or
    miscategorised is a sign of a commit that didn't follow Conventional
-   Commits - fix on master and let the PR refresh.
+   Commits - fix on master and run `release-please.yml` again.
 3. **Check the version triple is consistent** in the PR diff
    (`package.json`, `Cargo.toml`, `tauri.conf.json`). The release workflow
    asserts this too, but catching it pre-merge avoids a failed release run.
@@ -236,15 +245,22 @@ perf, soak, compositor matrix); the manual smoke checklist in
 
 ## When something goes wrong
 
-**The release PR didn't appear after a `feat:` commit.** release-please only
-fires on pushes to `master`. Check the Actions tab for the `Release Please`
-workflow; the most common cause is a misconfigured `release-please-config.json`.
+**No release PR appeared.** It only does after you run the `Release Please`
+workflow (Actions tab), and only if there are user-visible commits since the last
+release. If the run failed, its log says why: usually the setting under
+[Required GitHub secrets](#required-github-secrets) or
+`release-please-config.json`.
+
+**The release PR was merged, but the release has no files** (and is still marked
+as a pre-release). The build failed or was never started. Run
+[`release.yml`](../.github/workflows/release.yml) on the tag: Actions → Release →
+Run workflow, with the `vX.Y.Z` tag under "Use workflow from".
 
 **The release PR has the wrong next version.** release-please derives the
 bump from commit types since the last release tag. If the manifest is out
 of sync (e.g. you tagged manually without updating it), edit
 `.release-please-manifest.json` on master to match the latest real tag, then
-let release-please refresh its PR.
+run `release-please.yml` again.
 
 **The release built but `release.yml` failed on the version check.** One of
 `package.json` / `Cargo.toml` / `tauri.conf.json` didn't get bumped. Push a

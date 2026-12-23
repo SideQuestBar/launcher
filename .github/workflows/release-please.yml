@@ -1,18 +1,19 @@
-# release-please orchestrates version bumps, changelog, and tagging. It is
-# triggered manually from the GitHub Actions UI (Actions → Release Please →
-# Run workflow), so release PRs only appear when you're ready to cut one.
+# release-please orchestrates version bumps, changelog, and tagging. You ask
+# for a release PR in the GitHub Actions UI (Actions → Release Please → Run
+# workflow), so they only appear when you're ready to cut one.
 #
 # Lifecycle:
 #   1. You click "Run workflow" on master.
 #   2. release-please scans conventional-commit messages since the last release.
 #   3. If any user-visible commits accumulated (feat:, fix:, perf:, …), it opens
-#      or updates a single "chore(main): release X.Y.Z" PR. The PR bumps the
-#      version in package.json, src-tauri/Cargo.toml, and
-#      src-tauri/tauri.conf.json - all three at once - and rewrites the
-#      Unreleased section of CHANGELOG.md.
-#   4. Merging that PR causes release-please to push a `vX.Y.Z` git tag.
-#   5. The tag fires .github/workflows/release.yml, which builds the AppImage,
-#      signs it with the Tauri updater key, and publishes the GitHub Release.
+#      or updates a single "chore(master): release X.Y.Z" PR. The PR bumps the
+#      version in package.json, src-tauri/Cargo.toml, src-tauri/tauri.conf.json
+#      and cli/package.json - all four at once - and rewrites the Unreleased
+#      section of CHANGELOG.md.
+#   4. Merging that PR runs this workflow again: it tags `vX.Y.Z` and creates
+#      the GitHub Release, still without files.
+#   5. It then starts .github/workflows/release.yml, which builds the AppImage,
+#      signs it with the Tauri updater key, and attaches it to the release.
 #
 # In other words: keep merging conventional commits to master, then trigger
 # this workflow whenever you want to open a release PR. No version bumping by
@@ -21,10 +22,19 @@ name: Release Please
 
 on:
   workflow_dispatch:
+  # A merged release PR. A version set by hand gets here too, and there is
+  # nothing to release then.
+  push:
+    branches: [master]
+    paths: [.release-please-manifest.json]
 
 permissions:
   contents: write
+  # For the labels of the release PR.
+  issues: write
   pull-requests: write
+  # To start release.yml.
+  actions: write
 
 concurrency:
   group: release-please-${{ github.ref }}
@@ -36,7 +46,23 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Run release-please
+        id: release
         uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5
         with:
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
+          # You ask for a release PR, see above.
+          skip-github-pull-request: ${{ github.event_name == 'push' }}
+
+      # GitHub starts no workflow for a tag that was made with the token of a
+      # workflow, unless asked to. Until the build has attached its files this
+      # must not be the latest release: stations look for latest.json there.
+      - name: Start the build
+        if: steps.release.outputs.release_created == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ steps.release.outputs.tag_name }}
+        run: |
+          gh release edit "$TAG" --prerelease
+          gh workflow run release.yml --ref "$TAG"
