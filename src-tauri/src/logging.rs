@@ -362,6 +362,11 @@ pub fn build_plugin(
                 message
             ))
         })
+        // The plugin deletes a log that has reached this size and starts it
+        // over (its default: 40 000 bytes). As much as remote management
+        // sends of one file; a game that prints without end can't fill the
+        // disk.
+        .max_file_size(u128::from(crate::remote::logs::MAX_FILE_BYTES))
         .targets([
             Target::new(TargetKind::Stderr),
             Target::new(TargetKind::Folder {
@@ -611,6 +616,54 @@ mod tests {
         assert_eq!(dir, PathBuf::from("/var/lib/app"));
         assert_eq!(base, "sidequest-launcher");
         assert!(stem.starts_with("sidequest-launcher-"));
+    }
+
+    // ── the log plugin as the launcher sets it up ───────────────────────────
+
+    /// A launcher with this `logging.file` logs these lines.
+    fn log_lines(app_data: &Path, config_file: Option<&str>, lines: &[&str]) {
+        let cli = CliOptions::default();
+        let builder = build_plugin(&cli, "info", config_file, None, app_data);
+        let app = tauri::test::mock_app();
+        let (_plugin, _level, logger) = builder.split(app.handle()).expect("the launcher starts");
+        for line in lines {
+            logger.log(
+                &log::Record::builder()
+                    .level(log::Level::Info)
+                    .target("test")
+                    .args(format_args!("{line}"))
+                    .build(),
+            );
+        }
+    }
+
+    /// The one log file in `dir`: its name without the timestamp, its text.
+    fn only_log(dir: &Path) -> (String, String) {
+        let files: Vec<PathBuf> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.is_file())
+            .collect();
+        assert_eq!(files.len(), 1, "{files:?}");
+        let name = files[0].file_name().unwrap().to_string_lossy().into_owned();
+        let stem = name.strip_suffix(".log").unwrap_or(&name);
+        let stem = &stem[..stem.len().saturating_sub("-YYYYMMDD-HHMMSS".len())];
+        assert!(is_launcher_log_name(&name, stem), "{name}");
+        (stem.into(), std::fs::read_to_string(&files[0]).unwrap())
+    }
+
+    // Regression: the plugin's default is to delete the log and start over at
+    // 40 000 bytes, which a game's output reaches in minutes.
+    #[test]
+    fn a_long_run_keeps_its_whole_log() {
+        let dir = tempfile::tempdir().unwrap();
+        // Blank, because the lines go to the test's stderr as well.
+        let long = " ".repeat(15_000);
+        log_lines(dir.path(), None, &["the start", &long, &long, &long]);
+        let (stem, text) = only_log(dir.path());
+        assert_eq!(stem, "sidequest-launcher");
+        assert!(text.len() > 45_000);
+        assert!(text.contains("test: the start"));
     }
 
     // ── prune_old_logs ──────────────────────────────────────────────────────

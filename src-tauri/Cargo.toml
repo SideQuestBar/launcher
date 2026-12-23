@@ -69,6 +69,8 @@ webkit2gtk = { version = "3.1", features = ["v2_20"] }
 inotify = { version = "0.11", default-features = false }
 
 [dev-dependencies]
+# The mock app the log plugin is set up with in `logging.rs`' tests.
+tauri = { version = "2", features = ["test"] }
 # Tempfiles for `config::load_config` round-trip tests, etc.
 tempfile = "3"
 # Serialise tests that mutate process-global state (`HOME`, `RUST_LOG`).

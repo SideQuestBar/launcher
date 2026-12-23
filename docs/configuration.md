@@ -101,7 +101,9 @@ The default location on Linux is the app data directory:
 (or wherever `tauri::AppHandle::path::app_data_dir()` resolves to on your
 platform - i.e. exactly the same directory that contains `config.yaml`).
 Each launch writes to its own file; the prune step runs once at startup
-and removes earlier files that have aged out.
+and removes earlier files that have aged out. The output of the games ends up in
+it too: a file that reaches 64 MB is deleted and started over, so that it can't
+fill the disk.
 
 ---
 
