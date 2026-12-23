@@ -121,6 +121,7 @@ interface ArgsBag {
   inGameIdlePromptActive: ReturnType<typeof vi.fn>;
   idleCountdownActive: ReturnType<typeof vi.fn>;
   gameStartedAt: ReturnType<typeof vi.fn>;
+  setCloseConfirmActive: ReturnType<typeof vi.fn>;
   setIdleCountdownActive: ReturnType<typeof vi.fn>;
   setInGameIdleFocusIndex: ReturnType<typeof vi.fn>;
   setIdlePromptOpenedOverMenu: ReturnType<typeof vi.fn>;
@@ -147,6 +148,7 @@ function makeArgs(
     inGameIdlePromptActive: vi.fn(() => overrides.inGameIdlePromptActive ?? false),
     idleCountdownActive: vi.fn(() => overrides.idleCountdownActive ?? false),
     gameStartedAt: vi.fn(() => overrides.gameStartedAt ?? 0),
+    setCloseConfirmActive: vi.fn(),
     setIdleCountdownActive: vi.fn(),
     setInGameIdleFocusIndex: vi.fn(),
     setIdlePromptOpenedOverMenu: vi.fn(),
@@ -161,6 +163,7 @@ function makeArgs(
     inGameIdlePromptActive: bag.inGameIdlePromptActive,
     idleCountdownActive: bag.idleCountdownActive,
     gameStartedAt: bag.gameStartedAt,
+    setCloseConfirmActive: bag.setCloseConfirmActive,
     setIdleCountdownActive: bag.setIdleCountdownActive,
     setInGameIdleFocusIndex: bag.setInGameIdleFocusIndex,
     setIdlePromptOpenedOverMenu: bag.setIdlePromptOpenedOverMenu,
@@ -320,6 +323,21 @@ describe('useIdleController', () => {
     expect(bag.setInGameIdlePromptActive).toHaveBeenCalledWith(true);
     expect(bag.setIdleCountdownActive).toHaveBeenCalledWith(true);
     expect(bag.setInGameIdleFocusIndex).toHaveBeenCalledWith(1);
+    expect(invoke).toHaveBeenCalledWith('trigger_ingame_idle_prompt');
+  });
+
+  it('replaces an unanswered "Exit game?" or "Restart game?" with the prompt', () => {
+    const bag = makeArgs({
+      state: { gameRunning: true, view: 'playing', ingameMenuActive: true },
+      gameStartedAt: 1,
+      closeConfirmActive: true,
+    });
+    start(bag);
+    perfNow.mockReturnValue(10 * 60 * 1000);
+    vi.advanceTimersByTime(2_000);
+    expect(bag.setCloseConfirmActive).toHaveBeenCalledWith(false);
+    expect(bag.setInGameIdlePromptActive).toHaveBeenCalledWith(true);
+    expect(bag.setIdlePromptOpenedOverMenu).toHaveBeenCalledWith(true);
     expect(invoke).toHaveBeenCalledWith('trigger_ingame_idle_prompt');
   });
 

@@ -37,6 +37,7 @@ export interface UseIdleControllerArgs {
   gameStartedAt: () => number;
 
   // ---- setters ----
+  setCloseConfirmActive: (v: boolean) => void;
   setIdleCountdownActive: (v: boolean) => void;
   setInGameIdleFocusIndex: (i: number) => void;
   setIdlePromptOpenedOverMenu: (v: boolean) => void;
@@ -67,6 +68,7 @@ export function useIdleController(args: UseIdleControllerArgs): () => void {
     inGameIdlePromptActive,
     idleCountdownActive,
     gameStartedAt,
+    setCloseConfirmActive,
     setIdleCountdownActive,
     setInGameIdleFocusIndex,
     setIdlePromptOpenedOverMenu,
@@ -92,8 +94,8 @@ export function useIdleController(args: UseIdleControllerArgs): () => void {
     // the menu; if the user picks "Return to Game" while the menu was
     // already up, the resolution path keeps the game paused so they
     // come back to the menu instead of being thrown into the game.
+    // An unanswered "Exit game?" or "Restart game?" makes way for it.
     if (state.gameRunning) {
-      if (closeConfirmActive()) return;
       if (closingGame()) return;
 
       // Prompt already up. If the user paused the countdown by giving
@@ -120,6 +122,7 @@ export function useIdleController(args: UseIdleControllerArgs): () => void {
       // Remember whether the menu was already up when the prompt fired
       // so the resolution path can decide whether to resume the game.
       setIdlePromptOpenedOverMenu(state.ingameMenuActive);
+      setCloseConfirmActive(false);
       // Pre-select Return to Game (right) so the danger action is never
       // the default - user must explicitly nav_left to close.
       setInGameIdleFocusIndex(1);

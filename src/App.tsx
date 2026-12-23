@@ -730,6 +730,7 @@ function LauncherApp() {
           inGameIdlePromptActive,
           idleCountdownActive,
           gameStartedAt,
+          setCloseConfirmActive,
           setIdleCountdownActive,
           setInGameIdleFocusIndex,
           setIdlePromptOpenedOverMenu,
