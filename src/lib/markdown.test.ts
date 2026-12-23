@@ -69,6 +69,22 @@ describe('renderMarkdown', () => {
     expect(out).not.toContain('alert');
   });
 
+  // Text to one parse and markup to the next: what the sanitiser takes for a
+  // comment is a live <style> once the page shows its output.
+  it.each(['noscript', 'noembed', 'noframes', 'xmp', 'plaintext'])(
+    'strips <%s> with everything in it',
+    (tag) => {
+      const out = renderMarkdown(`Hi\n\n<${tag}><!--</${tag}><style>body{}</style>--></${tag}>`);
+      expect(out).toContain('Hi');
+      expect(out).not.toContain(tag);
+      expect(out).not.toContain('style');
+    },
+  );
+
+  it('strips comments', () => {
+    expect(renderMarkdown('one <!-- <b>two</b> --> three')).toBe('<p>one  three</p>\n');
+  });
+
   it('strips id and name attributes (DOM clobbering)', () => {
     const out = renderMarkdown('<a href="https://example.com" id="cookie" name="body">x</a>');
     expect(out).toContain('href');

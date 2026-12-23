@@ -27,6 +27,14 @@ const DANGEROUS_TAGS = new Set([
   // back out verbatim - so anything inside would bypass sanitisation
   // entirely. Dropping the element removes the whole subtree with it.
   'template',
+  // Their content is plain text to one parse and markup to the next one: the
+  // sanitiser parses without scripting, where `<noscript><!--</noscript>…` is
+  // a comment, and the page then parses the result with scripting.
+  'noscript',
+  'noembed',
+  'noframes',
+  'xmp',
+  'plaintext',
   // <marquee> isn't dangerous on its own but is the textbook "this should
   // never have shipped" element - strip it to keep the surface tight.
   'marquee',
@@ -74,12 +82,11 @@ const SAFE_URI_SCHEMES = /^(?:https?:|mailto:|game-asset:|app-asset:|tel:|#|\/(?
  * `Element`) - and we only want to inspect actual Elements anyway.
  */
 function sanitizeNode(root: HTMLElement | DocumentFragment, gameId?: string): void {
-  const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
-  const toRemove: Element[] = [];
-  let current = walker.nextNode() as Element | null;
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_COMMENT);
+  const toRemove: (Element | Comment)[] = [];
+  let current = walker.nextNode() as Element | Comment | null;
   while (current) {
-    const tag = current.tagName.toLowerCase();
-    if (DANGEROUS_TAGS.has(tag)) {
+    if (current instanceof Comment || DANGEROUS_TAGS.has(current.tagName.toLowerCase())) {
       toRemove.push(current);
     } else {
       for (const attr of Array.from(current.attributes)) {
@@ -110,7 +117,7 @@ function sanitizeNode(root: HTMLElement | DocumentFragment, gameId?: string): vo
         }
       }
     }
-    current = walker.nextNode() as Element | null;
+    current = walker.nextNode() as Element | Comment | null;
   }
   for (const el of toRemove) el.remove();
 }
