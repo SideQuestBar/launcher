@@ -9,10 +9,10 @@
 //! writes the new one once every file is in place, verified and flushed.
 //!
 //! Files are sourced, cheapest first, from: a file already staged with the
-//! right hash (an interrupted earlier sync), another staged file with the same
-//! hash, the currently applied package (hard link, or copy when the mode
-//! differs or linking fails), and finally `GET /blobs/<sha256>` into a
-//! resumable `downloads/<sha256>.part`.
+//! right hash (an interrupted earlier sync), the version of the package that
+//! is applied ([`link_or_copy`]), a copy of a file with the same hash in
+//! another staged or applied package, and finally `GET /blobs/<sha256>` into
+//! a resumable `downloads/<sha256>.part`.
 //!
 //! A package folder that is damaged, incomplete or gone is staged again even
 //! when the deployment itself didn't change (see [`super::repair`]).
@@ -25,7 +25,8 @@ use super::model::{
 };
 use super::repair;
 use std::collections::{HashMap, HashSet};
-use std::os::unix::fs::PermissionsExt;
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -241,17 +242,18 @@ fn stage_packages(
         }
     }
 
-    // sha256 → a live file of the applied deployment with that content.
-    let mut local: HashMap<&str, PathBuf> = HashMap::new();
+    // sha256 → the live files of the applied deployment with that content,
+    // each with its package.
+    let mut local: HashMap<&str, Vec<(&str, PathBuf)>> = HashMap::new();
     for pkg in applied.map(|a| a.games.as_slice()).unwrap_or_default() {
         for f in &pkg.files {
             if let Ok(rel) = sanitize_rel_path(&f.path) {
-                local
-                    .entry(f.sha256.as_str())
-                    .or_insert_with(|| paths.live_pkg(&pkg.id).join(rel));
+                let live = paths.live_pkg(&pkg.id).join(rel);
+                local.entry(&f.sha256).or_default().push((&pkg.id, live));
             }
         }
     }
+    let shared = shares_blocks(&downloads);
 
     let mut placed: HashMap<String, PathBuf> = HashMap::new();
     let mut pending: HashMap<String, (u64, Vec<Pending>)> = HashMap::new();
@@ -273,17 +275,26 @@ fn stage_packages(
                 continue;
             }
             remove_path(&dest).map_err(io_err("cannot remove", &dest))?;
-            if let Some(from) = placed.get(&f.sha256) {
-                copy_file(from, &dest, f.mode)?;
-                continue;
-            }
-            if let Some(from) = local.get(f.sha256.as_str()).filter(|p| verified_file(p, f)) {
+            let live = local.get(f.sha256.as_str()).map(Vec::as_slice);
+            let live = |own: bool| {
+                live.unwrap_or_default()
+                    .iter()
+                    .filter(|(id, _)| (*id == pkg.id) == own)
+                    .map(|(_, path)| path)
+                    .find(|path| verified_file(path, f))
+            };
+            if let Some(from) = live(true) {
                 if *link {
-                    link_or_copy(from, &dest, f.mode)?;
+                    link_or_copy(from, &dest, f.mode, shared)?;
                 } else {
                     copy_file(from, &dest, f.mode)?;
                 }
-                placed.insert(f.sha256.clone(), dest);
+                placed.entry(f.sha256.clone()).or_insert(dest);
+                continue;
+            }
+            if let Some(from) = placed.get(&f.sha256).or_else(|| live(false)) {
+                copy_file(from, &dest, f.mode)?;
+                placed.entry(f.sha256.clone()).or_insert(dest);
                 continue;
             }
             let slot = pending.entry(f.sha256.clone()).or_insert_with(|| {
@@ -355,7 +366,6 @@ fn verified_file(path: &Path, entry: &FileEntry) -> bool {
 }
 
 fn is_linked(path: &Path) -> bool {
-    use std::os::unix::fs::MetadataExt;
     std::fs::symlink_metadata(path).is_ok_and(|m| m.nlink() > 1)
 }
 
@@ -368,7 +378,6 @@ fn set_mode(path: &Path, mode: u32) -> Result<(), String> {
 /// the live package, and a chmod would change the live file too - so a
 /// linked file whose mode must change is replaced by a private copy first.
 fn ensure_own_mode(path: &Path, mode: u32) -> Result<(), String> {
-    use std::os::unix::fs::MetadataExt;
     let meta = std::fs::metadata(path).map_err(io_err("cannot stat", path))?;
     if meta.permissions().mode() & 0o777 == file_mode(mode) {
         return Ok(());
@@ -410,6 +419,25 @@ pub(super) fn prepare_parents(root: &Path, rel: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Files up to this size are copied even where that takes space.
+const COPY_BELOW: u64 = 1024 * 1024;
+
+/// Whether copies on the file system of `dir` share their blocks until one of
+/// them is written to (btrfs, XFS).
+fn shares_blocks(dir: &Path) -> bool {
+    let (from, to) = (dir.join("clone-test"), dir.join("clone-test.copy"));
+    let clone = || -> std::io::Result<bool> {
+        std::fs::write(&from, [0; 4096])?;
+        let (src, dst) = (std::fs::File::open(&from)?, std::fs::File::create(&to)?);
+        // SAFETY: both files stay open during the call.
+        Ok(unsafe { libc::ioctl(dst.as_raw_fd(), libc::FICLONE, src.as_raw_fd()) } == 0)
+    };
+    let shares = clone().unwrap_or(false);
+    let _ = std::fs::remove_file(&from);
+    let _ = std::fs::remove_file(&to);
+    shares
+}
+
 pub(super) fn copy_file(from: &Path, to: &Path, mode: u32) -> Result<(), String> {
     std::fs::copy(from, to).map_err(io_err("cannot copy to", to))?;
     set_mode(to, mode)?;
@@ -418,12 +446,20 @@ pub(super) fn copy_file(from: &Path, to: &Path, mode: u32) -> Result<(), String>
         .map_err(io_err("cannot flush", to))
 }
 
-/// Hard link when the modes agree (links share one inode, so a chmod would
-/// hit both), copy otherwise or when linking fails (e.g. `EXDEV`).
-fn link_or_copy(from: &Path, to: &Path, mode: u32) -> Result<(), String> {
-    let same_mode =
-        std::fs::metadata(from).is_ok_and(|m| m.permissions().mode() & 0o777 == file_mode(mode));
-    if same_mode && std::fs::hard_link(from, to).is_ok() {
+/// Takes over an unchanged file of the version that is applied: a copy, or a
+/// hard link for a large file whose copy would take its space twice. Never
+/// for a small one, because games write to the settings and saves they came
+/// with and a link would change both versions, nor for one with another name
+/// already, because older launchers linked files into several packages. A
+/// link shares the mode as well.
+fn link_or_copy(from: &Path, to: &Path, mode: u32, shared: bool) -> Result<(), String> {
+    let link = !shared
+        && std::fs::metadata(from).is_ok_and(|m| {
+            m.len() > COPY_BELOW
+                && m.nlink() == 1
+                && m.permissions().mode() & 0o777 == file_mode(mode)
+        });
+    if link && std::fs::hard_link(from, to).is_ok() {
         return Ok(());
     }
     copy_file(from, to, mode)
@@ -631,7 +667,7 @@ pub(crate) mod tests {
     fn sync_reuses_unchanged_files_from_the_applied_package() {
         let dir = tempfile::TempDir::new().unwrap();
         let p = paths(&dir);
-        let big = vec![7u8; 4096];
+        let big = vec![7u8; COPY_BELOW as usize + 1];
         let v1 = FakeSource::new(
             "r1",
             &[(
@@ -674,12 +710,89 @@ pub(crate) mod tests {
         );
         let staged_data = p.staged_pkg("g").join("data.bin");
         assert_eq!(std::fs::read(&staged_data).unwrap(), big);
-        // Same mode → hard link to the live file.
-        use std::os::unix::fs::MetadataExt;
-        assert_eq!(
-            std::fs::metadata(&staged_data).unwrap().ino(),
-            std::fs::metadata(live.join("data.bin")).unwrap().ino()
+        // Takes no space twice: the same blocks, or the same file.
+        if !shares_blocks(&p.games) {
+            assert_eq!(ino(&staged_data), ino(&live.join("data.bin")));
+        }
+    }
+
+    fn ino(path: &Path) -> u64 {
+        std::fs::metadata(path).unwrap().ino()
+    }
+
+    fn applied(dep: &Deployment) -> AppliedDeployment {
+        AppliedDeployment {
+            revision: dep.revision.clone(),
+            generated_at: None,
+            applied_at: now_iso(),
+            categories: vec![],
+            games: dep.games.clone(),
+            rejected: vec![],
+            previews: vec![],
+        }
+    }
+
+    // A game that writes to a file it came with would change it for another
+    // package too, or in the version that waits to replace this one.
+    #[test]
+    fn a_file_is_shared_with_no_other_package_and_a_small_one_with_none() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let p = paths(&dir);
+        let big = vec![7u8; COPY_BELOW as usize + 1];
+        let settings: FakeFile = ("settings.ini", b"volume=9", 0o644);
+        let v1 = FakeSource::new("r1", &[("g", &[settings, ("data.bin", &big, 0o644)])]);
+        let live = p.live_pkg("g");
+        std::fs::create_dir_all(&live).unwrap();
+        for (path, data) in [("settings.ini", &b"volume=9"[..]), ("data.bin", &big)] {
+            std::fs::write(live.join(path), data).unwrap();
+            set_mode(&live.join(path), 0o644).unwrap();
+        }
+
+        // The next version of the game, and a preview with the same files.
+        let v2 = FakeSource::new(
+            "r2",
+            &[
+                ("a.preview", &[settings, ("data.bin", &big, 0o644)]),
+                ("g", &[settings, ("new.txt", b"2", 0o644)]),
+            ],
         );
+        sync(&v2, &p, Some(&applied(&v1.dep)), &mut |_, _| {}).unwrap();
+        assert_eq!(*v2.fetched.borrow(), vec![sha(b"2")], "the rest is here");
+        std::fs::write(live.join("settings.ini"), "volume=0").unwrap();
+        for id in ["a.preview", "g"] {
+            let staged = p.staged_pkg(id).join("settings.ini");
+            assert_eq!(std::fs::read(staged).unwrap(), b"volume=9", "{id}");
+        }
+        let preview = p.staged_pkg("a.preview").join("data.bin");
+        assert_eq!(std::fs::read(&preview).unwrap(), big);
+        assert_ne!(ino(&preview), ino(&live.join("data.bin")));
+    }
+
+    // Older launchers linked the same file into two packages.
+    #[test]
+    fn a_file_two_packages_share_already_is_copied() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let p = paths(&dir);
+        let big = vec![7u8; COPY_BELOW as usize + 1];
+        let data: FakeFile = ("data.bin", &big, 0o644);
+        let v1 = FakeSource::new("r1", &[("g", &[data]), ("other", &[data])]);
+        for id in ["g", "other"] {
+            std::fs::create_dir_all(p.live_pkg(id)).unwrap();
+        }
+        let (live, other) = (
+            p.live_pkg("g").join("data.bin"),
+            p.live_pkg("other").join("data.bin"),
+        );
+        std::fs::write(&live, &big).unwrap();
+        set_mode(&live, 0o644).unwrap();
+        std::fs::hard_link(&live, &other).unwrap();
+
+        let mut v2 = FakeSource::new("r2", &[("g", &[data, ("new.txt", b"2", 0o644)])]);
+        v2.dep.games.push(v1.dep.games[1].clone());
+        sync(&v2, &p, Some(&applied(&v1.dep)), &mut |_, _| {}).unwrap();
+        let staged = p.staged_pkg("g").join("data.bin");
+        assert_eq!(std::fs::read(&staged).unwrap(), big);
+        assert_ne!(ino(&staged), ino(&other));
     }
 
     #[test]
