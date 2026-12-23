@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { MANIFEST_FILE } from './package';
 import { IGNORED_NAMES } from './paths';
+import { removeWhenStopped } from './signals';
 import { fail, warn } from './ui';
 import { extractZip } from './zip';
 
@@ -28,25 +29,14 @@ export async function locate(input: string): Promise<Located> {
   if (zip) {
     temp = fs.mkdtempSync(path.join(os.tmpdir(), 'side-launcher-cli-'));
     base = temp;
-    const remove = () => fs.rmSync(base, { recursive: true, force: true });
-    // Ctrl+C would leave gigabytes there, often in memory.
-    const stop = (signal: NodeJS.Signals) => {
-      try {
-        remove();
-      } finally {
-        process.exit(128 + os.constants.signals[signal]);
-      }
-    };
-    process.on('SIGINT', stop);
-    process.on('SIGTERM', stop);
+    const done = removeWhenStopped(temp);
     try {
       await extractZip(input, temp, { onSkip: warn });
     } catch (err) {
-      remove();
+      fs.rmSync(temp, { recursive: true, force: true });
       fail(`cannot extract '${input}': ${(err as Error).message}`);
     } finally {
-      process.off('SIGINT', stop);
-      process.off('SIGTERM', stop);
+      done();
     }
   } else {
     base = path.resolve(input);

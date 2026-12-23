@@ -153,6 +153,15 @@ describe('side-launcher-cli', () => {
     expect(fs.readdirSync(gamesDir)).toEqual([]);
   });
 
+  it('install: removes what a run that was cut off left behind', async () => {
+    const good = makePackage(root, 'celeste', MINIMAL);
+    const gamesDir = path.join(root, 'games');
+    for (const left of ['.celeste.install-1', '.celeste.old-22', '.celeste-2.install-1'])
+      touch(gamesDir, `${left}/data.bin`);
+    expect((await runCli(['install', good, '--games-dir', gamesDir])).code).toBe(0);
+    expect(fs.readdirSync(gamesDir).sort()).toEqual(['.celeste-2.install-1', 'celeste']);
+  });
+
   posixOnly('install: copies the folder a link leads to', async () => {
     const source = makePackage(root, 'celeste-1.2', MINIMAL);
     touch(source, 'Thumbs.db');

@@ -204,26 +204,44 @@ describe('zip', () => {
   });
 });
 
-describe('locate', () => {
-  it.each(['SIGINT', 'SIGTERM'] as const)('leaves no extracted files behind on %s', async (sig) => {
-    const { TMPDIR } = process.env;
+describe.each(['SIGINT', 'SIGTERM', 'SIGHUP'] as const)('stopped by %s', (signal) => {
+  const { TMPDIR } = process.env;
+  let left: string[] | undefined;
+  let exit: ReturnType<typeof spyOn>;
+
+  beforeEach(() => {
     process.env.TMPDIR = root;
-    let left: string[] = [];
-    const exit = spyOn(process, 'exit').mockImplementation((() => {
+    left = undefined;
+    exit = spyOn(process, 'exit').mockImplementation((() => {
       left = fs.readdirSync(root);
     }) as unknown as typeof process.exit);
-    try {
-      const extracting = locate(craft(file('g/manifest.yaml')));
-      expect(fs.readdirSync(root)).toHaveLength(2);
-      process.emit(sig, sig);
-      expect(exit).toHaveBeenCalledTimes(1);
-      expect(left).toEqual(['crafted.zip']);
-      cleanup(await extracting);
-      expect(process.listenerCount(sig)).toBe(0);
-    } finally {
-      exit.mockRestore();
-      if (TMPDIR === undefined) delete process.env.TMPDIR;
-      else process.env.TMPDIR = TMPDIR;
-    }
+  });
+
+  afterEach(() => {
+    exit.mockRestore();
+    if (TMPDIR === undefined) delete process.env.TMPDIR;
+    else process.env.TMPDIR = TMPDIR;
+    expect(process.listenerCount(signal)).toBe(0);
+  });
+
+  it('locate leaves no extracted files behind', async () => {
+    const extracting = locate(craft(file('g/manifest.yaml')));
+    expect(fs.readdirSync(root)).toHaveLength(2);
+    process.emit(signal, signal);
+    expect(left).toEqual(['crafted.zip']);
+    cleanup(await extracting);
+  });
+
+  it('writeZip leaves no half a zip behind', async () => {
+    const dir = path.join(root, 'game');
+    fs.mkdirSync(dir);
+    fs.writeFileSync(path.join(dir, 'data.bin'), new Uint8Array(5_000_000));
+    const writing = writeZip(dir, path.join(root, 'game.zip'), { prefix: 'game', store: true });
+    const stopped = expect(writing).rejects.toThrow();
+    for (let i = 0; i < 1000 && fs.readdirSync(root).length < 2; i++) await Bun.sleep(1);
+    expect(fs.readdirSync(root)).toHaveLength(2);
+    process.emit(signal, signal);
+    expect(left).toEqual(['game']);
+    await stopped;
   });
 });

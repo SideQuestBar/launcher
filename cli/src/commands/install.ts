@@ -32,7 +32,10 @@ export function installPackage(root: string, id: string, gamesDir: string, force
   fs.mkdirSync(gamesDir, { recursive: true });
   const staging = path.join(gamesDir, `.${id}.install-${process.pid}`);
   const old = path.join(gamesDir, `.${id}.old-${process.pid}`);
-  fs.rmSync(staging, { recursive: true, force: true });
+  // What a run that was cut off left behind.
+  for (const name of fs.readdirSync(gamesDir))
+    if (name.startsWith(`.${id}.`) && /^(install|old)-\d+$/.test(name.slice(id.length + 2)))
+      fs.rmSync(path.join(gamesDir, name), { recursive: true, force: true });
   try {
     // `realpath`, or a link to the package folder would be copied as a link.
     fs.cpSync(fs.realpathSync(root), staging, { recursive: true, verbatimSymlinks: true });

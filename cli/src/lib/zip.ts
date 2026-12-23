@@ -12,6 +12,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createZipArchive, ZipEntry, ZipFile } from 'node:zlib';
+import { removeWhenStopped } from './signals';
 
 // The zip API of `node:zlib` is marked experimental and says so on stderr the
 // first time it is used, which tells the CLI's users nothing they can act on.
@@ -255,6 +256,7 @@ export async function writeZip(
   // Under another name first: an earlier zip stays as it is until this one is
   // whole, and a shorter one written over it would keep the earlier one's end.
   const temp = `${outPath}.${process.pid}.tmp`;
+  const done = removeWhenStopped(temp);
   try {
     fs.rmSync(temp, { force: true });
     const sink = Bun.file(temp).writer();
@@ -267,6 +269,8 @@ export async function writeZip(
   } catch (err) {
     fs.rmSync(temp, { force: true });
     throw err;
+  } finally {
+    done();
   }
   return items.length;
 }
