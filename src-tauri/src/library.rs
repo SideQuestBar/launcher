@@ -127,12 +127,15 @@ impl LibraryStore {
             let source = lock_or_recover(&self.source);
             scan(&self.games_dir, &source)
         };
-        if next.same_as(&self.snapshot()) {
+        let unchanged = next.same_as(&self.snapshot());
+        let next = Arc::new(next);
+        // Kept even then: a launch goes by more than the listeners see (the
+        // save rules, a preset's folder).
+        *self.current.write().unwrap_or_else(|p| p.into_inner()) = Arc::clone(&next);
+        if unchanged {
             log::debug!("library: unchanged");
             return false;
         }
-        let next = Arc::new(next);
-        *self.current.write().unwrap_or_else(|p| p.into_inner()) = Arc::clone(&next);
         log::info!(
             "library: reloaded ({} game(s), {} categor{})",
             next.games.len(),
@@ -220,6 +223,39 @@ mod tests {
         assert!(store.reload());
         assert_eq!(ids(&store), vec!["hades"]);
         assert_eq!(told.load(Ordering::SeqCst), 3);
+    }
+
+    // The frontend never sees the save rules, but the next launch goes by them.
+    #[test]
+    fn changed_save_rules_count_right_away_without_telling_anybody() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let write = |folder: &str, rule: &str, preset: &str| {
+            let game = dir.path().join("neon");
+            std::fs::create_dir_all(game.join(preset)).unwrap();
+            let manifest = format!(
+                "title: Neon\ndeveloper: D\nplayers: 1\nreleaseDate: 2020\n\
+                 saves:\n  folder: {folder}\n  files: ['{rule}']\n\
+                 launchers:\n  - type: steam\n    appId: 504230\n    label: All\n    \
+                 description: All levels\n    preset: {preset}\n"
+            );
+            std::fs::write(game.join("manifest.yaml"), manifest).unwrap();
+        };
+        write("~/.config/Neon", "*.sav", "presets/all");
+        let store = LibraryStore::load(dir.path(), vec![], None);
+        store.on_change(|_| panic!("nothing they can see changed"));
+
+        write("~/.local/share/Neon", "Saves/", "presets/complete");
+        assert!(!store.reload());
+        let game = &store.snapshot().games[0];
+        let rules = game.saves.as_ref().unwrap();
+        assert_eq!(rules.folder, "~/.local/share/Neon");
+        assert_eq!(rules.files, ["Saves/"]);
+        assert_eq!(
+            game.launch_options[0].save,
+            Some(crate::types::SaveStart::Preset(
+                dir.path().join("neon/presets/complete")
+            ))
+        );
     }
 
     #[test]
