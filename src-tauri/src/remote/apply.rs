@@ -33,13 +33,13 @@ use super::client::MAX_UPLOAD_BYTES;
 use super::model::{
     io_err, now_iso, read_json, remove_dir_all_if_exists, remove_file_durable, sanitize_rel_path,
     sha256_file, syncfs, write_json_atomic, AppliedDeployment, ApplyJournal, FileEntry,
-    PackageEntry, RemotePaths, StagedDeployment,
+    PackageEntry, RemotePaths, Repair, StagedDeployment,
 };
 use super::repair;
 use super::saves::files_in_package;
 use crate::games::load_game;
 use crate::save_files::{self, Matcher, OffLimits};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::Path;
 
 /// Result of an apply.
@@ -444,19 +444,16 @@ pub(crate) fn execute(
     }
     // A folder that can't be written to (copied in as root) must not hold the
     // rest of the deployment back; the next sync tries again.
-    let mut failed: Option<String> = None;
-    let mut not_adopted: HashSet<&str> = HashSet::new();
+    let mut failed: Vec<(&Repair, String)> = Vec::new();
     for r in &journal.staged.repairs {
-        let id = r.package.id.as_str();
-        if !journal.repair.iter().any(|j| j == id) {
+        let id = &r.package.id;
+        if !journal.repair.contains(id) {
             continue;
         }
         if let Err(e) = repair::restore(paths, r) {
-            log::warn!("remote: cannot repair games/{id}: {e}");
-            failed.get_or_insert_with(|| format!("cannot repair games/{id}: {e}"));
-            if r.adopt {
-                not_adopted.insert(id);
-            }
+            let error = format!("cannot repair games/{id}: {e}");
+            log::warn!("remote: {error}");
+            failed.push((r, error));
         }
     }
     for id in &journal.remove {
@@ -476,7 +473,10 @@ pub(crate) fn execute(
                 .iter()
                 .any(|ids| ids.contains(&g.id))
         })
-        .filter(|g| !not_adopted.contains(g.id.as_str()))
+        .filter(|g| {
+            let not_adopted = |(r, _): &(&Repair, String)| r.adopt && r.package.id == g.id;
+            !failed.iter().any(not_adopted)
+        })
         .filter(|g| paths.live_pkg(&g.id).is_dir())
         .cloned()
         .collect();
@@ -503,8 +503,17 @@ pub(crate) fn execute(
     let journal_json = paths.journal_json();
     remove_file_durable(&journal_json).map_err(io_err("cannot remove", &journal_json))?;
 
-    clean_up(&paths.pkgs_dir());
-    Ok((applied, failed))
+    // Not what a repair that failed needs again at the next try: it may take
+    // days until somebody does something about the reason.
+    let pkgs = paths.pkgs_dir();
+    for entry in std::fs::read_dir(&pkgs).into_iter().flatten().flatten() {
+        let needed = |(r, _): &(&Repair, String)| entry.file_name() == r.package.id.as_str();
+        if !failed.iter().any(needed) {
+            clean_up(&entry.path());
+        }
+    }
+    let _ = std::fs::remove_dir(&pkgs);
+    Ok((applied, failed.into_iter().next().map(|(_, error)| error)))
 }
 
 /// Best effort; leftovers are removed by the next sync.
@@ -931,6 +940,31 @@ mod tests {
         let r = apply_pending(&p);
         assert_eq!(r.newly_applied.as_deref(), Some("r2"), "{:?}", r.error);
         assert_eq!(read(&p, "data/deep/slot1.sav"), "guest");
+        assert_eq!(read(&p, "data/default.sav"), "played");
+    }
+
+    // While a player's files are in the package, the station's own are out of
+    // it, so one it came with looks missing.
+    #[test]
+    fn no_file_is_put_back_among_the_saves_of_a_game_that_was_cut_off() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let p = paths(&dir);
+        let src = neon("r1", SAVES, &[("data/default.sav", b"fresh", 0o644)]);
+        stage(&src, &p);
+        apply_pending(&p).applied.unwrap();
+        let data = p.live_pkg("neon").join("data");
+        let default = data.join("default.sav");
+        std::fs::remove_file(&default).unwrap();
+        cut_off_game(&p, "neon", &data);
+
+        stage(&src, &p);
+        assert!(apply_pending(&p).waiting);
+        assert!(!default.exists());
+
+        std::fs::remove_file(p.mounted_save()).unwrap();
+        write(&default, b"played");
+        let r = apply_pending(&p);
+        assert_eq!((r.waiting, r.error), (false, None));
         assert_eq!(read(&p, "data/default.sav"), "played");
     }
 

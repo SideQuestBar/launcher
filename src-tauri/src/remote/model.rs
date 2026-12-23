@@ -127,6 +127,10 @@ pub struct Repair {
     pub package: PackageEntry,
     /// The folder isn't managed yet: it had no manifest.
     pub adopt: bool,
+    /// A broken file in a folder that can't be written to (copied in as root).
+    /// It isn't among the files, so nothing is downloaded for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocked: Option<String>,
 }
 
 /// `applied.json`.
@@ -810,6 +814,7 @@ mod tests {
             repairs: vec![Repair {
                 package: dep.games[0].clone(),
                 adopt: true,
+                blocked: Some("manifest.yaml".into()),
             }],
         };
         let p = dir.path().join("remote/staged.json");

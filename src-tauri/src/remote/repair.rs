@@ -22,6 +22,7 @@ use super::model::{
 use super::sync::{copy_file, prepare_parents, remove_path};
 use crate::games::MANIFEST_FILE;
 use std::io::ErrorKind;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
@@ -72,37 +73,62 @@ fn is_broken(root: &Path, f: &FileEntry, adopt: bool) -> bool {
     meta.len() != f.size && (meta.len() == 0 || is_program(f))
 }
 
+fn is_writable(dir: &Path) -> bool {
+    std::ffi::CString::new(dir.as_os_str().as_bytes()).is_ok_and(|dir| {
+        // SAFETY: a valid C string that lives until the call returns.
+        unsafe { libc::access(dir.as_ptr(), libc::W_OK | libc::X_OK) == 0 }
+    })
+}
+
+/// Whether a file can be put at `path`, whose folder may not exist yet.
+fn can_place(path: &Path) -> bool {
+    let mut folders = path.ancestors().skip(1);
+    folders.find(|p| p.is_dir()).is_some_and(is_writable)
+}
+
 /// The repair `pkg` needs in `games/`, if any.
 pub fn needed(paths: &RemotePaths, pkg: &PackageEntry, adopt: bool) -> Option<Repair> {
     let root = paths.live_pkg(&pkg.id);
-    let files: Vec<FileEntry> = pkg
-        .files
-        .iter()
-        .filter(|f| is_broken(&root, f, adopt))
-        .cloned()
-        .collect();
-    (adopt || !files.is_empty()).then(|| Repair {
+    let repair = |files: Vec<FileEntry>, blocked: Option<String>| Repair {
         package: PackageEntry {
             files,
             ..pkg.clone()
         },
         adopt,
-    })
+        blocked,
+    };
+    // Before every file of a large game is read, at every sync.
+    if adopt && !is_writable(&root) {
+        return Some(repair(vec![], Some(MANIFEST_FILE.into())));
+    }
+    let (mut files, blocked): (Vec<_>, Vec<_>) = pkg
+        .files
+        .iter()
+        .filter(|f| is_broken(&root, f, adopt))
+        .cloned()
+        .partition(|f| can_place(&root.join(&f.path)));
+    if adopt && !blocked.is_empty() {
+        files.clear();
+    }
+    (adopt || !files.is_empty() || !blocked.is_empty())
+        .then(|| repair(files, blocked.into_iter().next().map(|f| f.path)))
 }
 
 /// Whether the platform has to be asked for the whole deployment although its
 /// revision is the applied one: a managed package is damaged or gone, or a
 /// category lists a game whose folder is missing or has no manifest.
 pub fn is_due(paths: &RemotePaths, applied: &AppliedDeployment) -> bool {
+    let refused = |id: &str| applied.rejected.iter().any(|r| r.id == id);
     let damaged = |pkg: &PackageEntry| {
         let root = paths.live_pkg(&pkg.id);
-        !root.is_dir() || pkg.files.iter().any(|f| is_broken(&root, f, false))
+        !refused(&pkg.id)
+            && (!root.is_dir() || pkg.files.iter().any(|f| is_broken(&root, f, false)))
     };
     let absent = |id: &String| {
         let live = paths.live_pkg(id);
         crate::games::is_valid_game_id(id)
             && !applied.is_managed(id)
-            && !applied.rejected.iter().any(|r| &r.id == id)
+            && !refused(id)
             && (std::fs::symlink_metadata(&live).is_err() || is_adoptable(&live))
     };
     applied.games.iter().any(damaged)
@@ -137,7 +163,10 @@ pub fn restore(paths: &RemotePaths, repair: &Repair) -> Result<(), String> {
         }
         place(&from, &to, f.mode)?;
     }
-    Ok(())
+    match &repair.blocked {
+        Some(path) => Err(format!("no permission to write {path}")),
+        None => Ok(()),
+    }
 }
 
 fn place(from: &Path, to: &Path, mode: u32) -> Result<(), String> {
@@ -330,25 +359,80 @@ mod tests {
         assert!(!p.live_pkg("g").join("build").exists());
     }
 
-    #[test]
-    fn a_folder_that_cannot_be_completed_holds_nothing_else_back() {
-        let dir = tempfile::TempDir::new().unwrap();
-        let p = paths(&dir);
-        write(&p, "cover.png", b"cover");
+    fn chmod(path: &Path, mode: u32) {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    /// Whether this user (root) can write everywhere.
+    fn writes_anywhere(dir: &Path) -> bool {
+        let locked = dir.join("probe");
+        std::fs::create_dir(&locked).unwrap();
+        chmod(&locked, 0o555);
+        std::fs::write(locked.join("file"), b"").is_ok()
+    }
+
+    /// `g`, and a second package that needs no repair.
+    fn source_with_other() -> FakeSource {
         let mut src = source("r1");
         let other = FakeSource::new("r1", &[("other", &[("manifest.yaml", b"o", 0o644)])]);
         src.dep.games.extend(other.dep.games);
         src.blobs.extend(other.blobs);
+        src
+    }
+
+    // Copied in by root. The missing files may be many gigabytes.
+    #[test]
+    fn nothing_is_downloaded_for_a_folder_that_cannot_be_written_to() {
+        let dir = tempfile::TempDir::new().unwrap();
+        if writes_anywhere(dir.path()) {
+            return;
+        }
+        let p = paths(&dir);
+        let src = source_with_other();
+        write(&p, "cover.png", b"cover");
+        let live = p.live_pkg("g");
+        chmod(&live, 0o555);
+
+        for other in [vec![sha(b"o")], vec![]] {
+            let res = sync_and_apply(&src, &p);
+            assert_eq!(*src.fetched.borrow(), other);
+            let error = res.error.unwrap();
+            assert!(error.contains("games/g"), "{error}");
+            let applied = res.applied.unwrap();
+            assert!(applied.is_managed("other") && !applied.is_managed("g"));
+        }
+
+        chmod(&live, 0o755);
+        assert_eq!(sync_and_apply(&src, &p).error, None);
+        assert_complete(&p);
+
+        // The same with a folder in a managed package.
+        remove(&p, "build/data.pak");
+        chmod(&live.join("build"), 0o555);
+        let res = sync_and_apply(&src, &p);
+        chmod(&live.join("build"), 0o755);
+        assert!(src.fetched.borrow().is_empty());
+        assert!(res.error.unwrap().contains("games/g"));
+        assert!(res.applied.unwrap().is_managed("g"));
+        assert_eq!(sync_and_apply(&src, &p).error, None);
+        assert_complete(&p);
+    }
+
+    #[test]
+    fn a_folder_that_cannot_be_completed_holds_nothing_else_back() {
+        let dir = tempfile::TempDir::new().unwrap();
+        if writes_anywhere(dir.path()) {
+            return;
+        }
+        let p = paths(&dir);
+        let src = source_with_other();
+        write(&p, "cover.png", b"cover");
         run_sync(&src, &p);
 
-        // Copied in by root: nothing can be created in it.
         let live = p.live_pkg("g");
-        std::fs::set_permissions(&live, std::fs::Permissions::from_mode(0o555)).unwrap();
-        if std::fs::write(live.join("probe"), b"").is_ok() {
-            return; // running as root
-        }
+        chmod(&live, 0o555);
         let res = apply_pending(&p);
-        std::fs::set_permissions(&live, std::fs::Permissions::from_mode(0o755)).unwrap();
+        chmod(&live, 0o755);
 
         assert!(res.error.unwrap().contains("cannot repair games/g"));
         let applied = res.applied.unwrap();
@@ -357,6 +441,71 @@ mod tests {
 
         sync_and_apply(&src, &p);
         assert_complete(&p);
+    }
+
+    // Whatever the reason is, it may take days until somebody looks at it.
+    #[test]
+    fn what_was_downloaded_for_a_repair_that_failed_is_kept_for_the_next_try() {
+        let dir = tempfile::TempDir::new().unwrap();
+        if writes_anywhere(dir.path()) {
+            return;
+        }
+        let p = paths(&dir);
+        let src = source("r1");
+        sync_and_apply(&src, &p);
+        remove(&p, "cover.png");
+        write(
+            &p,
+            "cover.png/mine/notes.txt",
+            b"a folder that can't be deleted",
+        );
+        let mine = p.live_pkg("g").join("cover.png/mine");
+        chmod(&mine, 0o555);
+
+        for fetched in [vec![sha(b"cover")], vec![], vec![]] {
+            let res = sync_and_apply(&src, &p);
+            assert_eq!(*src.fetched.borrow(), fetched);
+            assert!(res.error.unwrap().contains("cannot repair games/g"));
+        }
+        chmod(&mine, 0o755);
+        assert_eq!(sync_and_apply(&src, &p).error, None);
+        assert!(src.fetched.borrow().is_empty());
+        assert_complete(&p);
+        assert!(!p.pkgs_dir().exists());
+    }
+
+    // Its files may not be on the platform any more, and nothing else would
+    // arrive as long as they can't be downloaded.
+    #[test]
+    fn the_deleted_folder_of_a_version_that_stays_because_the_next_was_refused_holds_nothing_back()
+    {
+        let dir = tempfile::TempDir::new().unwrap();
+        let p = paths(&dir);
+        sync_and_apply(&source("r1"), &p);
+        std::fs::remove_dir_all(p.live_pkg("g")).unwrap();
+
+        let mut next = source_with_other();
+        next.dep.revision = "r2".into();
+        next.dep.games[0].files[0].path = "../manifest.yaml".into();
+        next.blobs.retain(|_, data| data.as_slice() == b"o");
+        let applied = sync_and_apply(&next, &p).applied.unwrap();
+        assert!(applied.is_managed("other") && !applied.is_managed("g"));
+        assert_eq!(run_sync(&next, &p), SyncOutcome::Unchanged);
+    }
+
+    // "Delete the folder to let the deployment manage it."
+    #[test]
+    fn a_folder_installed_by_hand_that_was_deleted_is_installed_and_managed() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let p = paths(&dir);
+        let src = source("r1");
+        write(&p, "manifest.yaml", b"by hand");
+        assert!(!sync_and_apply(&src, &p).applied.unwrap().is_managed("g"));
+
+        std::fs::remove_dir_all(p.live_pkg("g")).unwrap();
+        assert!(sync_and_apply(&src, &p).applied.unwrap().is_managed("g"));
+        assert_complete(&p);
+        assert_eq!(run_sync(&src, &p), SyncOutcome::Unchanged);
     }
 
     #[test]
@@ -385,10 +534,12 @@ mod tests {
         use std::os::unix::fs::MetadataExt;
         let dir = tempfile::TempDir::new().unwrap();
         let p = paths(&dir);
+        // An update links files of this size.
+        let same = vec![7u8; 2 << 20];
         let twins: &[FakeFile] = &[
             ("manifest.yaml", b"m", 0o644),
-            ("a.dat", b"same", 0o644),
-            ("b.dat", b"same", 0o644),
+            ("a.dat", &same, 0o644),
+            ("b.dat", &same, 0o644),
         ];
         let src = FakeSource::new("r1", &[("g", twins)]);
         sync_and_apply(&src, &p);

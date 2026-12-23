@@ -59,11 +59,11 @@ pub fn discard_staged(paths: &RemotePaths) -> Result<(), String> {
     Ok(())
 }
 
-/// Whether `pkg` can stay as it is in `games/`.
-fn is_unchanged(pkg: &PackageEntry, applied: Option<&AppliedDeployment>, live: &Path) -> bool {
+/// Whether `pkg` is the version that was installed last.
+fn is_applied(pkg: &PackageEntry, applied: Option<&AppliedDeployment>) -> bool {
     applied
         .and_then(|a| a.package(&pkg.id))
-        .is_some_and(|m| m.version == pkg.version && m.files == pkg.files && live.is_dir())
+        .is_some_and(|m| m.version == pkg.version && m.files == pkg.files)
 }
 
 /// One sync attempt. `progress(bytes_done, bytes_total)` tracks downloads.
@@ -184,19 +184,22 @@ fn changes<'a>(
     let mut repairs = Vec::new();
     for pkg in &dep.games {
         let live = paths.live_pkg(&pkg.id);
-        if is_unchanged(pkg, applied, &live) {
-            // The platform may no longer have the files of a version that
-            // stays only because the new one was refused.
-            if dep.rejected.iter().any(|r| r.id == pkg.id) {
-                continue;
-            }
+        let same = is_applied(pkg, applied);
+        // The platform may no longer have the files of a version that stays
+        // only because the new one was refused.
+        if same && dep.rejected.iter().any(|r| r.id == pkg.id) {
+            continue;
+        }
+        if same && live.is_dir() {
             if let Some(repair) = repair::needed(paths, pkg, false) {
-                log::warn!(
-                    "remote: games/{} is damaged - restoring {} file(s), first {}",
-                    pkg.id,
-                    repair.package.files.len(),
-                    repair.package.files[0].path
-                );
+                if let Some(first) = repair.package.files.first() {
+                    log::warn!(
+                        "remote: games/{} is damaged - restoring {} file(s), first {}",
+                        pkg.id,
+                        repair.package.files.len(),
+                        first.path
+                    );
+                }
                 repairs.push(repair);
             }
             continue;
@@ -206,12 +209,14 @@ fn changes<'a>(
             to_stage.push(pkg);
         } else if repair::is_adoptable(&live) {
             if let Some(repair) = repair::needed(paths, pkg, true) {
-                log::warn!(
-                    "remote: games/{} has no manifest - completing it with {} file(s) of the \
-                     deployment, which manages it from now on",
-                    pkg.id,
-                    repair.package.files.len()
-                );
+                if repair.blocked.is_none() {
+                    log::warn!(
+                        "remote: games/{} has no manifest - completing it with {} file(s) of the \
+                         deployment, which manages it from now on",
+                        pkg.id,
+                        repair.package.files.len()
+                    );
+                }
                 repairs.push(repair);
             }
         } else {
@@ -931,6 +936,35 @@ pub(crate) mod tests {
         sync(RESERVE + 2).unwrap();
         assert_eq!(*v2.fetched.borrow(), vec![sha(b"123456")]);
         assert!(!p.downloads_dir().exists());
+    }
+
+    #[test]
+    fn a_repair_has_to_fit_as_well() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let p = paths(&dir);
+        let big = vec![7u8; COPY_BELOW as usize + 1];
+        let twin: FakeFile = ("twin.bin", &big, 0o644);
+        let files: &[FakeFile] = &[("data.bin", &big, 0o644), twin, ("new.bin", b"123", 0o644)];
+        let v1 = FakeSource::new("r1", &[("g", files)]);
+        std::fs::create_dir_all(p.live_pkg("g")).unwrap();
+        std::fs::write(p.live_pkg("g").join("data.bin"), &big).unwrap();
+
+        // The twin is a copy, never a link; on btrfs and XFS it takes no space.
+        std::fs::create_dir_all(&p.staging).unwrap();
+        let copy = if shares_blocks(&p.staging) {
+            0
+        } else {
+            big.len() as u64
+        };
+        let sync = |free: u64| {
+            let applied = applied(&v1.dep);
+            sync_into(&v1, &p, Some(&applied), &mut |_, _| {}, &|| Some(free))
+        };
+        let err = sync(RESERVE + copy + 2).unwrap_err();
+        assert!(err.contains("not enough disk space"), "{err}");
+        assert!(v1.fetched.borrow().is_empty());
+        sync(RESERVE + copy + 3).unwrap();
+        assert_eq!(*v1.fetched.borrow(), vec![sha(b"123")]);
     }
 
     // The disk may fill up while a deployment is downloaded, too.
