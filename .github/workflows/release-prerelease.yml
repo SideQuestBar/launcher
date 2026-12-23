@@ -60,6 +60,22 @@ jobs:
           echo "tag=prerelease-${short_sha}" >> "$GITHUB_OUTPUT"
           echo "short_sha=${short_sha}" >> "$GITHUB_OUTPUT"
 
+      # The updater installs what is newer than the running version, and refuses
+      # a package that is signed as another version than latest.json announces.
+      # So the build itself gets a version of its own: newer than the last
+      # release and every pre-release before it, older than the next release.
+      - name: Set the pre-release version
+        id: version
+        run: |
+          set -euo pipefail
+          released=$(jq -r '.version' package.json)
+          version="${released%.*}.$(( ${released##*.} + 1 ))-prerelease.${GITHUB_RUN_NUMBER}"
+          sed -i "0,/^version = .*/s//version = \"${version}\"/" src-tauri/Cargo.toml
+          jq --arg version "${version}" '.version = $version' src-tauri/tauri.conf.json > tauri.conf.json.new
+          mv tauri.conf.json.new src-tauri/tauri.conf.json
+          echo "Version: ${version}"
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+
       - name: Build Tauri application
         env:
           # See .github/workflows/release.yml for what these secrets are and
@@ -84,13 +100,7 @@ jobs:
       - name: Generate latest.json updater manifest
         run: |
           set -euo pipefail
-          # The "version" in a pre-release manifest is the package version
-          # plus a `-prerelease.<sha>` suffix so the updater's semver
-          # comparison still treats it as newer than the installed version
-          # (or older if the user has just installed a stable build that
-          # happens to share the same X.Y.Z).
-          pkg_version=$(jq -r '.version' package.json)
-          version="${pkg_version}-prerelease.${{ steps.tag.outputs.short_sha }}"
+          version="${{ steps.version.outputs.version }}"
           bundle_dir=src-tauri/target/release/bundle/appimage
           appimage=$(ls "${bundle_dir}"/*.AppImage | head -n1)
           sig_file="${appimage}.sig"

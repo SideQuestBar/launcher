@@ -185,7 +185,9 @@ Two GitHub Actions workflows feed the updater (see
   `rolling-prerelease` release that always holds the latest pre-release.
   The updater on the `prerelease` channel fetches
   `https://github.com/SideQuestBar/launcher/releases/download/rolling-prerelease/latest.json`,
-  so the URL stays stable while the underlying commit rotates.
+  so the URL stays stable while the underlying commit rotates. These builds are
+  versioned `X.Y.Z-prerelease.<run number>`, `X.Y.Z` being the patch after the
+  last release: newer than that release, older than the next one.
 
 The updater runs in **both dev and release builds** - the only gate is the
 `updater.enabled` config flag. With `enabled: false` (the default) no check

@@ -63,6 +63,11 @@ side.
      and release are deleted and recreated on every push so the URL stays
      stable while the underlying SHA rotates.
 
+   The build is versioned `X.Y.Z-prerelease.<run number>`, with `X.Y.Z` the
+   patch after the version in `package.json`: after release 1.1.4 that is
+   `1.1.5-prerelease.213`, which the updater ranks above 1.1.4 and every
+   pre-release before it, and below 1.1.5.
+
    Anyone on the `prerelease` update channel picks the new build up at the
    next launcher boot.
 
