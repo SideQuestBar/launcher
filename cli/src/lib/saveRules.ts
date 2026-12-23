@@ -57,11 +57,47 @@ export function saveRulesProblems(lines: string[]): string[] {
   return problems;
 }
 
+/** One place in a name: any number of characters (`*`), or one that `fits`. */
+type NamePart = 'many' | ((c: number) => boolean);
+
 interface Rule {
   exclude: boolean;
   anchored: boolean;
   folder: boolean;
-  segments: string[];
+  segments: ('**' | NamePart[])[];
+}
+
+const codePoints = (s: string) => Array.from(s, (c) => c.codePointAt(0) as number);
+const code = (c: string) => c.charCodeAt(0);
+
+/** One name of a rule: `*`, `?` and `[a-z]` / `[!a-z]`. */
+function parseName(pattern: string): NamePart[] {
+  const p = codePoints(pattern);
+  const parts: NamePart[] = [];
+  for (let i = 0; i < p.length; i++) {
+    const c = p[i];
+    if (c === code('*')) parts.push('many');
+    else if (c === code('?')) parts.push(() => true);
+    else {
+      const negated = p[i + 1] === code('!') || p[i + 1] === code('^');
+      const first = i + (negated ? 2 : 1);
+      // A `]` right after the opening is a member, as in a shell.
+      const close = c === code('[') ? p.indexOf(code(']'), first + 1) : -1;
+      if (close < 0) {
+        parts.push((x) => x === c);
+        continue;
+      }
+      const ranges: [number, number][] = [];
+      for (let j = first; j < close; j++) {
+        const from = p[j] as number;
+        if (j + 2 < close && p[j + 1] === code('-')) j += 2;
+        ranges.push([from, p[j] as number]);
+      }
+      parts.push((x) => ranges.some(([from, to]) => from <= x && x <= to) !== negated);
+      i = close;
+    }
+  }
+  return parts;
 }
 
 function parseRule(raw: string): Rule | undefined {
@@ -74,69 +110,76 @@ function parseRule(raw: string): Rule | undefined {
     exclude,
     anchored: inner.includes('/'),
     folder: body.endsWith('/'),
-    segments: inner.replace(/^\//, '').split('/'),
+    segments: inner
+      .replace(/^\//, '')
+      .split('/')
+      .map((s) => (s === '**' ? s : parseName(s))),
   };
 }
 
-/** One name against `*`, `?` and `[a-z]` / `[!a-z]`, as a regular expression. */
-function nameMatches(pattern: string, name: string): boolean {
-  const literal = (s: string) => s.replace(/[\\^$.*+?()[\]{}|/]/g, '\\$&');
-  let source = '';
-  for (let i = 0; i < pattern.length; i++) {
-    const c = pattern[i] as string;
-    if (c === '*') source += '[^]*';
-    else if (c === '?') source += '[^]';
-    else if (c === '[') {
-      const negated = pattern[i + 1] === '!' || pattern[i + 1] === '^';
-      const first = i + 1 + (negated ? 1 : 0);
-      const close = pattern.indexOf(']', first + 1);
-      if (close < 0) {
-        source += '\\[';
-        continue;
-      }
-      const set = pattern.slice(first, close).replace(/[\\\]^[]/g, '\\$&');
-      source += `[${negated ? '^' : ''}${set}]`;
-      i = close;
-    } else source += literal(c);
+// Both loops below only ever go back to the last `*` / `**`. Trying every way
+// to spread the characters over all of them takes minutes for a rule like
+// `*a*a*a*a*b`, and a game's developer writes the rules.
+
+function nameMatches(pattern: '**' | NamePart[], name: number[]): boolean {
+  // Alone in a rule, `**` is a name like `*`.
+  if (pattern === '**') return true;
+  let [p, n, star, starAt] = [0, 0, -1, 0];
+  while (n < name.length) {
+    const part = pattern[p];
+    if (part === 'many') {
+      star = p++;
+      starAt = n;
+    } else if (part?.(name[n] as number)) {
+      p++;
+      n++;
+    } else {
+      if (star < 0) return false;
+      p = star + 1;
+      n = ++starAt;
+    }
   }
-  try {
-    return new RegExp(`^${source}$`, 'u').test(name);
-  } catch {
-    // A range the wrong way round ([z-a]) matches nothing.
-    return false;
-  }
+  return pattern.slice(p).every((part) => part === 'many');
 }
 
-function segmentsMatch(pattern: string[], path: string[]): boolean {
-  const [head, ...rest] = pattern;
-  if (head === undefined) return path.length === 0;
-  if (head === '**') {
-    if (rest.length === 0) return path.length > 0;
-    return Array.from({ length: path.length + 1 }, (_, skip) => skip).some((skip) =>
-      segmentsMatch(rest, path.slice(skip)),
-    );
+function segmentsMatch(pattern: Rule['segments'], path: number[][]): boolean {
+  let [p, n, star, starAt] = [0, 0, -1, 0];
+  while (n < path.length) {
+    const segment = pattern[p];
+    if (segment === '**') {
+      // At the end: everything inside, not the folder itself.
+      if (p === pattern.length - 1) return true;
+      star = p++;
+      starAt = n;
+    } else if (segment && nameMatches(segment, path[n] as number[])) {
+      p++;
+      n++;
+    } else {
+      if (star < 0) return false;
+      p = star + 1;
+      n = ++starAt;
+    }
   }
-  const name = path[0];
-  return name !== undefined && nameMatches(head, name) && segmentsMatch(rest, path.slice(1));
+  return p === pattern.length;
 }
 
 /**
- * Whether the file `path` (relative to the save folder) is part of the save:
- * the last rule that names it, or a folder it is in, decides. The launcher's
- * `Matcher::matches`.
+ * Tells whether the file `path` (relative to the save folder) is part of the
+ * save: the last rule that names it, or a folder it is in, decides. The
+ * launcher's `Matcher::matches`.
  */
-export function saveRulesMatch(lines: string[], path: string): boolean {
-  const segments = path.split('/');
-  const hits = (rule: Rule) =>
-    segments.some((name, i) => {
-      if (rule.folder && i === segments.length - 1) return false;
-      return rule.anchored
-        ? segmentsMatch(rule.segments, segments.slice(0, i + 1))
-        : nameMatches(rule.segments[0] ?? '', name);
-    });
-  const last = lines
-    .map(parseRule)
-    .filter((r) => r !== undefined)
-    .findLast(hits);
-  return last !== undefined && !last.exclude;
+export function saveMatcher(lines: string[]): (path: string) => boolean {
+  const rules = lines.map(parseRule).filter((r) => r !== undefined);
+  return (path) => {
+    const segments = path.split('/').map(codePoints);
+    const last = rules.findLast((rule) =>
+      segments.some((name, i) => {
+        if (rule.folder && i === segments.length - 1) return false;
+        return rule.anchored
+          ? segmentsMatch(rule.segments, segments.slice(0, i + 1))
+          : nameMatches(rule.segments[0] ?? [], name);
+      }),
+    );
+    return last !== undefined && !last.exclude;
+  };
 }

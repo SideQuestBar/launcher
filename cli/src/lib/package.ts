@@ -13,7 +13,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import countries from '../../../src/i18n/countries-en';
 import { HELP_IMAGE_EXTENSIONS, packageImagePath } from '../../../src/lib/packagePath';
-import { saveFolderProblem, saveRulesMatch, saveRulesProblems } from './saveRules';
+import { saveFolderProblem, saveMatcher, saveRulesProblems } from './saveRules';
 import { paint } from './ui';
 
 export const MANIFEST_FILE = 'manifest.yaml';
@@ -692,7 +692,7 @@ function validateSaveStarts(launchers: unknown, rules: string[] | null, report: 
     else if (opt.memoryCards) warn("'save' / 'preset' is ignored: the option has 'memoryCards'");
     else if (preset && isPackageRelative(preset)) {
       const files = listTree(path.join(report.dir, preset));
-      if (!files.some((f) => saveRulesMatch(rules, f)))
+      if (!files.some(saveMatcher(rules)))
         warn(
           `preset '${preset}' holds no file the save rules include - the launcher refuses to start it`,
         );

@@ -238,20 +238,34 @@ impl Rule {
     }
 }
 
+/// Goes back to the last `**` only, like [`glob`] to the last `*`: trying every
+/// way to spread the folders over all of them takes minutes for `**/**/**/x`.
 fn match_segments(pattern: &[String], path: &[&str]) -> bool {
-    match pattern.split_first() {
-        None => path.is_empty(),
-        Some((p, rest)) if p == "**" => {
+    let (mut pi, mut ni) = (0, 0);
+    let mut star: Option<(usize, usize)> = None;
+    while ni < path.len() {
+        match pattern.get(pi) {
             // At the end: everything inside, not the folder itself.
-            if rest.is_empty() {
-                return !path.is_empty();
+            Some(p) if p == "**" && pi + 1 == pattern.len() => return true,
+            Some(p) if p == "**" => {
+                star = Some((pi, ni));
+                pi += 1;
             }
-            (0..=path.len()).any(|skip| match_segments(rest, &path[skip..]))
+            Some(p) if glob(p, path[ni]) => {
+                pi += 1;
+                ni += 1;
+            }
+            _ => {
+                let Some((star_pi, star_ni)) = star else {
+                    return false;
+                };
+                star = Some((star_pi, star_ni + 1));
+                pi = star_pi + 1;
+                ni = star_ni + 1;
+            }
         }
-        Some((p, rest)) => path
-            .split_first()
-            .is_some_and(|(name, more)| glob(p, name) && match_segments(rest, more)),
     }
+    pi == pattern.len()
 }
 
 fn leads_to(pattern: &[String], path: &[&str]) -> bool {
@@ -669,6 +683,14 @@ mod tests {
             (&["slot[1-3].sav"], &["slot2.sav"], &["slot4.sav"]),
             (&["slot[!1-3].sav"], &["slot4.sav"], &["slot1.sav"]),
             (&["*"], &["a", ".hidden", "x/y"], &[]),
+            (&["**"], &["a", "x/y"], &[]),
+            (&["a/**/**"], &["a/b", "a/b/c"], &["a"]),
+            (&["[]x].sav"], &["].sav", "x.sav"], &["a.sav"]),
+            (
+                &["[z-ab].sav", "[x"],
+                &["b.sav", "[x"],
+                &["a.sav", "z.sav", "x"],
+            ),
             // `!` takes out again, and the last rule wins.
             (
                 &[
@@ -706,6 +728,17 @@ mod tests {
                 assert!(!m.matches(p), "{rules:?} leaves out {p}");
             }
         }
+    }
+
+    // Took minutes when every way to spread the folders over the `**` was tried.
+    #[test]
+    fn any_rule_is_quick() {
+        let started = std::time::Instant::now();
+        let deep = ["a"; 40].join("/");
+        assert!(!matcher(&[&format!("{}b", "**/".repeat(12))]).matches(&deep));
+        assert!(matcher(&[&format!("{}a", "**/a/".repeat(12))]).matches(&deep));
+        assert!(!matcher(&[&format!("{}*b", "*a".repeat(200))]).matches(&"a".repeat(255)));
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
     }
 
     #[test]
