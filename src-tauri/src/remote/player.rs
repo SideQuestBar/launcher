@@ -632,7 +632,8 @@ impl Players {
         }
     }
 
-    /// Adds or removes `game` from the favourites; returns the new list.
+    /// Adds or removes `game` from the favourites; returns the new list, of
+    /// whoever is signed in by then.
     pub fn toggle_favorite(&self, game: &str) -> Result<Vec<String>, LauncherError> {
         let Some((token, session_id)) = self.token() else {
             return Err(LauncherError::Player("nobody is signed in".into()));
@@ -642,11 +643,15 @@ impl Players {
             .is_some_and(|a| a.favorites.iter().any(|f| f == game));
         match self.client.set_favorite(&token, game, on) {
             Ok(favorites) => {
-                if let Some(a) = lock_or_recover(&self.active).as_mut() {
-                    a.favorites = favorites.clone();
+                if let Some(a) = lock_or_recover(&self.active)
+                    .as_mut()
+                    .filter(|a| a.stored.session_id == session_id)
+                {
+                    a.favorites = favorites;
                 }
-                (self.emit)(&self.snapshot_event(None));
-                Ok(favorites)
+                let now = self.snapshot_event(None);
+                (self.emit)(&now);
+                Ok(now.favorites)
             }
             Err(ApiError::PlayerSessionEnded(reason)) => {
                 self.end_local(&session_id, reason.as_deref().unwrap_or("ended"));

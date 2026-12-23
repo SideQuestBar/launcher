@@ -42,6 +42,11 @@ struct Platform {
     /// and never end.
     stalls: Option<&'static str>,
     favorites: Vec<String>,
+    /// `PUT /player/favorites` is answered once this is off again.
+    favorites_wait: bool,
+    favorites_waiting: bool,
+    /// Grace signs in instead of Ada, who all the rest here belongs to.
+    grace: bool,
     /// The player's slot 1 of `ico`: (version, card content).
     save: Option<(u64, Vec<u8>)>,
     /// The player's save files of `neon`: (version, path → content).
@@ -94,7 +99,19 @@ fn respond(stream: &mut TcpStream, status: &str, body: &[u8]) {
     let _ = stream.write_all(body);
 }
 
+/// Who signs in: session, player id and name.
+fn signed_in(p: &Platform) -> String {
+    let (session, id, name) = match p.grace {
+        true => ("S2", "u2", "Grace"),
+        false => ("S1", "u1", "Ada"),
+    };
+    format!(r#""sessionId":"{session}","player":{{"id":"{id}","name":"{name}","image":null}}"#)
+}
+
 fn player_state(p: &Platform) -> String {
+    if p.grace {
+        return format!(r#"{{{},"favorites":[],"saves":[]}}"#, signed_in(p));
+    }
     let mut saves = match &p.save {
         Some((version, data)) => format!(
             r#"{{"game":"ico","slot":1,"emulator":"pcsx2","version":{version},"updatedAt":"t","files":[{{"name":"Mcd001.ps2","sha256":"{}","size":{}}}]}}"#,
@@ -120,7 +137,8 @@ fn player_state(p: &Platform) -> String {
             .join(",");
     }
     format!(
-        r#"{{"sessionId":"S1","player":{{"id":"u1","name":"Ada","image":null}},"favorites":{},"saves":[{saves}]}}"#,
+        r#"{{{},"favorites":{},"saves":[{saves}]}}"#,
+        signed_in(p),
         serde_json::to_string(&p.favorites).unwrap()
     )
 }
@@ -151,6 +169,14 @@ fn handle(stream: &mut TcpStream, st: &Arc<Mutex<Platform>>) {
         let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\n{");
         return std::thread::sleep(Duration::from_secs(40));
     }
+    if p.favorites_wait && route.starts_with("player/favorites/") {
+        p.favorites_waiting = true;
+        while p.favorites_wait {
+            drop(p);
+            std::thread::sleep(Duration::from_millis(10));
+            p = st.lock().unwrap();
+        }
+    }
     match (method.as_str(), route.as_str()) {
         ("POST", "player/logins") => {
             p.polls = 0;
@@ -169,7 +195,8 @@ fn handle(stream: &mut TcpStream, st: &Arc<Mutex<Platform>>) {
                     stream,
                     "200 OK",
                     format!(
-                        r#"{{"status":"approved","token":"{PLAYER_TOKEN}","sessionId":"S1","player":{{"id":"u1","name":"Ada","image":null}}}}"#
+                        r#"{{"status":"approved","token":"{PLAYER_TOKEN}",{}}}"#,
+                        signed_in(&p)
                     )
                     .as_bytes(),
                 )
@@ -650,6 +677,29 @@ fn a_sync_uploads_cards_the_platform_never_got_instead_of_overwriting_them() {
         "not downloaded over"
     );
     assert_eq!(platform.lock().unwrap().blob_requests, 0);
+}
+
+#[test]
+fn a_favourite_answered_after_the_sign_out_is_not_the_next_players() {
+    let (url, platform) = start_platform(Platform {
+        favorites_wait: true,
+        ..Platform::default()
+    });
+    let s = station(&url);
+    sign_in(&s);
+    let answer = std::thread::scope(|scope| {
+        let toggle = scope.spawn(|| s.players.toggle_favorite("celeste"));
+        wait_for("the request", || platform.lock().unwrap().favorites_waiting);
+        s.players.sign_out("user");
+        platform.lock().unwrap().grace = true;
+        sign_in(&s);
+        platform.lock().unwrap().favorites_wait = false;
+        toggle.join().unwrap()
+    });
+    let none: [String; 0] = [];
+    assert_eq!(s.players.state().favorites, none);
+    assert_eq!(answer.unwrap(), none, "the page shows these");
+    assert_eq!(platform.lock().unwrap().favorites, ["celeste"], "Ada's");
 }
 
 #[test]
