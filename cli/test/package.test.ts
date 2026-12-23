@@ -78,6 +78,21 @@ describe('validatePackage', () => {
     ]);
   });
 
+  it('rejects aliases that stand for more than the launcher reads', () => {
+    const dir = makePackage(root, 'aliases', MINIMAL);
+    const extra = (items: string, repeats: number) =>
+      fs.writeFileSync(
+        path.join(dir, 'manifest.yaml'),
+        `${Bun.YAML.stringify(MINIMAL, null, 2)}\nextra:\n  - &a [${items}]\n${'  - *a\n'.repeat(repeats)}`,
+      );
+    extra('1', 10);
+    expect(check(dir).errors).toEqual([]);
+    extra(Array(1000).fill('one').join(', '), 1000);
+    expect(check(dir).errors).toEqual([expect.stringContaining('aliases')]);
+    extra('1, *a', 1);
+    expect(check(dir).errors).toEqual([expect.stringContaining('aliases')]);
+  });
+
   it('rejects missing required fields and an empty launcher list', () => {
     const { developer: _, ...noDeveloper } = MINIMAL;
     expect(check(makePackage(root, 'a', noDeveloper)).errors).toEqual([

@@ -251,7 +251,8 @@ pub fn load_game(dir: &Path) -> Result<LoadedGame, String> {
 
     let content = read_text(dir, MANIFEST_FILE)
         .map_err(|e| format!("'{id}': cannot read {MANIFEST_FILE}: {e}"))?;
-    let value: serde_norway::Value = serde_norway::from_str(&content)
+    let value: serde_norway::Value = crate::yaml_size::check(&content, MAX_TEXT_BYTES)
+        .and_then(|()| serde_norway::from_str(&content))
         .map_err(|e| format!("'{id}': {MANIFEST_FILE} is not valid YAML: {e}"))?;
 
     let mut warnings = Vec::new();
@@ -1744,6 +1745,38 @@ launchers:
         let dir = package(&root, "manifest", &format!("{MINIMAL}# {mebibyte}"));
         let err = load_game(&dir).unwrap_err();
         assert!(err.contains("cannot read manifest.yaml: "), "{err}");
+    }
+
+    #[test]
+    fn a_manifest_can_repeat_a_part_with_an_alias() {
+        let root = TempDir::new().unwrap();
+        let manifest = "title: T\ndeveloper: D\nplayers: 1\nreleaseDate: 2020\nlaunchers:\n  \
+             - type: executable\n    path: bin/game\n    args: &args [--full, --lang, de]\n  \
+             - type: executable\n    path: bin/other\n    args: *args\n";
+        let options = load_game(&package(&root, "g", manifest))
+            .unwrap()
+            .game
+            .launch_options;
+        for option in &options {
+            assert!(
+                matches!(&option.launcher, Launcher::Executable { args, .. } if args.len() == 3),
+                "{option:?}"
+            );
+        }
+    }
+
+    // These 12 kB stand for a million values. Ten times the size used up all
+    // memory at every start, until the package was deleted.
+    #[test]
+    fn a_manifest_whose_aliases_stand_for_too_much_is_refused() {
+        let root = TempDir::new().unwrap();
+        let words = vec!["one"; 1000].join(", ");
+        let manifest = format!(
+            "{MINIMAL}extra:\n  - &a [{words}]\n{}",
+            "  - *a\n".repeat(1000)
+        );
+        let err = load_game(&package(&root, "g", &manifest)).unwrap_err();
+        assert!(err.contains("aliases"), "{err}");
     }
 
     const PS2: &str = "title: T\ndeveloper: D\nplayers: 1\nreleaseDate: 2020\nlaunchers:\n";

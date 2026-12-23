@@ -139,6 +139,25 @@ function readText(dir: string, name: string): string {
   return fs.readFileSync(full, 'utf8');
 }
 
+/**
+ * Mirrors yaml_size.rs: whether a manifest with its aliases written out is
+ * more than the launcher reads. An alias is the same object here, and can
+ * contain itself.
+ */
+function isTooLargeWrittenOut(manifest: unknown): boolean {
+  let bytes = 0;
+  const todo = [manifest];
+  while (todo.length > 0) {
+    const value = todo.pop();
+    bytes += 1 + (typeof value === 'string' ? Buffer.byteLength(value) : 0);
+    if (bytes > MAX_TEXT_BYTES) return true;
+    if (Array.isArray(value)) for (const item of value) todo.push(item);
+    else if (isPlainObject(value))
+      for (const [key, item] of Object.entries(value)) todo.push(key, item);
+  }
+  return false;
+}
+
 /** Image references in help.md: `![alt](src)` and raw-HTML `<img src>`. */
 export function helpImageRefs(md: string): string[] {
   const refs: string[] = [];
@@ -304,6 +323,10 @@ export function validatePackage(dir: string, id: string = path.basename(dir)): P
     manifest = Bun.YAML.parse(raw);
   } catch (err) {
     errors.push(`${MANIFEST_FILE} is not valid YAML: ${(err as Error).message}`);
+    return report;
+  }
+  if (isTooLargeWrittenOut(manifest)) {
+    errors.push(`${MANIFEST_FILE} is too large with its aliases written out`);
     return report;
   }
   if (!isPlainObject(manifest)) {

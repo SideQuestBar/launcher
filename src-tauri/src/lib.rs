@@ -49,6 +49,7 @@ mod util;
 mod webview_report;
 mod webview_watchdog;
 mod window_utils;
+mod yaml_size;
 
 // Re-export the few types integration tests need at crate root.
 pub use types::{Category, Game, LaunchOption, Launcher, LauncherError, LauncherStatus};
