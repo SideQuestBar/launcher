@@ -618,11 +618,15 @@ steam_vulkan_driver() {
 install_steam() {
   case $FAMILY in
     arch)
-      if ! grep -q '^\[multilib\]' /etc/pacman.conf; then
+      # By its packages, not the section: a run that broke off in the upgrade
+      # leaves the section without its package list.
+      if [[ -z $(pacman -Sl multilib 2>/dev/null) ]]; then
         ask "    Steam needs the [multilib] repository. Enable it? (Syncing a new repository requires a full system upgrade, pacman -Syu.)" Y \
           || { warn "Steam not installed."; return; }
-        run cp -n /etc/pacman.conf /etc/pacman.conf.sidelauncher.bak
-        run sed -i '/^#\[multilib\]/{s/^#//;n;s/^#//}' /etc/pacman.conf
+        if ! grep -q '^\[multilib\]' /etc/pacman.conf; then
+          run cp -n /etc/pacman.conf /etc/pacman.conf.sidelauncher.bak
+          run sed -i '/^#\[multilib\]/{s/^#//;n;s/^#//}' /etc/pacman.conf
+        fi
         run pacman -Syu --noconfirm
       fi
       # Pre-selecting the 32-bit Vulkan driver keeps pacman from picking an
