@@ -60,6 +60,15 @@ export async function ask(label: string, defaultValue?: string): Promise<string>
   return value === '' && defaultValue !== undefined ? defaultValue : value;
 }
 
+/**
+ * Says why an answer can't be used, before the question is asked again.
+ * Fails with `--yes`, which would only give the same answer for ever.
+ */
+export function refuse(reason: string): void {
+  if (autoAccept) throw new CliError(`${reason} (run it without --yes to answer yourself)`);
+  console.error(`  ! ${reason}`);
+}
+
 export async function askRequired(label: string, defaultValue?: string): Promise<string> {
   for (;;) {
     const value = await ask(label, defaultValue);
@@ -88,7 +97,7 @@ export async function askChoice<T extends string>(
     const value = (await ask(`${label} [${choices.join('/')}]`, defaultValue)).toLowerCase();
     const match = choices.find((c) => c.toLowerCase() === value);
     if (match) return match;
-    console.error(`  ! pick one of ${choices.join(', ')}`);
+    refuse(`pick one of ${choices.join(', ')}`);
   }
 }
 
@@ -97,6 +106,6 @@ export async function confirm(label: string, defaultValue = true): Promise<boole
     const value = (await ask(`${label} [y/n]`, defaultValue ? 'y' : 'n')).toLowerCase();
     if (value === 'y' || value === 'yes') return true;
     if (value === 'n' || value === 'no') return false;
-    console.error('  ! answer y or n');
+    refuse('answer y or n');
   }
 }

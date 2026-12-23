@@ -43,7 +43,8 @@ your game files, run `check`, then `pack`.
 
 `--out <dir>` picks the parent folder (default: `./games` when a
 `config.yaml` sits in the current directory, otherwise the current
-directory). `--yes` accepts every default.
+directory). `--yes` accepts every default, and fails when one can't be used
+(an id that is taken).
 
 ### `steam`
 

@@ -13,7 +13,7 @@ import {
   validatePackage,
 } from '../lib/package';
 import { defaultScaffoldDir } from '../lib/paths';
-import { acceptDefaults, ask, askChoice, askList, askRequired } from '../lib/prompt';
+import { acceptDefaults, ask, askChoice, askList, askRequired, refuse } from '../lib/prompt';
 import { slugifyTitle } from '../lib/steam';
 import { fail, info, paint } from '../lib/ui';
 import { shipSteps } from './scaffold';
@@ -32,8 +32,8 @@ export async function askCountries(label: string, defaults: string[] = []): Prom
     const codes = (await askList(label, defaults)).map((c) => c.toUpperCase());
     const unknown = codes.filter((c) => !isKnownCountry(c));
     if (unknown.length === 0) return codes;
-    console.error(
-      `  ! unknown code(s) ${unknown.join(', ')} - use ISO 3166-1 alpha-2 codes such as GB, US, HU (ENG/SCT/WAL also work)`,
+    refuse(
+      `unknown code(s) ${unknown.join(', ')} - use ISO 3166-1 alpha-2 codes such as GB, US, HU (ENG/SCT/WAL also work)`,
     );
   }
 }
@@ -42,13 +42,13 @@ export async function askGameId(outDir: string, suggested: string): Promise<stri
   for (;;) {
     const id = await askRequired('id (package folder name, kebab-case)', suggested);
     if (!isValidGameId(id)) {
-      console.error(
-        "  ! ids may only contain letters, digits, '-', '_' and '.' and must start with a letter or digit",
+      refuse(
+        "ids may only contain letters, digits, '-', '_' and '.', must start with a letter or digit and be at most 64 characters",
       );
       continue;
     }
     if (fs.existsSync(path.join(outDir, id, MANIFEST_FILE))) {
-      console.error(`  ! ${path.join(outDir, id)} already has a manifest - pick another id`);
+      refuse(`${path.join(outDir, id)} already has a manifest - pick another id`);
       continue;
     }
     return id;
@@ -72,7 +72,7 @@ export async function askLauncher(id: string): Promise<Record<string, unknown>> 
           launcher.appId = Number(raw);
           break;
         }
-        console.error('  ! the appId is the number in the store URL');
+        refuse('the appId is the number in the store URL');
       }
       break;
     }
