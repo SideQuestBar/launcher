@@ -5,14 +5,15 @@
 // source of truth): anything the loader rejects is an `error` here, anything
 // it logs and skips over is a `warning`. A few extra checks the launcher
 // can't afford at boot (missing packaged files, unlabelled launch options,
-// executables without their executable bit, help.md images that won't be
-// shown) are reported as warnings too.
+// executables without their executable bit, help.md images and QR codes that
+// won't be shown) are reported as warnings too.
 // Keep this file, games.rs and docs/game-packages.md in sync.
 
 import fs from 'node:fs';
 import path from 'node:path';
 import countries from '../../../src/i18n/countries-en';
 import { HELP_IMAGE_EXTENSIONS, packageImagePath } from '../../../src/lib/packagePath';
+import { fitsQrCode } from '../../../src/lib/qrLink';
 import { saveFolderProblem, saveMatcher, saveRulesProblems } from './saveRules';
 import { paint } from './ui';
 import { parseYaml, readUtf8 } from './yaml-read';
@@ -385,6 +386,8 @@ export function validatePackage(dir: string, id: string = path.basename(dir)): P
   requireScalar('players');
   requireScalar('releaseDate');
   optionalString('qrUrl');
+  if (typeof manifest.qrUrl === 'string' && !fitsQrCode(manifest.qrUrl))
+    warnings.push("'qrUrl' is too long for a QR code (at most 2,953 bytes) - it isn't shown");
   optionalString('qrLabel');
 
   // Most optional fields may be left blank, but not this one (nor the ones

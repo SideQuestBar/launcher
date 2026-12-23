@@ -356,6 +356,15 @@ describe('validatePackage', () => {
     expect(report.errors).toEqual(['launchers[2].save must be a string']);
   });
 
+  it('warns about a link too long for a QR code', () => {
+    const qrUrl = `https://x.invalid/${'游'.repeat(1000)}`;
+    const report = check(makePackage(root, 'qr', { ...MINIMAL, qrUrl }));
+    expect(report.errors).toEqual([]);
+    expect(report.warnings).toContain(
+      "'qrUrl' is too long for a QR code (at most 2,953 bytes) - it isn't shown",
+    );
+  });
+
   it('warns about unknown keys and non-ISO country codes', () => {
     const report = check(
       makePackage(root, 'a', {
