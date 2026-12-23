@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from 'bun:te
 import fs from 'node:fs';
 import { acceptDefaults } from '../src/lib/prompt';
 import { main } from '../src/main';
-import { MINIMAL, makePackage, tempDir } from './helpers';
+import { MINIMAL, makePackage, tempDir, touch } from './helpers';
 
 const PNG = Uint8Array.of(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0);
 const CELESTE = {
@@ -65,6 +65,18 @@ describe('steam', () => {
     ]);
     expect(fs.readdirSync(`${root}/celeste/screenshots`).sort()).toEqual(['1.png', '2.png']);
     expect(stdout).toContain('OK  celeste');
+  });
+
+  it('keeps the pictures a folder without a manifest already has', async () => {
+    const own = ['cover.webp', 'background.png', 'logo.png', 'screenshots/1.jpg'];
+    for (const file of own) touch(`${root}/celeste`, file, 'mine');
+    expect(await runSteam()).toBe(0);
+    for (const file of own) {
+      expect(fs.readFileSync(`${root}/celeste/${file}`, 'utf8')).toBe('mine');
+      expect(stdout).toContain(`Keeping ${file}`);
+    }
+    expect(fs.readdirSync(`${root}/celeste`).length).toBe(5);
+    expect(fs.readdirSync(`${root}/celeste/screenshots`).sort()).toEqual(['1.jpg', '2.png']);
   });
 
   it.each([

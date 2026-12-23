@@ -53,7 +53,8 @@ description from Steam's public store API, downloads the library cover
 (2:3 capsule, falling back to the wide header), the hero background, the
 transparent logo and up to six screenshots, and writes a manifest with a
 `steam` launch option. Images keep the format Steam serves (JPEG or PNG)
-under the launcher's conventional names; the launcher accepts both.
+under the launcher's conventional names; the launcher accepts both. Pictures
+the folder already has are kept.
 
 A scaffold only produces the package folder and never touches a launcher's
 `config.yaml`; filing the game under a category is the operator's step

@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Artwork downloads shared by the store scaffolds (`steam`, `itch`).
 
+import fs from 'node:fs';
 import path from 'node:path';
 import { fetchOk } from './http';
 import { sniffImage } from './images';
+import { IMAGE_EXTENSIONS } from './package';
 import { info } from './ui';
 
 export interface Download {
@@ -34,9 +36,19 @@ export async function downloadImage(url: string, dir: string, stem: string): Pro
   return rel;
 }
 
-/** Downloads every planned image, reporting each line; a failure never aborts the scaffold. */
+/**
+ * Downloads every planned image the package doesn't have yet, reporting each
+ * line; a failure never aborts the scaffold.
+ */
 export async function downloadAll(plan: Download[], dir: string): Promise<void> {
   for (const item of plan) {
+    const own = IMAGE_EXTENSIONS.map((ext) => `${item.stem}.${ext}`).find((file) =>
+      fs.existsSync(path.join(dir, file)),
+    );
+    if (own) {
+      info(`Keeping ${own}, which is already there`);
+      continue;
+    }
     process.stdout.write(`Downloading ${item.label}… `);
     try {
       info(await downloadImage(item.url, dir, item.stem));
