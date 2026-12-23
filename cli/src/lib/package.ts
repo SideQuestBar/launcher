@@ -159,6 +159,23 @@ function isTooLargeWrittenOut(manifest: unknown): boolean {
   return false;
 }
 
+/**
+ * `<dir>/<rel>`, if the package has it under exactly that name. Windows and
+ * macOS also find `bin\Game.exe` or `Bin/game.exe`, the stations don't.
+ */
+function findInPackage(dir: string, rel: string): string | undefined {
+  let at = dir;
+  for (const name of rel.split('/').filter((s) => s !== '' && s !== '.')) {
+    try {
+      if (!fs.readdirSync(at).includes(name)) return undefined;
+    } catch {
+      return undefined;
+    }
+    at = path.join(at, name);
+  }
+  return fs.existsSync(at) ? at : undefined;
+}
+
 /** Image references in help.md: `![alt](src)` and raw-HTML `<img src>`. */
 export function helpImageRefs(md: string): string[] {
   const refs: string[] = [];
@@ -503,8 +520,8 @@ function checkHelpImages(md: string, dir: string, warnings: string[]) {
       );
       continue;
     }
-    const full = path.join(dir, ...segments);
-    if (!fs.existsSync(full)) {
+    const full = findInPackage(dir, segments.join('/'));
+    if (!full) {
       warnings.push(`${HELP_FILE}: image '${ref}' not found inside the package`);
     } else if (!resolvesInside(dir, full)) {
       warnings.push(`${HELP_FILE}: image '${ref}' resolves outside the package folder`);
@@ -671,10 +688,16 @@ function validateLaunchOption(
   // refuse a symlink that leads out of the package (the launcher does).
   const shipped = (rel: unknown, what: string): string | undefined => {
     if (typeof rel !== 'string' || !isPackageRelative(rel)) return undefined;
-    const full = path.join(dir, rel);
-    if (!fs.existsSync(full)) {
+    const full = findInPackage(dir, rel);
+    if (!full) {
+      const other = fs.existsSync(path.join(dir, rel));
+      const hint = rel.includes('\\')
+        ? " - write '/' between folders"
+        : other
+          ? ' - upper and lower case must match'
+          : '';
       if (what !== 'workingDir')
-        warnings.push(`${where}: ${what} '${rel}' not found inside the package`);
+        warnings.push(`${where}: ${what} '${rel}' not found inside the package${hint}`);
       return undefined;
     }
     if (!resolvesInside(dir, full)) {
@@ -686,7 +709,7 @@ function validateLaunchOption(
   if (type === 'executable' && typeof opt.path === 'string') {
     // A bare name (`love`, `python3`) is looked up on PATH unless the
     // package ships a file by that name.
-    if (opt.path.includes('/') || fs.existsSync(path.join(dir, opt.path))) {
+    if (/[\\/]/.test(opt.path) || fs.existsSync(path.join(dir, opt.path))) {
       const full = shipped(opt.path, 'path');
       if (full && process.platform !== 'win32' && !isExecutable(full))
         warnings.push(
@@ -743,7 +766,8 @@ function validateSaveStarts(launchers: unknown, rules: string[] | null, report: 
     if (!rules) warn("'save' / 'preset' is ignored: the game has no usable 'saves'");
     else if (opt.memoryCards) warn("'save' / 'preset' is ignored: the option has 'memoryCards'");
     else if (preset && isPackageRelative(preset)) {
-      const files = listTree(path.join(report.dir, preset));
+      const folder = findInPackage(report.dir, preset);
+      const files = folder ? listTree(folder) : [];
       if (!files.some(saveMatcher(rules)))
         warn(
           `preset '${preset}' holds no file the save rules include - the launcher refuses to start it`,

@@ -479,6 +479,23 @@ describe('validatePackage', () => {
     },
   );
 
+  it('says that folders are separated by `/`, also on Windows', () => {
+    const report = check(
+      makePackage(root, 'win', {
+        ...MINIMAL,
+        launchers: [
+          { type: 'proton', exe: 'bin\\Game.exe' },
+          { type: 'executable', path: 'bin\\game' },
+        ],
+      }),
+    );
+    expect(report.errors).toEqual([]);
+    for (const what of ["exe 'bin\\Game.exe'", "path 'bin\\game'"])
+      expect(report.warnings).toContainEqual(
+        expect.stringContaining(`${what} not found inside the package - write '/' between folders`),
+      );
+  });
+
   it('checks preset memory cards like the launcher', () => {
     const ps2 = (memoryCards: string) => ({
       ...MINIMAL,
