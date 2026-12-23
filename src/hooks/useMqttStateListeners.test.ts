@@ -207,6 +207,21 @@ describe('useMqttStateListeners', () => {
     expect(actions.setView).toHaveBeenCalledWith('easter-egg');
   });
 
+  it.each([
+    ['locked launcher', { locked: true }],
+    ['a game is running', { gameRunning: true }],
+    ['a game is launching', { launching: true }],
+    ['the countdown to a launch', { launchingGame: makeState().games[0] }],
+  ])('easter_egg_triggered is ignored: %s', async (_label, overrides) => {
+    const { handlers } = wireListen();
+    const actions = makeActions();
+    await useMqttStateListeners({ state: makeState(overrides), actions });
+
+    handlers.get('easter_egg_triggered')?.({ payload: {} });
+
+    expect(actions.setView).not.toHaveBeenCalled();
+  });
+
   it('slideshow_triggered activates the slideshow on a clean main view', async () => {
     const { handlers } = wireListen();
     const actions = makeActions();

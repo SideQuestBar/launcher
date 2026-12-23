@@ -35,6 +35,7 @@ export interface UseMqttStateListenersArgs {
 
 export async function useMqttStateListeners(args: UseMqttStateListenersArgs): Promise<() => void> {
   const { state, actions } = args;
+  const playing = () => state.gameRunning || state.launching || state.launchingGame !== null;
 
   const unlistenLock = await listen<LockChangedPayload>('lock_changed', ({ payload }) => {
     actions.setLocked(payload.locked);
@@ -62,6 +63,8 @@ export async function useMqttStateListeners(args: UseMqttStateListenersArgs): Pr
   );
 
   const unlistenEasterEgg = await listen('easter_egg_triggered', () => {
+    // Over a game it would only keep Guide from opening the in-game menu.
+    if (state.locked || playing()) return;
     actions.setView('easter-egg');
   });
 
@@ -72,7 +75,7 @@ export async function useMqttStateListeners(args: UseMqttStateListenersArgs): Pr
     // while a game is launching/running or when it's already up.
     if (!canShowSlideshow(state)) return;
     if (state.idleActive) return;
-    if (state.gameRunning || state.launching || state.launchingGame) return;
+    if (playing()) return;
     // Dismiss any modal sitting on top of the carousel so the slideshow
     // shows over a clean main view.
     if (state.view !== 'main') actions.setView('main');

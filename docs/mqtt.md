@@ -182,7 +182,7 @@ A command whose payload is a JSON object with a `"requestId"` gets it echoed in 
 
 #### Fire-and-forget commands
 
-`easter_egg` and `slideshow` / `start_slideshow` ack `ok=true` as soon as the event is handed to the frontend. **That is all `ok=true` means for these two: "event dispatched", not "action performed."** The frontend applies its own gating and may silently drop the event - the slideshow, for instance, refuses to start while a game is launching or running, while the UI is locked, while `only_game` is set, with no games configured, or when it is already on screen. There is no negative ack for those cases.
+`easter_egg` and `slideshow` / `start_slideshow` ack `ok=true` as soon as the event is handed to the frontend. **That is all `ok=true` means for these two: "event dispatched", not "action performed."** The frontend applies its own gating and may silently drop the event - the slideshow, for instance, refuses to start while a game is launching or running, while the UI is locked, while `only_game` is set, with no games configured, or when it is already on screen. The easter egg is ignored while a game is launching or running and while the UI is locked. There is no negative ack for those cases.
 
 To confirm a slideshow actually started, watch the state instead of the ack: `state/slideshow` flips to `ON` (or `slideshow` becomes `true` in the state JSON). The easter-egg overlay is not reflected in the state payload at all, so it cannot be confirmed over MQTT.
 

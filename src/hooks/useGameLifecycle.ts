@@ -4,8 +4,8 @@
  * `game_restart_failed` Tauri listeners.
  *
  * On `game_started` this hook just records the timestamp (used by the idle
- * prompt's post-launch grace) and flips the store's `gameRunning` /
- * `launching` flags.
+ * prompt's post-launch grace), flips the store's `gameRunning` /
+ * `launching` flags and closes whatever was open on the launcher.
  *
  * On `game_stopped` it tears down every piece of in-game UI state - the
  * close-game dialog, the in-game menu, the idle prompt, the close-timeout
@@ -108,6 +108,9 @@ export async function useGameLifecycle(args: UseGameLifecycleArgs): Promise<() =
   const unlistenStarted = await listen<GameStartedPayload>('game_started', ({ payload }) => {
     actions.setLaunching(false);
     actions.setGameRunning(true, payload.gameId);
+    // A game started over MQTT finds the launcher in any view, and the
+    // in-game menu only takes input in this one.
+    actions.setView('playing');
     setRestartable(payload.restartable);
     // Start the post-launch grace clock - the in-game idle prompt is
     // suppressed until `postLaunchGraceSecs` have elapsed. Monotonic

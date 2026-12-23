@@ -434,6 +434,26 @@ describe('per-game help', () => {
   });
 });
 
+describe('a game started over MQTT', () => {
+  it.each(['media', 'settings', 'easter-egg'] as const)(
+    'closes the %s view, so that Guide opens a menu that works',
+    async (view) => {
+      const { getByRole } = await boot();
+      vi.stubEnv('DEV', false);
+      await waitFor(() => expect(handlers.has('game_started')).toBe(true));
+      appActions().setView(view);
+      handlers.get('game_started')?.({ payload: { gameId: 'celeste', restartable: false } });
+      expect(appState().view).toBe('playing');
+
+      pad('home');
+      expect(getByRole('button', { name: t('playing.resumeGame') })).toBeInTheDocument();
+      vi.mocked(invoke).mockClear();
+      pad('a');
+      expect(vi.mocked(invoke)).toHaveBeenCalledWith('close_ingame_menu', { leaveGame: false });
+    },
+  );
+});
+
 describe('restarting a game from the in-game menu', () => {
   const start = async (restartable: boolean) => {
     const app = await boot();
