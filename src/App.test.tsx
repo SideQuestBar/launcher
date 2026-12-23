@@ -542,6 +542,13 @@ describe('a game started over MQTT', () => {
     expect(appState().ingameMenuActive).toBe(true);
   });
 
+  it('ends the countdown of another game', async () => {
+    await start(() => appActions().setLaunchingGame(appState().games[1]));
+    expect(appState().launchingGame).toBeNull();
+    pad('home');
+    expect(appState().ingameMenuActive).toBe(true);
+  });
+
   it.each(['media', 'settings', 'easter-egg'] as const)(
     'closes the %s view, so that Guide opens a menu that works',
     async (view) => {
