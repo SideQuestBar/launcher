@@ -221,6 +221,25 @@ describe('useIdleController', () => {
     expect(bag.actions.setIdleActive).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['prompt over a paused game', { gameRunning: true, view: 'playing' }, 'gameStartedAt'],
+    ['slideshow', { gameRunning: false }, null],
+  ] as const)('starts counting anew when the launcher is unlocked: %s', (_, state, game) => {
+    const bag = makeArgs({ state: { ...state, locked: true }, gameStartedAt: game ? 1 : 0 });
+    const fired = game ? bag.setInGameIdlePromptActive : bag.actions.setIdleActive;
+    start(bag);
+    // Locked for an hour.
+    perfNow.mockReturnValue(3_600_000);
+    vi.advanceTimersByTime(2_000);
+    bag.state.locked = false;
+    perfNow.mockReturnValue(3_629_000);
+    vi.advanceTimersByTime(2_000);
+    expect(fired).not.toHaveBeenCalled();
+    perfNow.mockReturnValue(3_631_000);
+    vi.advanceTimersByTime(2_000);
+    expect(fired).toHaveBeenCalledWith(true);
+  });
+
   // IDLE-01: slideshow fires after idleTimeoutSecs of inactivity when no
   // game is running.
   it('fires the slideshow when no game is running and idle threshold passed', () => {

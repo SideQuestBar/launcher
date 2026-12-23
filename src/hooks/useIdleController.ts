@@ -76,13 +76,19 @@ export function useIdleController(args: UseIdleControllerArgs): () => void {
     intervalMs = DEFAULT_TICK_MS,
   } = args;
 
+  /** The last tick that found the launcher locked: nobody could give input. */
+  let lockedAt = 0;
+
   const id = window.setInterval(() => {
     const cfg = state.uiConfig.idleMode;
     if (cfg.idleTimeoutSecs <= 0) return;
-    if (state.locked) return;
+    if (state.locked) {
+      lockedAt = performance.now();
+      return;
+    }
     // Both setter and reader use `performance.now()` (monotonic) so an NTP
     // step backwards mid-session can't yield a negative delta.
-    const idleMs = performance.now() - lastInputAt();
+    const idleMs = performance.now() - Math.max(lastInputAt(), lockedAt);
     if (idleMs <= cfg.idleTimeoutSecs * 1000) return;
 
     // Branch 1: in-game idle prompt.
