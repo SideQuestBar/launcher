@@ -261,7 +261,7 @@ Key state fields:
 | `selectedCategoryId` | `string` | Active category tab |
 | `selectedGameIndex` | `number` | Cursor within the filtered game list |
 | `gameRunning` | `boolean` | Whether a game process is active |
-| `onlyGameId` | `string \| null` | Kiosk single-game restriction. When set, the carousel and category strip are hidden and the slideshow is disabled. |
+| `onlyGameId` | `string \| null` | Kiosk single-game restriction. When set, the carousel and category strip are hidden and the slideshow is disabled. Read it with `onlyGame(state)`: while that game isn't there, nothing is restricted. |
 | `lockedCategoryId` | `string \| null` | Kiosk single-category restriction (set via MQTT). When set, the category-cycle controls and tab strip are hidden, `selectGameById` refuses to leave the category, and the slideshow is scoped to that category's games. |
 | `locked` | `boolean` | Input lock (set via MQTT) |
 | `launchingGame` | `Game \| null` | Game currently in the pre-launch countdown |

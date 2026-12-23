@@ -3,7 +3,7 @@ import { Star } from 'lucide-solid';
 import { createMemo, createSelector, For, Show } from 'solid-js';
 import { useCarouselWindow } from '../hooks/useCarouselWindow';
 import { tileImageUrl } from '../lib/media';
-import { useLauncherStore } from '../store';
+import { onlyGame, useLauncherStore } from '../store';
 import ControlHint from './ControlHint';
 import s from './GameCarousel.module.css';
 
@@ -29,7 +29,7 @@ export default function GameCarousel() {
   // carousel + category strip add nothing useful, so the whole section is
   // suppressed (the game's info panel still renders).
   return (
-    <Show when={state.onlyGameId === null}>
+    <Show when={!onlyGame(state)}>
       <section class={s.carouselSection}>
         {/* Category tabs are suppressed when a category is locked - the
             launcher behaves as if only that category exists, so showing

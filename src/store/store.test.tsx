@@ -710,6 +710,29 @@ describe('LauncherStore reloadData', () => {
     expect(state.launchPickerOpen).toBe(false);
   });
 
+  it('shows the other games while the only game allowed is gone', () => {
+    const [state, actions] = mountStore();
+    const [a, b, c] = ['a', 'b', 'c'].map((id) => makeGame({ id }));
+    actions.setData([a, b, c], []);
+    actions.setOnlyGameId('b');
+    expect(ids(actions.filteredGames())).toEqual(['b']);
+
+    actions.reloadData([a, c], []);
+    expect(ids(actions.filteredGames())).toEqual(['a', 'c']);
+    expect(ids(slideshowGames(state))).toEqual(['a', 'c']);
+    expect(canShowSlideshow(state)).toBe(true);
+    actions.navigateCarousel('right');
+    expect(actions.currentGame()?.id).toBe('c');
+    actions.selectGameById('a');
+    expect(actions.currentGame()?.id).toBe('a');
+    actions.navigateCarousel('right');
+
+    // Back again, and with it the restriction.
+    actions.reloadData([a, b, c], []);
+    expect(ids(actions.filteredGames())).toEqual(['b']);
+    expect(actions.currentGame()?.id).toBe('b');
+  });
+
   it('drops a locked category the reload removed', () => {
     const [state, actions] = mountStore();
     actions.setData([makeGame({ id: 'a' })], [{ id: 'one', label: 'One', gameIds: ['a'] }]);

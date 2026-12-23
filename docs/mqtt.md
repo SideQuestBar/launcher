@@ -314,7 +314,7 @@ When `only_game` is set to a game ID:
   - sending an empty payload, or
   - sending one of the sentinel strings `all`, `all_games`, `any`, `clear`, `reset`, `none`, `null` (case-insensitive), or
   - publishing anything to `cmd/clear_only_game` (HA-friendly button).
-- Unknown game ids are rejected with `cmd_result.ok=false`; the launcher will not silently lock onto a non-existent id.
+- Unknown game ids are rejected with `cmd_result.ok=false`; the launcher will not silently lock onto a non-existent id. When the game is removed later, the other games are shown until it is back or the restriction is cleared.
 - The restriction is reflected in the `only_game` field of the state payload.
 
 This is useful for managed environments where you want to restrict access to a single title at a given time without changing the config file.

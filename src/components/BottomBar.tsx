@@ -5,7 +5,7 @@ import gamepad2 from '../assets/gamepad2.png';
 import gamepad3 from '../assets/gamepad3.png';
 import gamepad4 from '../assets/gamepad4.png';
 import { locale, t } from '../i18n';
-import { useLauncherStore } from '../store';
+import { onlyGame, useLauncherStore } from '../store';
 import type { TimeFormat } from '../types';
 import s from './BottomBar.module.css';
 import ControlHint from './ControlHint';
@@ -95,7 +95,7 @@ export default function BottomBar() {
               to the tabs they cycle. The horizontal navigate hint stays
               whenever the carousel is shown - only-game mode collapses it
               to one entry, but a locked category usually still has several. */}
-          <Show when={state.onlyGameId === null}>
+          <Show when={!onlyGame(state)}>
             <ControlHint controls={['ls-h', 'dpad-h']} label={t('hints.navigate')} />
           </Show>
           <ControlHint controls={['ls-v', 'dpad-v']} label={t('hints.scroll')} />

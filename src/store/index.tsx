@@ -231,6 +231,16 @@ export function categoryGames(state: LauncherState, categoryId: string | null): 
 }
 
 /**
+ * The game the cabinet is restricted to over MQTT (`only_game`). `undefined`
+ * also while that game is gone: a restriction to it would leave the screen
+ * empty, with no button that helps.
+ */
+export function onlyGame(state: LauncherState): Game | undefined {
+  if (state.onlyGameId === null) return undefined;
+  return state.games.find((g) => g.id === state.onlyGameId);
+}
+
+/**
  * Games the idle slideshow is allowed to show.
  *
  * The screensaver is the one surface that would otherwise advertise the
@@ -243,7 +253,8 @@ export function categoryGames(state: LauncherState, categoryId: string | null): 
  * slideshow spans every category, not just the selected one.
  */
 export function slideshowGames(state: LauncherState): Game[] {
-  if (state.onlyGameId !== null) return state.games.filter((g) => g.id === state.onlyGameId);
+  const only = onlyGame(state);
+  if (only) return [only];
   if (state.lockedCategoryId !== null) return categoryGames(state, state.lockedCategoryId);
   // Games outside every category are hidden from the carousel, so they
   // stay out of the screensaver too (dismissing a slide selects its game).
@@ -264,7 +275,7 @@ export function canShowSlideshow(state: LauncherState): boolean {
   if (state.locked) return false;
   // only_game mode: the screensaver would loop a single slide forever,
   // which is worse than nothing.
-  if (state.onlyGameId !== null) return false;
+  if (onlyGame(state)) return false;
   return slideshowGames(state).length > 0;
 }
 
@@ -347,8 +358,8 @@ export function LauncherStoreProvider(props: { children: JSX.Element }) {
       }) as SetStoreFunction<LauncherState>);
 
   const filteredGames = createMemo(() => {
-    if (state.onlyGameId !== null) return state.games.filter((g) => g.id === state.onlyGameId);
-    return categoryGames(state, state.selectedCategoryId);
+    const only = onlyGame(state);
+    return only ? [only] : categoryGames(state, state.selectedCategoryId);
   });
 
   const currentGame = createMemo(() => filteredGames()[state.selectedGameIndex]);
@@ -509,7 +520,7 @@ export function LauncherStoreProvider(props: { children: JSX.Element }) {
           // In only-game mode there's only one game in the carousel and the
           // category concept doesn't apply, so just reset the screenshot and
           // bail.
-          if (s.onlyGameId !== null) {
+          if (onlyGame(s)) {
             s.selectedScreenshotIndex = 0;
             return;
           }
@@ -540,7 +551,7 @@ export function LauncherStoreProvider(props: { children: JSX.Element }) {
     navigateCarousel(dir) {
       setState(
         produce((s) => {
-          if (s.onlyGameId !== null) return;
+          if (onlyGame(s)) return;
           // Solid recomputes stale memos on read even mid-`produce`, so the
           // shared derivation is safe to use here.
           const total = filteredGames().length;
@@ -570,7 +581,7 @@ export function LauncherStoreProvider(props: { children: JSX.Element }) {
         produce((s) => {
           // Suppress category cycling when only-game OR locked-category
           // is active - both modes pin the carousel to a fixed scope.
-          if (s.onlyGameId !== null) return;
+          if (onlyGame(s)) return;
           if (s.lockedCategoryId !== null) return;
           const total = s.categories.length;
           if (total === 0) return;

@@ -53,6 +53,7 @@ describe('BottomBar', () => {
     const { queryByText } = renderWithStore(
       () => <BottomBar />,
       (actions) => {
+        actions.setData([makeGame({ id: 'celeste' })], []);
         actions.setView('main');
         actions.setOnlyGameId('celeste');
       },
