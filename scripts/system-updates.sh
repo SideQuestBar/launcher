@@ -117,6 +117,10 @@ download_arch() {
     "${pacman[@]}" -Sw "${keyrings[@]}"
     mapfile -t keyrings < <("${pacman[@]}" -S --print --print-format '%l' "${keyrings[@]}" | sed -n 's|^file://||p')
     (( ${#keyrings[@]} )) || fail "the downloaded keyring packages were not found"
+    # A lock no pacman holds open is a leftover of a crash or power cut.
+    if [[ -e $db/db.lck ]] && command -v fuser >/dev/null && ! fuser -s "$db/db.lck"; then
+      rm -f "$db/db.lck"
+    fi
     pacman -U --noconfirm --needed "${keyrings[@]}"
   fi
   "${pacman[@]}" -Suw
