@@ -27,6 +27,20 @@ afterEach(() => {
 
 const check = (dir: string, id?: string) => validatePackage(dir, id);
 
+/** The report on a package with exactly this manifest. */
+const checkText = (manifest: string | Uint8Array) =>
+  check(path.dirname(touch(path.join(root, 'text'), 'manifest.yaml', manifest)));
+
+/** A valid manifest as text, with room for more lines. */
+const manifest = (fields = '', option = '') => `title: Celeste
+developer: Maddy
+players: 1
+releaseDate: 2018
+${fields}launchers:
+  - type: executable
+    path: celeste
+${option}`;
+
 describe('validatePackage', () => {
   it('accepts a minimal manifest, coercing numeric players / releaseDate', () => {
     const report = check(makePackage(root, 'celeste', MINIMAL));
@@ -226,6 +240,120 @@ describe('validatePackage', () => {
         "'country' must be a string or a list of strings",
       ]),
     );
+  });
+
+  it('refuses text the launcher cannot read', () => {
+    expect(checkText(manifest()).errors).toEqual([]);
+    expect(checkText(Buffer.from(manifest('# déjà vu\n'), 'latin1')).errors).toEqual([
+      expect.stringContaining('UTF-8'),
+    ]);
+    expect(checkText(`\ufeff${manifest()}`).errors).toEqual([
+      expect.stringContaining('byte order mark'),
+    ]);
+    for (const [char, code] of [
+      ['\u000b', 'U\\+000B'],
+      ['\u007f', 'U\\+007F'],
+      ['\u2028', 'U\\+2028'],
+    ])
+      expect(checkText(manifest(`publisher: Co${char}op\n`)).errors).toEqual([
+        expect.stringMatching(`line 5 holds an invisible character .${code}`),
+      ]);
+    // An odd line break does no harm where a line may end.
+    for (const fine of ['tags: [Pokémon, 日本, 🎉]\r\n', 'publisher: Co\u2028\n', '# note\u0085\n'])
+      expect(checkText(manifest(fine)).errors).toEqual([]);
+  });
+
+  it('refuses a key given twice, wherever it is', () => {
+    const twice = (key: string, where = '') => [`${where}'${key}' is given twice`];
+    expect(checkText(manifest('title: Again\n')).errors).toEqual(twice('title'));
+    expect(checkText(manifest('', '    path: other\n')).errors).toEqual(
+      twice('path', 'launchers[1]: '),
+    );
+    expect(checkText(manifest('controllerLayout: {a: Jump, "a": Run}\n')).errors).toEqual(
+      twice('a', 'controllerLayout: '),
+    );
+    expect(checkText('{"title":"T","title":"U"}').errors).toContain(twice('title')[0]);
+  });
+
+  it('refuses a key that is not text', () => {
+    for (const key of ['1', '1.5', 'true', '~'])
+      expect(checkText(manifest(`controllerLayout:\n  a: Jump\n  ${key}: Run\n`)).errors).toEqual([
+        `controllerLayout: the key ${key} must be text - put it in quotes`,
+      ]);
+    const fine = 'controllerLayout:\n  "1": Run\n  y: Jump\n  2nd: Run\n';
+    expect(checkText(manifest(fine)).errors).toEqual([]);
+  });
+
+  it('does not take keys over from `<<`: the launcher ignores it', () => {
+    const report =
+      checkText(`${manifest().replace('  - type', '  - &first\n    type')}  - <<: *first
+    label: Again
+`);
+    expect(report.errors).toEqual([expect.stringContaining('launchers[2].type must be one of')]);
+  });
+
+  it('is not misled by texts that look like keys', () => {
+    const report = checkText(
+      manifest(
+        [
+          'description: |',
+          '  jump: A',
+          '  jump: B',
+          '  1: C, 1: D',
+          'tags: ["a, b: c", \'{x: 1, x: 2}\']  # tags: none, tags: none',
+          'controllerLayout:',
+          '  a: "Jump, jump: twice"',
+          '  dpad: Move # a: b',
+          '',
+        ].join('\n'),
+      ),
+    );
+    expect(report.errors).toEqual([]);
+    expect(report.inventory.controllerKeys).toEqual(['a', 'dpad']);
+  });
+
+  it('refuses fields left blank where the launcher needs a value', () => {
+    expect(checkText(manifest('country:\n')).errors).toEqual([
+      "'country' has no value - remove it or give it one",
+    ]);
+    expect(checkText(manifest('', '    args:\n')).errors).toEqual([
+      'launchers[1].args has no value - remove it or give it one',
+    ]);
+    const proton = manifest().replace('executable', 'proton').replace('path:', 'exe:');
+    expect(checkText(`${proton}    extraEnv:\n`).errors).toEqual([
+      'launchers[1].extraEnv has no value - remove it or give it one',
+    ]);
+    // These the launcher takes as absent.
+    const blank = 'publisher:\ntags:\nqrUrl:\ndescription:\ncontrollerLayout:\nsaves:\n';
+    expect(checkText(manifest(blank, '    label:\n    workingDir:\n')).errors).toEqual([]);
+  });
+
+  it('refuses the package folder itself as a preset', () => {
+    const disc = manifest().replace('executable', 'pcsx2').replace('path:', 'isoPath:');
+    for (const folder of ['.', './', './/.'])
+      expect(checkText(`${disc}    memoryCards: ${folder}\n`).errors).toEqual([
+        expect.stringContaining(`'memoryCards: ${folder}' must be a folder inside the package`),
+      ]);
+    // The platform names a preset with `/` whichever way it is written.
+    for (const folder of ['.', './', 'a\\..\\b', '\\saves'])
+      expect(checkText(manifest('', `    preset: ${folder}\n`)).errors).toEqual([
+        expect.stringContaining(`'preset: ${folder}' must be a folder inside the package`),
+      ]);
+    for (const folder of ['./saves//all/', '""', '" "'])
+      expect(checkText(manifest('', `    preset: ${folder}\n`)).errors).toEqual([]);
+  });
+
+  it('checks the fields of a personal-save option that it does not use', () => {
+    const report = check(
+      makePackage(root, 'p', {
+        ...MINIMAL,
+        launchers: [
+          { type: 'pcsx2', isoPath: 'a.iso' },
+          { type: 'personal-save', save: 5 },
+        ],
+      }),
+    );
+    expect(report.errors).toEqual(['launchers[2].save must be a string']);
   });
 
   it('warns about unknown keys and non-ISO country codes', () => {
@@ -481,6 +609,14 @@ describe('validatePackage', () => {
     expect(alone.errors).toEqual([
       "'launchers' must define at least one entry besides personal-save",
     ]);
+  });
+
+  it('warns about a help.md the launcher cannot read', () => {
+    const dir = makePackage(root, 'latin1', MINIMAL);
+    touch(dir, 'help.md', Buffer.from('# Contrôles\n', 'latin1'));
+    const report = check(dir);
+    expect(report.warnings).toContainEqual(expect.stringMatching(/cannot read help\.md.*UTF-8/));
+    expect(report.inventory.helpMd).toBe(false);
   });
 
   it('warns about help.md images that will not be shown', () => {

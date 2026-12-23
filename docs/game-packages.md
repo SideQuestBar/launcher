@@ -130,9 +130,10 @@ A folder whose name breaks these rules is skipped entirely.
 
 ## `manifest.yaml` reference
 
-The manifest is a [YAML](https://yaml.org) file encoded as UTF-8, at most 1 MiB (what an
-alias, `*name`, repeats counts every time). Keys are case-sensitive and use `camelCase`.
-Minimal valid manifest:
+The manifest is a [YAML](https://yaml.org) file encoded as UTF-8, without a byte
+order mark, at most 1 MiB (what an alias, `*name`, repeats counts every time). Keys
+are case-sensitive, use `camelCase` and appear only once. Leave out an optional field
+you don't need rather than leaving it blank. Minimal valid manifest:
 
 ```yaml
 title: Celeste

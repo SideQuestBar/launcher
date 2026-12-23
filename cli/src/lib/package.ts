@@ -15,6 +15,7 @@ import countries from '../../../src/i18n/countries-en';
 import { HELP_IMAGE_EXTENSIONS, packageImagePath } from '../../../src/lib/packagePath';
 import { saveFolderProblem, saveMatcher, saveRulesProblems } from './saveRules';
 import { paint } from './ui';
+import { parseYaml, readUtf8 } from './yaml-read';
 
 export const MANIFEST_FILE = 'manifest.yaml';
 export const HELP_FILE = 'help.md';
@@ -136,7 +137,7 @@ function readText(dir: string, name: string): string {
   const stat = fs.statSync(full);
   if (!stat.isFile()) throw new Error('not a regular file');
   if (stat.size > MAX_TEXT_BYTES) throw new Error(`larger than ${MAX_TEXT_BYTES / 1024} KiB`);
-  return fs.readFileSync(full, 'utf8');
+  return readUtf8(full);
 }
 
 /**
@@ -277,6 +278,8 @@ export interface PackageReport {
   inventory: PackageInventory;
 }
 
+const NO_VALUE = 'has no value - remove it or give it one';
+
 const isPlainObject = (v: unknown): v is Record<string, unknown> =>
   typeof v === 'object' && v !== null && !Array.isArray(v);
 
@@ -320,7 +323,9 @@ export function validatePackage(dir: string, id: string = path.basename(dir)): P
 
   let manifest: unknown;
   try {
-    manifest = Bun.YAML.parse(raw);
+    const yaml = parseYaml(raw, MANIFEST_FILE);
+    manifest = yaml.value;
+    errors.push(...yaml.problems);
   } catch (err) {
     errors.push(`${MANIFEST_FILE} is not valid YAML: ${(err as Error).message}`);
     return report;
@@ -365,8 +370,11 @@ export function validatePackage(dir: string, id: string = path.basename(dir)): P
   optionalString('qrUrl');
   optionalString('qrLabel');
 
+  // Most optional fields may be left blank, but not this one (nor the ones
+  // `validateLaunchOption` says so about).
   const country = manifest.country;
-  if (country !== undefined && country !== null) {
+  if (country === null) errors.push(`'country' ${NO_VALUE}`);
+  else if (country !== undefined) {
     const codes = typeof country === 'string' ? [country] : country;
     if (!isStringList(codes)) {
       errors.push("'country' must be a string or a list of strings");
@@ -522,7 +530,7 @@ function validateLaunchOption(
   const label = typeof opt.label === 'string' ? opt.label : undefined;
   inventory.launchOptions.push({ label, type: typeof type === 'string' ? type : '?' });
 
-  for (const key of ['label', 'description']) {
+  for (const key of ['label', 'description', 'save', 'preset']) {
     if (opt[key] !== undefined && opt[key] !== null && typeof opt[key] !== 'string')
       errors.push(`${where}.${key} must be a string`);
   }
@@ -609,16 +617,7 @@ function validateLaunchOption(
       errors.push(`${where} (${type}) needs '${key}'`);
   }
 
-  for (const key of [
-    'path',
-    'isoPath',
-    'exe',
-    'workingDir',
-    'prefix',
-    'memoryCards',
-    'save',
-    'preset',
-  ]) {
+  for (const key of ['path', 'isoPath', 'exe', 'workingDir', 'prefix', 'memoryCards']) {
     if (key in opt && opt[key] !== null && typeof opt[key] !== 'string')
       errors.push(`${where}.${key} must be a string`);
   }
@@ -626,9 +625,12 @@ function validateLaunchOption(
     if (key in opt && opt[key] !== null && !isStringList(opt[key]))
       errors.push(`${where}.${key} must be a list of strings`);
   }
+  for (const key of ['args', 'extraEnv']) {
+    if (known.has(key) && opt[key] === null) errors.push(`${where}.${key} ${NO_VALUE}`);
+  }
   if (type === 'steam' && 'appId' in opt) {
     const id = opt.appId;
-    if (typeof id !== 'number' || !Number.isInteger(id) || id < 0)
+    if (typeof id !== 'number' || !Number.isInteger(id) || id < 0 || id >= 2 ** 64)
       errors.push(`${where}.appId must be a positive whole number`);
   }
   if (type === 'proton' && opt.extraEnv !== undefined && opt.extraEnv !== null) {
@@ -641,11 +643,27 @@ function validateLaunchOption(
 
   for (const key of ['path', 'isoPath', 'exe', 'workingDir', 'memoryCards', 'preset']) {
     const value = opt[key];
-    const used = key === 'preset' || spec.required.includes(key) || spec.optional.includes(key);
-    if (used && typeof value === 'string' && !isPackageRelative(value))
+    if (!known.has(key) || typeof value !== 'string') continue;
+    // A blank `preset` is none.
+    if (key === 'preset' && value.trim() === '') continue;
+    if (!isPackageRelative(value))
       errors.push(
         `${where}: '${key}: ${value}' must be a path inside the package folder ` +
           "(e.g. game.iso or bin/game.x86_64) - absolute paths, '~' and '..' are not allowed",
+      );
+  }
+
+  // These name a folder of the package, never the package itself. The
+  // launcher also reads `\` in `preset` as `/`, like the platform.
+  const presets = {
+    memoryCards: typeof opt.memoryCards === 'string' ? opt.memoryCards : '',
+    preset: typeof opt.preset === 'string' ? opt.preset.replaceAll('\\', '/') : '',
+  };
+  for (const [key, folder] of Object.entries(presets)) {
+    if (!known.has(key) || !isPackageRelative(String(opt[key] ?? ''))) continue;
+    if (!isPackageRelative(folder) || folder.split('/').every((s) => s === '' || s === '.'))
+      errors.push(
+        `${where}: '${key}: ${opt[key]}' must be a folder inside the package, not the package itself`,
       );
   }
 
