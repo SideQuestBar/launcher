@@ -6,13 +6,15 @@
 //! inotify watches the games folder, each package folder and its
 //! `screenshots/` and `launch/` folders - not whole package trees, which can
 //! hold tens of thousands of game files. Inside a package folder only what
-//! the loader reads counts (folders, the manifest, Markdown, images), so a
-//! running game writing logs or saves next to its executable never causes a
-//! reload. Hidden entries (remote management's `.remote-staging` and its
-//! temporary folders) are ignored. A reload waits until events stop for
-//! [`QUIET`], so a package being copied is scanned once it is complete.
+//! the loader reads counts (folders, the manifest, Markdown, images, and a
+//! program that wasn't there yet), so a running game writing logs or saves
+//! next to its executable never causes a reload. Hidden entries (remote
+//! management's `.remote-staging` and its temporary folders) are ignored. A
+//! reload waits until events stop for [`QUIET`], so a package being copied is
+//! scanned once it is complete.
 
 use crate::library::LibraryStore;
+use crate::types::Launcher;
 use inotify::{EventMask, Inotify, WatchDescriptor, WatchMask};
 use std::collections::HashMap;
 use std::os::fd::AsRawFd;
@@ -64,6 +66,17 @@ fn relevant(kind: Watched, name: Option<&str>, is_dir: bool) -> bool {
                     })
         }
     }
+}
+
+/// Whether a launch option names a program `name` that its package doesn't
+/// have: it is looked up on `$PATH`, unless the file is still being copied.
+fn awaited(store: &LibraryStore, name: &str) -> bool {
+    store
+        .snapshot()
+        .games
+        .iter()
+        .flat_map(|g| &g.launch_options)
+        .any(|o| matches!(&o.launcher, Launcher::Executable { path, .. } if path == name))
 }
 
 fn mask() -> WatchMask {
@@ -169,14 +182,12 @@ fn run(store: &LibraryStore, shutdown: &AtomicBool) {
             match inotify.read_events(&mut buffer) {
                 Ok(events) => {
                     for event in events {
+                        let name = event.name.and_then(|n| n.to_str());
                         changed |= event.mask.contains(EventMask::Q_OVERFLOW)
                             || watched.get(&event.wd).is_some_and(|kind| {
-                                relevant(
-                                    *kind,
-                                    event.name.and_then(|n| n.to_str()),
-                                    event.mask.contains(EventMask::ISDIR),
-                                )
-                            });
+                                relevant(*kind, name, event.mask.contains(EventMask::ISDIR))
+                            })
+                            || name.is_some_and(|n| awaited(store, n));
                     }
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
@@ -246,6 +257,39 @@ mod tests {
         assert_eq!(count(Watched::Root), 1);
         assert_eq!(count(Watched::Package), 2);
         assert_eq!(count(Watched::Artwork), 2);
+    }
+
+    // Copied by hand, next to large files: the program can arrive long after
+    // the manifest, and was then looked up on `$PATH` until a restart.
+    #[test]
+    fn a_program_that_arrives_after_its_manifest_is_used() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let pkg = dir.path().join("neon-derby");
+        std::fs::create_dir_all(&pkg).unwrap();
+        std::fs::write(
+            pkg.join("manifest.yaml"),
+            "title: T\ndeveloper: D\nplayers: 1\nreleaseDate: 2020\nlaunchers:\n  \
+             - type: executable\n    path: run.sh\n",
+        )
+        .unwrap();
+        let store = LibraryStore::load(dir.path(), vec![], None);
+        let program = || match &store.snapshot().games[0].launch_options[0].launcher {
+            Launcher::Executable { path, .. } => path.clone(),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(program(), "run.sh");
+        let shutdown = Arc::new(AtomicBool::new(false));
+        spawn(Arc::clone(&store), Arc::clone(&shutdown));
+        std::thread::sleep(Duration::from_millis(200));
+
+        let shipped = pkg.join("run.sh");
+        std::fs::write(&shipped, "#!/bin/sh\n").unwrap();
+        let deadline = Instant::now() + QUIET + Duration::from_secs(5);
+        while program() == "run.sh" && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        shutdown.store(true, Ordering::Relaxed);
+        assert_eq!(program(), shipped.to_string_lossy());
     }
 
     #[test]
