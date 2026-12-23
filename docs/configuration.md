@@ -370,8 +370,8 @@ ui:
 |---|---|---|---|
 | `language` | string | `en` | UI language: `en`, `de` or `fr` (unknown codes fall back to `en`). There is no language picker in the launcher - pick the language your game content is written in. See [Localisation](#localisation-i18n). |
 | `allowVolumeControl` | boolean | `true` | Show the volume slider |
-| `allowRestart` | boolean | `true` | Show the Restart (system reboot) button in the main Settings menu |
-| `allowRestartLauncher` | boolean | `true` | Show the "Restart launcher" entry in the **main** Settings menu (in-process restart, not a system reboot). This is intentionally never shown in the in-game menu - restarting mid-session would lose the player's progress. |
+| `allowRestart` | boolean | `true` | Show the Restart (system reboot) button in the main Settings menu. Hidden while the launcher is restricted to a game or category over MQTT, which a restart would lift. |
+| `allowRestartLauncher` | boolean | `true` | Show the "Restart launcher" entry in the **main** Settings menu (in-process restart, not a system reboot). This is intentionally never shown in the in-game menu - restarting mid-session would lose the player's progress - and hidden under a restriction like `allowRestart`. |
 | `allowShutdown` | boolean | `true` | Show the Shutdown system button in the main Settings menu |
 | `enableProfiles` | boolean | `false` | Reserved for a future profiles feature - currently parsed but not consumed by any UI |
 | `showClock` | boolean | `false` | Show a clock in the bottom-right corner of the footer |

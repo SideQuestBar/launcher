@@ -335,6 +335,8 @@ When `locked_category` is set to a category ID:
 - Unknown category ids are rejected.
 - The restriction is reflected in the `locked_category` field of the state payload.
 
+While either is set, the settings menu offers no *Restart* and no *Restart launcher*: the launcher would come back without the restriction (see [Lock mode](#lock-mode)). Whoever cuts the power gets the same, so an automation that needs it to hold sets it again when the launcher comes `online`.
+
 `only_game` and `locked_category` compose. If both are set, `only_game` wins for the visible games (it pins the carousel to one entry); `locked_category` still hides the category-cycle controls.
 
 ---

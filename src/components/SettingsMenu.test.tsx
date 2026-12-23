@@ -86,6 +86,23 @@ describe('SettingsMenu - main menu', () => {
     expect(queryByRole('button', { name: new RegExp(t('menu.help')) })).toBeInTheDocument();
   });
 
+  // A restart lifts them, so a guest got all games back with the controller.
+  it.each([
+    ['one game', { onlyGameId: 'celeste', lockedCategoryId: null }],
+    ['one category', { onlyGameId: null, lockedCategoryId: 'arcade' }],
+  ])('offers no restart while the launcher is restricted to %s', (_, restriction) => {
+    const { queryByRole } = renderWithStore(
+      () => <SettingsMenu />,
+      (a) => {
+        a.setOnlyGameId(restriction.onlyGameId);
+        a.setLockedCategoryId(restriction.lockedCategoryId);
+      },
+    );
+    expect(queryByRole('button', { name: t('menu.restart') })).toBeNull();
+    expect(queryByRole('button', { name: t('menu.restartLauncher') })).toBeNull();
+    expect(queryByRole('button', { name: t('menu.shutdown') })).toBeInTheDocument();
+  });
+
   it('opens the preferences subview when Settings is clicked', () => {
     const { getByRole, getByText } = renderWithStore(() => <SettingsMenu />);
     fireEvent.click(getByRole('button', { name: new RegExp(t('menu.settings')) }));

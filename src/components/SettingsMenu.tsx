@@ -120,7 +120,9 @@ export default function SettingsMenu() {
     // session would lose the player's progress, and the in-game menu wraps
     // the SettingsMenu so this is the cleanest choke point.
     if (!state.gameRunning) {
-      if (cfg.allowRestartLauncher) {
+      // The launcher comes back from a restart without them.
+      const restricted = state.onlyGameId !== null || state.lockedCategoryId !== null;
+      if (cfg.allowRestartLauncher && !restricted) {
         items.push({
           id: 'restart-launcher',
           label: t('menu.restartLauncher'),
@@ -132,7 +134,7 @@ export default function SettingsMenu() {
           },
         });
       }
-      if (cfg.allowRestart) {
+      if (cfg.allowRestart && !restricted) {
         items.push({
           id: 'restart',
           label: t('menu.restart'),
