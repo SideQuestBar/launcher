@@ -292,9 +292,7 @@ pub(super) fn dispatch_action(
         }
         "lock" | "lock_toggle" => {
             let new_locked = !*lock_or_recover(&shared.locked);
-            shared.set_locked(new_locked);
-            shared.trigger_publish();
-            let _ = app_handle.emit("lock_changed", LockChangedPayload { locked: new_locked });
+            set_lock(app_handle, shared, new_locked);
             publish_result(true, if new_locked { "locked" } else { "unlocked" });
         }
         "lock_set" => {
@@ -311,9 +309,7 @@ pub(super) fn dispatch_action(
                 });
             match want {
                 Some(target) => {
-                    shared.set_locked(target);
-                    shared.trigger_publish();
-                    let _ = app_handle.emit("lock_changed", LockChangedPayload { locked: target });
+                    set_lock(app_handle, shared, target);
                     publish_result(true, if target { "locked" } else { "unlocked" });
                 }
                 None => publish_result(false, "missing/invalid payload"),
@@ -596,6 +592,14 @@ pub(super) fn dispatch_action(
             publish_result(false, "unknown action");
         }
     }
+}
+
+/// Locks or unlocks the launcher for somebody who asked for it.
+fn set_lock(app_handle: &tauri::AppHandle, shared: &SharedLauncherState, locked: bool) {
+    crate::browser::keep_lock();
+    shared.set_locked(locked);
+    shared.trigger_publish();
+    let _ = app_handle.emit("lock_changed", LockChangedPayload { locked });
 }
 
 /// Move the launcher into `Launching`, run `launch`, and roll the status back

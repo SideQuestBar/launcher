@@ -39,7 +39,7 @@ user_pref("app.update.auto", false);
 
 struct Session {
     pid: u32,
-    /// The lock was off when the page opened: closing it unlocks again.
+    /// Opening the page locked the launcher: closing it unlocks it again.
     locked_by_us: bool,
 }
 
@@ -78,6 +78,24 @@ pub fn extract_url(payload: &[u8], parsed: &Option<serde_json::Value>) -> Option
     }
 }
 
+/// Whether closing the page unlocks the launcher: when opening it is what locked
+/// it. A page replacing another keeps the first one's claim on the lock.
+fn claims_lock(was_locked: bool, previous: Option<&Session>) -> bool {
+    !was_locked || previous.is_some_and(|p| p.locked_by_us)
+}
+
+fn give_up_lock(current: &mut Option<Session>) {
+    if let Some(session) = current {
+        session.locked_by_us = false;
+    }
+}
+
+/// Somebody locks or unlocks the launcher while a page may be open: closing it
+/// leaves the lock as they set it.
+pub fn keep_lock() {
+    give_up_lock(&mut lock_or_recover(&CURRENT));
+}
+
 fn set_lock(app: &tauri::AppHandle, shared: &SharedLauncherState, locked: bool) {
     shared.set_locked(locked);
     let _ = app.emit("lock_changed", LockChangedPayload { locked });
@@ -102,11 +120,7 @@ pub fn open(
 ) -> Result<(), String> {
     let previous = lock_or_recover(&CURRENT).take();
     let was_locked = *lock_or_recover(&shared.locked);
-    // A page replacing another keeps the first one's claim on the lock.
-    let locked_by_us = match &previous {
-        Some(p) => p.locked_by_us,
-        None => !was_locked,
-    };
+    let locked_by_us = claims_lock(was_locked, previous.as_ref());
     if let Some(p) = &previous {
         terminate(p.pid);
     }
@@ -225,6 +239,25 @@ mod tests {
             assert!(validate_url(bad).is_err(), "{bad}");
         }
         assert!(validate_url(&format!("https://a.example/{}", "x".repeat(2000))).is_err());
+    }
+
+    // `open_url`, `locked/set ON`, `close_url`: the launcher was unlocked.
+    #[test]
+    fn closing_the_page_keeps_a_lock_somebody_asked_for() {
+        assert!(!claims_lock(true, None));
+        assert!(claims_lock(false, None));
+        let mut current = Some(Session {
+            pid: 1,
+            locked_by_us: true,
+        });
+        // The page that takes its place unlocks the launcher in its stead.
+        assert!(claims_lock(true, current.as_ref()));
+
+        give_up_lock(&mut current);
+        assert!(!current.as_ref().unwrap().locked_by_us);
+        assert!(!claims_lock(true, current.as_ref()));
+        // Unlocked by hand meanwhile: the next page locks it again.
+        assert!(claims_lock(false, current.as_ref()));
     }
 
     #[test]
