@@ -35,6 +35,7 @@
 //! logs its memory every [`MEMORY_LOG_EVERY`], so a leak shows in the log
 //! files.
 
+use crate::mqtt_state::SharedLauncherState;
 use crate::remote::incidents::{self, Details};
 use crate::types::LauncherStatus;
 use crate::util::lock_or_recover;
@@ -57,7 +58,7 @@ const BOOT_GRACE: Duration = Duration::from_secs(180);
 /// A page that dies again right after every restart (a broken GPU driver)
 /// must not restart the launcher forever: at most this many restarts…
 const MAX_RESTARTS: usize = 3;
-/// …within this long. After that the launcher stays as it is.
+/// …within this long. After that the launcher stays as it is for as long.
 const RESTART_WINDOW: Duration = Duration::from_secs(30 * 60);
 /// How long the regular restart gets before the process is replaced by force
 /// (it goes through the main thread, which may be what is stuck).
@@ -176,8 +177,29 @@ fn recent_restarts(history: &str, now_secs: u64) -> Vec<u64> {
         .collect()
 }
 
-/// Records a restart in `<appdata>/webview-restarts.txt`, unless there were
-/// too many already. The file is what survives the restart itself.
+/// Where the restarts are counted: something that survives the restart itself.
+/// Preferably in memory (`$XDG_RUNTIME_DIR`), where a full disk is no obstacle.
+fn history_file(app_data: &Path, runtime_dir: Option<PathBuf>) -> PathBuf {
+    match runtime_dir.filter(|dir| dir.is_absolute() && dir.is_dir()) {
+        Some(dir) => dir.join(format!("sidequest-launcher-{HISTORY_FILE}")),
+        None => app_data.join(HISTORY_FILE),
+    }
+}
+
+/// Whether the watchdog, which gave up at `gave_up`, still leaves the page
+/// alone.
+fn has_given_up(gave_up: Option<Instant>, now: Instant) -> bool {
+    gave_up.is_some_and(|at| now.duration_since(at) < RESTART_WINDOW)
+}
+
+/// Whether a restart would lift a lock or a restriction.
+fn restricted(shared: &SharedLauncherState) -> bool {
+    *lock_or_recover(&shared.locked)
+        || lock_or_recover(&shared.only_game_id).is_some()
+        || lock_or_recover(&shared.locked_category_id).is_some()
+}
+
+/// Records a restart in the file at `path`, unless there were too many already.
 fn claim_restart(path: &Path, now_secs: u64) -> bool {
     let mut recent = recent_restarts(&std::fs::read_to_string(path).unwrap_or_default(), now_secs);
     if recent.len() >= MAX_RESTARTS {
@@ -226,13 +248,14 @@ fn run(app: tauri::AppHandle, health: Arc<WebviewHealth>, shutdown: Arc<AtomicBo
         .path()
         .app_data_dir()
         .unwrap_or_else(|_| PathBuf::from("."));
-    let history = app_data.join(HISTORY_FILE);
+    let runtime_dir = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from);
+    let history = history_file(&app_data, runtime_dir);
     webview_report::follow_up(&app_data, Arc::clone(&shutdown));
     let mut recorder = Recorder::new();
     let mut since = Instant::now();
     let mut last_tick = since;
     let mut last_memory_log = since;
-    let mut gave_up = false;
+    let mut gave_up = None;
 
     loop {
         std::thread::sleep(TICK);
@@ -288,7 +311,7 @@ fn run(app: tauri::AppHandle, health: Arc<WebviewHealth>, shutdown: Arc<AtomicBo
             }
             continue;
         };
-        if gave_up {
+        if has_given_up(gave_up, now) {
             continue;
         }
 
@@ -308,12 +331,12 @@ fn run(app: tauri::AppHandle, health: Arc<WebviewHealth>, shutdown: Arc<AtomicBo
             .map(|d| d.as_secs())
             .unwrap_or(0);
         if !claim_restart(&history, now_secs) {
-            gave_up = true;
+            gave_up = Some(now);
             incidents::log_error(
                 module_path!(),
                 &format!(
                     "webview: {problem}, and restarting the launcher {MAX_RESTARTS} times in \
-                     {} minutes did not help - leaving it as it is",
+                     {} minutes did not help - leaving it as it is for now",
                     RESTART_WINDOW.as_secs() / 60
                 ),
                 details,
@@ -333,12 +356,12 @@ fn run(app: tauri::AppHandle, health: Arc<WebviewHealth>, shutdown: Arc<AtomicBo
 }
 
 /// Whether a restart nobody asked for would undo nothing: a game would be
-/// closed, a launcher that is locked would come back unlocked, and a new
-/// version that is being downloaded or installed would be cut off.
+/// closed, a lock or a restriction to one game or category would be lifted, and
+/// a new version that is being downloaded or installed would be cut off.
 fn can_restart_unnoticed(app: &tauri::AppHandle) -> bool {
     app.try_state::<AppState>().is_some_and(|s| {
         !s.game_process.is_running_or_launching()
-            && !*lock_or_recover(&s.shared.locked)
+            && !restricted(&s.shared)
             && s.launcher_updates.report().activity == crate::updater::Activity::Idle
     })
 }
@@ -458,6 +481,49 @@ mod tests {
         assert!(!claim_restart(&path, now + 300));
         // The first one has left the window.
         assert!(claim_restart(&path, now + RESTART_WINDOW.as_secs() + 1));
+    }
+
+    // On a full disk they were not counted, so a page that dies at every start
+    // restarted the launcher without end.
+    #[test]
+    fn restarts_are_counted_in_memory_that_outlives_the_launcher() {
+        let app_data = Path::new("/home/station/.local/share/launcher");
+        let run = tempfile::tempdir().unwrap();
+        assert_eq!(
+            history_file(app_data, Some(run.path().into())),
+            run.path().join("sidequest-launcher-webview-restarts.txt")
+        );
+        let gone = run.path().join("gone");
+        for none in [None, Some(gone), Some(PathBuf::new())] {
+            assert_eq!(history_file(app_data, none), app_data.join(HISTORY_FILE));
+        }
+    }
+
+    // A page that hung, recovered and died days later was neither restarted nor
+    // reported.
+    #[test]
+    fn giving_up_ends_with_the_restart_window() {
+        let gave_up = Instant::now();
+        assert!(has_given_up(Some(gave_up), gave_up + secs(60)));
+        assert!(!has_given_up(Some(gave_up), gave_up + RESTART_WINDOW));
+        assert!(!has_given_up(None, gave_up));
+    }
+
+    // Restarting lifts all three, and the slideshow it waits for also runs with
+    // a locked category.
+    #[test]
+    fn a_restricted_launcher_is_not_restarted_unnoticed() {
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let shared = SharedLauncherState::new(tx);
+        assert!(!restricted(&shared));
+        *shared.locked_category_id.lock().unwrap() = Some("arcade".into());
+        assert!(restricted(&shared));
+        *shared.locked_category_id.lock().unwrap() = None;
+        *shared.only_game_id.lock().unwrap() = Some("celeste".into());
+        assert!(restricted(&shared));
+        *shared.only_game_id.lock().unwrap() = None;
+        shared.set_locked(true);
+        assert!(restricted(&shared));
     }
 
     #[test]
