@@ -272,8 +272,8 @@ launchers:
 
 While a game started with such an option runs, the in-game menu (**Guide** button) has a **Restart
 game** entry right below *Resume game*. It closes the game and starts it again exactly the way it
-was started: the same option and, for a `personal-save` option, the same memory card. There is no
-confirmation.
+was started: the same option and, for a `personal-save` option, the same memory card. The
+player is asked to confirm first, with *Cancel* pre-selected.
 
 - The game is closed like with *Exit game*: what it hasn't saved is lost. It starts again once
   nothing of it is running any more, usually within a few seconds.

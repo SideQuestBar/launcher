@@ -15,6 +15,7 @@
     "returnToMenu": "Return to menu",
     "aboutGame": "About game",
     "exitTitle": "Exit game?",
+    "restartTitle": "Restart game?",
     "releasedIn": "Released in {{ year }}",
     "players": "Players: {{ players }}",
     "totalPlaytime": "Total: {{ duration }}",

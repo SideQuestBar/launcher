@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// UNIT-F-30 - ExitGameDialog. Two variants share one layout: the `exit`
-// confirmation (no countdown) and the `idle` "Still there?" prompt (with an
+// UNIT-F-30 - ExitGameDialog. The variants share one layout: the `exit`
+// and `restart` confirmations (no countdown) and the `idle` "Still there?" prompt (with an
 // armed auto-close countdown). Verifies button wiring, focus highlighting, the
 // countdown tick, and the onAutoClose-vs-onClose distinction.
 
@@ -63,6 +63,27 @@ describe('ExitGameDialog - exit variant', () => {
       /optionFocused/,
     );
     expect(getByRole('button', { name: 'Cancel' }).className).not.toMatch(/optionFocused/);
+  });
+});
+
+describe('ExitGameDialog - restart variant', () => {
+  it('asks about restarting and wires its button', () => {
+    const onClose = vi.fn();
+    const { getByText, getByRole, queryByRole } = render(() => (
+      <ExitGameDialog
+        gameTitle="Celeste"
+        focusIndex={1}
+        variant="restart"
+        cancelLabel="Cancel"
+        onClose={onClose}
+        onCancel={() => {}}
+      />
+    ));
+    expect(getByText(t('playing.restartTitle'))).toBeInTheDocument();
+    expect(getByText(t('game.unsavedWarning'))).toBeInTheDocument();
+    expect(queryByRole('button', { name: t('game.closeGameButton') })).toBeNull();
+    fireEvent.click(getByRole('button', { name: t('playing.restartGame') }));
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 });
 

@@ -142,7 +142,7 @@ game_process/launchers.rs     spawn process, monitor stdout/stderr
 Only for a launch option with `restartable: true` (`game_started` says so).
 
 ```
-In-game menu → Restart game
+In-game menu → Restart game → confirmation (ExitGameDialog, variant `restart`)
   ↓
 App.tsx                       invoke("restart_game") → closing screen
   ↓
@@ -314,7 +314,7 @@ The webview is not allowed to leave the launcher's own pages. A small plugin in 
 | `IdleOverlay` | Kiosk-style screensaver. Cycles through the categorised games in randomly-shuffled order and renders a full-screen slide per game (random screenshot with subtle Ken Burns pan, logo or title, developer/publisher credit, release year, country, player count, tags, description excerpt) with a constant bottom label. Any input dismisses it; the dismiss handler reports the on-screen game id back to App.tsx so the carousel can be navigated to that game. Disabled in `only_game` mode. |
 | `SettingsMenu` | Modal with Help, About, volume / vibration preferences, and system shutdown/restart. The UI language comes from `ui.language`; there is no picker. |
 | `PlayingView` | Consolidated full-screen view for an active game session. Internally chooses between three displays based on a `phase` prop (`launching` / `playing` / `exiting`) and hosts the in-game menu (Resume, Settings, Help, About game, Exit game) plus per-game help (controller layout + the package's `help.md`, falling back to the general help) and about-game subviews. |
-| `ExitGameDialog` | Shared modal used both for explicit exit-game confirmation (no countdown) and for the in-game idle "still there?" prompt (with a `countdownSecs` prop). The visual design is identical between the two; only the heading and the optional countdown line change. |
+| `ExitGameDialog` | Shared modal used for the explicit confirmation to exit or restart the game (no countdown) and for the in-game idle "still there?" prompt (with a `countdownSecs` prop). The visual design is identical; only the heading, the danger button and the optional countdown line change. |
 | `LaunchCountdown` | Pre-launch countdown (the game's cover, title, chosen launch option) with cancel option |
 | `ControlHint` | Reusable on-screen Xbox button icon + label |
 | `TopNotch` | Optional branding pill anchored to the top-centre of the screen - image, text, or both. Configured via `ui.notch`. |

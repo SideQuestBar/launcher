@@ -12,11 +12,12 @@ import s from './ExitGameDialog.module.css';
 const COUNTDOWN_TICK_MS = 200;
 
 /**
- * Visual variant. The two layouts share identical typography and spacing -
- * only the heading and the optional countdown line differ:
+ * Visual variant. The layouts share identical typography and spacing - only
+ * the heading, the danger button and the optional countdown line differ:
  *
  * - `exit`  : explicit exit-game confirmation. Heading is "Exit game?",
  *             body is the unsaved-progress warning, no countdown.
+ * - `restart`: the same for closing the game to start it again.
  * - `idle`  : in-game idle "Still there?" prompt. Heading is "Still there?".
  *             When the countdown is armed, the body shows the live
  *             "Auto closing in N…" line. When the countdown is paused
@@ -25,11 +26,11 @@ const COUNTDOWN_TICK_MS = 200;
  *             "Still there?" heading stays visible - so the user can tell
  *             at a glance that the dialog originated from idle detection.
  */
-export type ExitGameDialogVariant = 'exit' | 'idle';
+export type ExitGameDialogVariant = 'exit' | 'restart' | 'idle';
 
 interface Props {
   gameTitle: string;
-  /** 0 = Close Game (danger), 1 = Cancel / Return (pre-selected). */
+  /** 0 = Close / Restart game (danger), 1 = Cancel / Return (pre-selected). */
   focusIndex: number;
   variant: ExitGameDialogVariant;
   /**
@@ -124,7 +125,10 @@ export default function ExitGameDialog(props: Props) {
     onCleanup(() => clearInterval(id));
   });
 
-  const headingText = () => (isIdle() ? t('idle.stillThere') : t('playing.exitTitle'));
+  const headingText = () => {
+    if (isIdle()) return t('idle.stillThere');
+    return props.variant === 'restart' ? t('playing.restartTitle') : t('playing.exitTitle');
+  };
 
   return (
     <div class={s.overlay}>
@@ -147,7 +151,7 @@ export default function ExitGameDialog(props: Props) {
             classList={{ [s.optionFocused]: props.focusIndex === 0 }}
             onClick={props.onClose}
           >
-            {t('game.closeGameButton')}
+            {props.variant === 'restart' ? t('playing.restartGame') : t('game.closeGameButton')}
           </button>
           <button
             type="button"

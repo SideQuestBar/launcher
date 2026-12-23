@@ -15,6 +15,7 @@
     "returnToMenu": "Zurück zum Menü",
     "aboutGame": "Über das Spiel",
     "exitTitle": "Spiel beenden?",
+    "restartTitle": "Spiel neu starten?",
     "releasedIn": "Erschienen {{ year }}",
     "players": "Spieler: {{ players }}",
     "totalPlaytime": "Gesamt: {{ duration }}",

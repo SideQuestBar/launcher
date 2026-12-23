@@ -427,10 +427,45 @@ describe('restarting a game from the in-game menu', () => {
     return app;
   };
 
-  it('closes the game, stays on the launching screen and comes back to the game', async () => {
-    const { getByText } = await start(true);
+  /** Picks Restart game in the menu, then the dialog's left button. */
+  const confirmRestart = () => {
     pad('nav_down');
     pad('a');
+    pad('nav_left');
+    pad('a');
+  };
+
+  it('asks first, with Cancel pre-selected, and Cancel leads back to the menu', async () => {
+    const { getByText, queryByText } = await start(true);
+    vi.mocked(invoke).mockClear();
+    pad('nav_down');
+    pad('a');
+    expect(getByText(t('playing.restartTitle'))).toBeInTheDocument();
+    pad('a');
+    expect(queryByText(t('playing.restartTitle'))).toBeNull();
+    expect(appState().ingameMenuActive).toBe(true);
+    expect(vi.mocked(invoke)).not.toHaveBeenCalledWith('restart_game');
+  });
+
+  it('Close Game still closes for good after a cancelled restart', async () => {
+    const { getByText } = await start(true);
+    vi.mocked(invoke).mockClear();
+    pad('nav_down');
+    pad('a');
+    pad('b');
+    pad('nav_up');
+    pad('nav_up');
+    pad('a');
+    expect(getByText(t('playing.exitTitle'))).toBeInTheDocument();
+    pad('nav_left');
+    pad('a');
+    expect(vi.mocked(invoke)).toHaveBeenCalledWith('close_ingame_menu', { leaveGame: true });
+    expect(vi.mocked(invoke)).not.toHaveBeenCalledWith('restart_game');
+  });
+
+  it('closes the game, stays on the launching screen and comes back to the game', async () => {
+    const { getByText } = await start(true);
+    confirmRestart();
     await waitFor(() => expect(vi.mocked(invoke)).toHaveBeenCalledWith('restart_game'));
     expect(getByText(t('game.closing', { title: 'Celeste' }))).toBeInTheDocument();
 
@@ -448,8 +483,7 @@ describe('restarting a game from the in-game menu', () => {
 
   it('returns to the carousel when the game does not start again', async () => {
     await start(true);
-    pad('nav_down');
-    pad('a');
+    confirmRestart();
     handlers.get('game_stopped')?.({
       payload: { gameId: 'celeste', exitCode: null, restarting: true },
     });

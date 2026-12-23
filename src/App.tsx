@@ -150,7 +150,9 @@ function LauncherApp() {
   const [state, actions] = useLauncherStore();
   const [closingGame, setClosingGame] = createSignal(false);
   const [closeConfirmActive, setCloseConfirmActive] = createSignal(false);
-  // 0 = Close Game (danger), 1 = Cancel (pre-selected)
+  // Whether that dialog is about closing the game or about restarting it.
+  const [closeConfirmKind, setCloseConfirmKind] = createSignal<'exit' | 'restart'>('exit');
+  // 0 = Close / Restart game (danger), 1 = Cancel (pre-selected)
   const [closeConfirmFocusIndex, setCloseConfirmFocusIndex] = createSignal(1);
   // Monotonic clock for idle-detection. `performance.now()` (and not `Date.now()`)
   // because an NTP step backwards mid-session would otherwise make the idle
@@ -464,6 +466,7 @@ function LauncherApp() {
         startLaunchOrCountdown,
         cancelPreLaunch,
         doCloseGame,
+        confirmClose,
         resolveIngameIdlePrompt,
         returnToGame,
         handlePlayingMenuItem,
@@ -803,6 +806,19 @@ function LauncherApp() {
     });
   }
 
+  /** Ask before closing or restarting the running game, with Cancel pre-selected. */
+  function askToClose(kind: 'exit' | 'restart') {
+    setCloseConfirmKind(kind);
+    setCloseConfirmFocusIndex(1);
+    setCloseConfirmActive(true);
+  }
+
+  function confirmClose() {
+    setCloseConfirmActive(false);
+    if (closeConfirmKind() === 'restart') restartGame();
+    else doCloseGame();
+  }
+
   /**
    * Handle a selection from the consolidated in-game menu. Items: Resume
    * game, Restart game (a `restartable` launch option), Settings, Help, About game (each individually toggle-able via
@@ -819,7 +835,7 @@ function LauncherApp() {
         returnToGame();
         break;
       case 'restart':
-        restartGame();
+        askToClose('restart');
         break;
       case 'settings':
         // From the in-game menu, "Settings" should land directly on the
@@ -843,8 +859,7 @@ function LauncherApp() {
         setPlayingSubView('about-game');
         break;
       case 'exit':
-        setCloseConfirmFocusIndex(1);
-        setCloseConfirmActive(true);
+        askToClose('exit');
         break;
     }
   }
@@ -1000,14 +1015,14 @@ function LauncherApp() {
         />
       </Show>
 
-      {/* Exit confirmation dialog (explicit) - sits over the playing view. */}
+      {/* Exit / restart confirmation dialog (explicit) - sits over the playing view. */}
       <Show when={closeConfirmActive() && !closingGame()}>
         <ExitGameDialog
           gameTitle={runningGameTitle()}
-          variant="exit"
+          variant={closeConfirmKind()}
           focusIndex={closeConfirmFocusIndex()}
           cancelLabel={t('hints.cancel')}
-          onClose={doCloseGame}
+          onClose={confirmClose}
           onCancel={() => setCloseConfirmActive(false)}
         />
       </Show>

@@ -131,6 +131,7 @@ interface CtxBag {
   startLaunchOrCountdown: ReturnType<typeof vi.fn>;
   cancelPreLaunch: ReturnType<typeof vi.fn>;
   doCloseGame: ReturnType<typeof vi.fn>;
+  confirmClose: ReturnType<typeof vi.fn>;
   resolveIngameIdlePrompt: ReturnType<typeof vi.fn>;
   returnToGame: ReturnType<typeof vi.fn>;
   handlePlayingMenuItem: ReturnType<typeof vi.fn>;
@@ -181,6 +182,7 @@ function makeCtx(
     startLaunchOrCountdown: vi.fn(),
     cancelPreLaunch: vi.fn(),
     doCloseGame: vi.fn(),
+    confirmClose: vi.fn(),
     resolveIngameIdlePrompt: vi.fn(),
     returnToGame: vi.fn(),
     handlePlayingMenuItem: vi.fn(),
@@ -220,6 +222,7 @@ function makeCtx(
     startLaunchOrCountdown: bag.startLaunchOrCountdown,
     cancelPreLaunch: bag.cancelPreLaunch,
     doCloseGame: bag.doCloseGame,
+    confirmClose: bag.confirmClose,
     resolveIngameIdlePrompt: bag.resolveIngameIdlePrompt,
     returnToGame: bag.returnToGame,
     handlePlayingMenuItem: bag.handlePlayingMenuItem,
@@ -247,33 +250,33 @@ describe('easter-egg view (INPUT-71)', () => {
 // ── INPUT-72 close-confirm gate ─────────────────────────────────────────────
 
 describe('close-game confirmation dialog (INPUT-72)', () => {
-  it('A on focus=0 (Close Game) fires doCloseGame', () => {
-    const { ctx, setCloseConfirmActive, doCloseGame } = makeCtx({
+  it('A on focus=0 (Close / Restart game) confirms', () => {
+    const { ctx, setCloseConfirmActive, confirmClose } = makeCtx({
       closeConfirmActive: true,
       closeConfirmFocusIndex: 0,
     });
     dispatchAction('a', 'pad', ctx);
     expect(setCloseConfirmActive).toHaveBeenCalledWith(false);
-    expect(doCloseGame).toHaveBeenCalledTimes(1);
+    expect(confirmClose).toHaveBeenCalledTimes(1);
   });
 
   it('A on focus=1 (Cancel) closes dialog without closing game', () => {
-    const { ctx, setCloseConfirmActive, doCloseGame } = makeCtx({
+    const { ctx, setCloseConfirmActive, confirmClose } = makeCtx({
       closeConfirmActive: true,
       closeConfirmFocusIndex: 1,
     });
     dispatchAction('a', 'pad', ctx);
     expect(setCloseConfirmActive).toHaveBeenCalledWith(false);
-    expect(doCloseGame).not.toHaveBeenCalled();
+    expect(confirmClose).not.toHaveBeenCalled();
   });
 
   it('home is treated as cancel (INPUT-72: home === b in this state)', () => {
-    const { ctx, setCloseConfirmActive, doCloseGame } = makeCtx({
+    const { ctx, setCloseConfirmActive, confirmClose } = makeCtx({
       closeConfirmActive: true,
     });
     dispatchAction('home', 'pad', ctx);
     expect(setCloseConfirmActive).toHaveBeenCalledWith(false);
-    expect(doCloseGame).not.toHaveBeenCalled();
+    expect(confirmClose).not.toHaveBeenCalled();
   });
 
   it('nav_left/right cycles focus modulo 2', () => {

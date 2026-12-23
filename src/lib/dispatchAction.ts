@@ -49,9 +49,9 @@ export interface DispatchContext {
   actions: LauncherActions;
 
   // ---- accessor signals ---------------------------------------------------
-  /** True while the close-game confirmation dialog is visible. */
+  /** True while the confirmation dialog to close or restart the game is visible. */
   closeConfirmActive: () => boolean;
-  /** Focus index (0 = Close Game, 1 = Cancel) inside the close-game dialog. */
+  /** Focus index (0 = Close / Restart game, 1 = Cancel) inside that dialog. */
   closeConfirmFocusIndex: () => number;
   /** True while the in-game "still there?" auto-close prompt is visible. */
   inGameIdlePromptActive: () => boolean;
@@ -97,6 +97,8 @@ export interface DispatchContext {
   cancelPreLaunch: () => void;
   /** Kill the running game (forced close, with the 30-second fallback). */
   doCloseGame: () => void;
+  /** Do what the confirmation dialog asked about: close the game or restart it. */
+  confirmClose: () => void;
   /** Resume game window or stay paused after the in-game idle prompt closes. */
   resolveIngameIdlePrompt: (closeGame: boolean) => void;
   /** Send SIGCONT to the game and re-focus its window. */
@@ -195,7 +197,7 @@ export function dispatchAction(
       case 'a':
         if (ctx.closeConfirmFocusIndex() === 0) {
           ctx.setCloseConfirmActive(false);
-          ctx.doCloseGame();
+          ctx.confirmClose();
         } else {
           ctx.setCloseConfirmActive(false);
         }
