@@ -345,7 +345,7 @@ On every successful connection (CONNACK):
 1. Subscribe to the command-wildcard and `locked/set` topics.
 2. If `discovery: true`, publish all Home Assistant discovery configs (retained), including empty payloads that withdraw entities which no longer apply.
 3. Publish `online` to the availability topic (retained).
-4. Publish the current state snapshot.
+4. Publish the current state snapshot. Nothing is queued while the broker is away, this snapshot covers what changed meanwhile.
 
 Subscriptions are re-established on every reconnect (the client uses MQTT's default `clean_session: true`). Because of that, the broker replays every retained message on the subscribed command topics after each CONNACK - which is exactly why [retained inbound commands are ignored](#inbound-messages-must-not-be-retained).
 
