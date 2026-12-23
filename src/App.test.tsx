@@ -435,14 +435,26 @@ describe('per-game help', () => {
 });
 
 describe('a game started over MQTT', () => {
+  const start = async (prepare: () => void) => {
+    const app = await boot();
+    vi.stubEnv('DEV', false);
+    await waitFor(() => expect(handlers.has('game_started')).toBe(true));
+    prepare();
+    handlers.get('game_started')?.({ payload: { gameId: 'celeste', restartable: false } });
+    return app;
+  };
+
+  it('ends the slideshow, so that the first Guide press counts', async () => {
+    await start(() => appActions().setIdleActive(true));
+    expect(appState().idleActive).toBe(false);
+    pad('home');
+    expect(appState().ingameMenuActive).toBe(true);
+  });
+
   it.each(['media', 'settings', 'easter-egg'] as const)(
     'closes the %s view, so that Guide opens a menu that works',
     async (view) => {
-      const { getByRole } = await boot();
-      vi.stubEnv('DEV', false);
-      await waitFor(() => expect(handlers.has('game_started')).toBe(true));
-      appActions().setView(view);
-      handlers.get('game_started')?.({ payload: { gameId: 'celeste', restartable: false } });
+      const { getByRole } = await start(() => appActions().setView(view));
       expect(appState().view).toBe('playing');
 
       pad('home');

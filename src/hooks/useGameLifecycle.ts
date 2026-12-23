@@ -108,9 +108,11 @@ export async function useGameLifecycle(args: UseGameLifecycleArgs): Promise<() =
   const unlistenStarted = await listen<GameStartedPayload>('game_started', ({ payload }) => {
     actions.setLaunching(false);
     actions.setGameRunning(true, payload.gameId);
-    // A game started over MQTT finds the launcher in any view, and the
-    // in-game menu only takes input in this one.
+    // A game started over MQTT finds the launcher in any view or showing the
+    // slideshow. The in-game menu only takes input in this view, and the
+    // slideshow would take the first press for the one that wakes it up.
     actions.setView('playing');
+    actions.setIdleActive(false);
     setRestartable(payload.restartable);
     // Start the post-launch grace clock - the in-game idle prompt is
     // suppressed until `postLaunchGraceSecs` have elapsed. Monotonic
