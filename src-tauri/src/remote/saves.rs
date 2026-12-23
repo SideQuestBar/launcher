@@ -1158,6 +1158,9 @@ impl Saves {
             });
             if !intact {
                 remove_whole(&dir).map_err(io_err("cannot clear", &dir))?;
+                // Without the platform there is nothing to start on.
+                let slot = key(&active.player_id, &active.game, active.slot);
+                lock_or_recover(&self.known).remove(&slot);
             }
             return Ok(());
         }

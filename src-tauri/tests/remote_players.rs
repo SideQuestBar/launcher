@@ -1110,6 +1110,12 @@ fn a_save_too_large_to_keep_falls_back_to_the_last_complete_one() {
     }
     s.players.session_ended("neon");
     assert_eq!(tree(&root), pairs(GUEST));
+    // Which can't be fetched now: no starting from nothing instead.
+    platform.lock().unwrap().player_down = true;
+    let offline = s.players.prepare_files("neon", target(), FileSource::Own);
+    assert!(offline.is_err());
+    assert_eq!(tree(&root), pairs(GUEST));
+    platform.lock().unwrap().player_down = false;
     s.players
         .prepare_files("neon", target(), FileSource::Own)
         .unwrap();
