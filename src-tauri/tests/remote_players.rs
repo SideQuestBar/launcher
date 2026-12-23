@@ -991,10 +991,18 @@ fn a_launch_gives_up_on_a_platform_that_stopped_in_the_middle_of_an_answer() {
     launch().unwrap();
     assert_eq!(tree(&root)[1], ("Saves/slot1.sav".into(), "ada 1".into()));
     s.players.session_ended("neon");
-    // The save checked during this sign-in is still good for a launch.
+    // The save checked during this sign-in is still good for a launch ...
     platform.lock().unwrap().stalls = Some("player");
     launch().unwrap();
     assert_eq!(tree(&root)[1], ("Saves/slot1.sav".into(), "ada 1".into()));
+    s.players.session_ended("neon");
+    // ... until the platform has named a newer one.
+    platform.lock().unwrap().files = Some((4, pairs(&[("Saves/slot1.sav", "restored")])));
+    for route in ["player/blobs/", "player"] {
+        platform.lock().unwrap().stalls = Some(route);
+        assert!(launch().is_err(), "{route}");
+        assert_eq!(tree(&root), pairs(GUEST));
+    }
 }
 
 #[test]

@@ -571,6 +571,12 @@ impl Saves {
         lock_or_recover(&self.known).insert(key(player_id, game, slot));
     }
 
+    /// The station's copy is no longer one to start on when the platform
+    /// can't be asked.
+    fn forget_known(&self, player_id: &str, game: &str, slot: u8) {
+        lock_or_recover(&self.known).remove(&key(player_id, game, slot));
+    }
+
     /// A running emulator or a queued upload: the station's copy of the slot
     /// is the newest one. Call with `lock` held.
     fn in_use(&self, player_id: &str, game: &str, slot: u8) -> bool {
@@ -669,7 +675,10 @@ impl Saves {
                     .map_err(|e| format!("{}: {e}", dir.display()))?;
                 let record = state.get(game, slot).cloned();
                 match (plan_sync(record.as_ref(), &hashes(&local), remote), remote) {
-                    (Plan::Download, Some(save)) => (save, local, record),
+                    (Plan::Download, Some(save)) => {
+                        self.forget_known(player_id, game, slot);
+                        (save, local, record)
+                    }
                     (Plan::UpToDate, _) => {
                         state.set(game, slot, remote.map(|s| s.version), hashes(&local));
                         self.store_state(player_id, &state)?;
@@ -1158,9 +1167,7 @@ impl Saves {
             });
             if !intact {
                 remove_whole(&dir).map_err(io_err("cannot clear", &dir))?;
-                // Without the platform there is nothing to start on.
-                let slot = key(&active.player_id, &active.game, active.slot);
-                lock_or_recover(&self.known).remove(&slot);
+                self.forget_known(&active.player_id, &active.game, active.slot);
             }
             return Ok(());
         }
