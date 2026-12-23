@@ -534,7 +534,7 @@ pub(super) fn dispatch_action(
         }
         "notify" => match crate::toast::Toast::from_command(raw_payload, parsed) {
             Ok(toast) => {
-                crate::toast::show(&toast);
+                crate::toast::queue(toast);
                 publish_result(true, "notification shown");
             }
             Err(e) => publish_result(false, &e),

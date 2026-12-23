@@ -9,11 +9,14 @@
 //! which every window manager - KWin included - stacks above a fullscreen
 //! window without giving it focus. A Wayland toplevel can do neither.
 
+use crate::util::lock_or_recover;
 use serde::{Deserialize, Serialize};
+use std::collections::VecDeque;
+use std::io::Read;
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// `sidequest-launcher --toast '<json>'`: draw one toast and exit.
 pub const TOAST_FLAG: &str = "--toast";
@@ -22,6 +25,13 @@ pub const DEFAULT_SECS: u64 = 6;
 pub const MAX_SECS: u64 = 60;
 const MAX_TITLE_CHARS: usize = 80;
 const MAX_BODY_CHARS: usize = 300;
+
+/// A toast others wait behind makes way for the next one after this long.
+const SHOWN_AT_LEAST: Duration = Duration::from_secs(4);
+/// Toasts that wait; past this the oldest one goes.
+const MAX_WAITING: usize = 5;
+/// How often it is checked whether the toast on screen is done.
+const CHECK_EVERY: Duration = Duration::from_millis(100);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Toast {
@@ -183,77 +193,142 @@ pub fn preview_path() -> PathBuf {
         .join(format!("sidequest-toast-{}.jpg", std::process::id()))
 }
 
-/// Pid of the helper drawing the current toast.
-static CURRENT: Mutex<Option<u32>> = Mutex::new(None);
-
-/// Takes the toast on screen away, if any; `true` when there was one (it
-/// needs a moment to disappear - see the screenshot capture).
-pub fn dismiss() -> bool {
-    let Some(pid) = crate::util::lock_or_recover(&CURRENT).take() else {
-        return false;
-    };
-    // SAFETY: plain kill(2) of a child this process started and still owns
-    // (the entry is cleared when the child is reaped).
-    unsafe {
-        libc::kill(pid as libc::pid_t, libc::SIGTERM);
-    }
-    true
+/// The toast on screen and those that come after it.
+struct Screen {
+    /// Pid of the helper drawing the current toast. The child is reaped and
+    /// its entry cleared under the same lock, so this never names a process of
+    /// somebody else.
+    current: Option<u32>,
+    waiting: VecDeque<Toast>,
 }
 
-/// Shows `toast`, replacing the one on screen. Never blocks; a failure is
-/// only logged (a toast is feedback, nothing depends on it).
-pub fn show(toast: &Toast) {
-    dismiss();
-    let Ok(json) = serde_json::to_string(toast) else {
-        return;
-    };
-    let exe = match std::env::current_exe() {
-        Ok(exe) => exe,
-        Err(e) => {
-            log::warn!("toast: cannot find the launcher binary: {e}");
-            return;
+static SCREEN: Mutex<Screen> = Mutex::new(Screen {
+    current: None,
+    waiting: VecDeque::new(),
+});
+
+impl Screen {
+    fn wait(&mut self, toast: Toast) {
+        if self.waiting.len() >= MAX_WAITING {
+            self.waiting.pop_front();
         }
-    };
-    let spawned = Command::new(exe)
+        self.waiting.push_back(toast);
+    }
+
+    /// Whether the current toast, on screen for `shown`, makes way.
+    fn is_over(&self, shown: Duration) -> bool {
+        !self.waiting.is_empty() && shown >= SHOWN_AT_LEAST
+    }
+
+    /// Ends the helper of the current toast; its watcher sees it go.
+    fn end_current(&self) -> bool {
+        let Some(pid) = self.current else {
+            return false;
+        };
+        // SAFETY: plain kill(2) of a child this process started and hasn't
+        // reaped yet (see `current`).
+        unsafe {
+            libc::kill(pid as libc::pid_t, libc::SIGTERM);
+        }
+        true
+    }
+
+    fn start(&mut self, toast: &Toast) {
+        self.current = spawn_helper(toast);
+    }
+}
+
+/// Takes the toast on screen away, if any; `true` when there was one (it
+/// needs a moment to disappear - see the screenshot capture). Those that wait
+/// come once the next one was shown.
+pub fn dismiss() -> bool {
+    let mut screen = lock_or_recover(&SCREEN);
+    let ended = screen.end_current();
+    screen.current = None;
+    ended
+}
+
+/// Shows `toast` right away, replacing the one on screen: the answer to
+/// something the player just did. Never blocks; a failure is only logged (a
+/// toast is feedback, nothing depends on it).
+pub fn show(toast: &Toast) {
+    let mut screen = lock_or_recover(&SCREEN);
+    screen.end_current();
+    screen.start(toast);
+}
+
+/// Shows `toast` once the one on screen, and those before it, could be read:
+/// messages that come at the same time (an achievement and the medal it
+/// earned) are all seen.
+pub fn queue(toast: Toast) {
+    let mut screen = lock_or_recover(&SCREEN);
+    screen.wait(toast);
+    if screen.current.is_none() {
+        if let Some(next) = screen.waiting.pop_front() {
+            screen.start(&next);
+        }
+    }
+}
+
+/// Starts the helper process that draws `toast`; its pid.
+fn spawn_helper(toast: &Toast) -> Option<u32> {
+    let json = serde_json::to_string(toast).ok()?;
+    let exe = std::env::current_exe()
+        .map_err(|e| log::warn!("toast: cannot find the launcher binary: {e}"))
+        .ok()?;
+    let child = Command::new(exe)
         .arg(TOAST_FLAG)
         .arg(json)
         .env("GDK_BACKEND", "x11")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
-        .spawn();
-    let child = match spawned {
-        Ok(child) => child,
-        Err(e) => {
-            log::warn!("toast: cannot start the helper: {e}");
-            return;
-        }
-    };
+        .spawn()
+        .map_err(|e| log::warn!("toast: cannot start the helper: {e}"))
+        .ok()?;
     let pid = child.id();
-    *crate::util::lock_or_recover(&CURRENT) = Some(pid);
-    let reaper = std::thread::Builder::new()
+    std::thread::Builder::new()
         .name("toast".into())
-        .spawn(move || {
-            let output = child.wait_with_output();
-            {
-                let mut current = crate::util::lock_or_recover(&CURRENT);
-                if *current == Some(pid) {
-                    *current = None;
+        .spawn(move || watch(child))
+        .map_err(|e| log::warn!("toast: cannot watch the helper: {e}"))
+        .ok()?;
+    Some(pid)
+}
+
+/// Waits for the helper to end - by itself, or because others wait - and then
+/// shows the next toast, unless another one took its place.
+fn watch(mut child: Child) {
+    let pid = child.id();
+    let since = Instant::now();
+    loop {
+        std::thread::sleep(CHECK_EVERY);
+        let mut screen = lock_or_recover(&SCREEN);
+        let ended = match child.try_wait() {
+            Ok(None) => {
+                if screen.current == Some(pid) && screen.is_over(since.elapsed()) {
+                    screen.end_current();
                 }
+                continue;
             }
-            if let Ok(out) = output {
-                // Killed by `dismiss` is the normal end of a replaced toast.
-                if !out.status.success() && out.status.code().is_some() {
-                    log::warn!(
-                        "toast: the helper failed ({}): {}",
-                        out.status,
-                        String::from_utf8_lossy(&out.stderr).trim()
-                    );
-                }
+            Ok(Some(status)) => Some(status),
+            Err(_) => None,
+        };
+        if screen.current == Some(pid) {
+            screen.current = None;
+            if let Some(next) = screen.waiting.pop_front() {
+                screen.start(&next);
             }
-        });
-    if let Err(e) = reaper {
-        log::warn!("toast: cannot watch the helper: {e}");
+        }
+        drop(screen);
+        // Ended by a signal is the normal end of a replaced toast.
+        if let Some(status) = ended.filter(|s| !s.success() && s.code().is_some()) {
+            let mut stderr = String::new();
+            if let Some(mut pipe) = child.stderr.take() {
+                let _ = pipe.read_to_string(&mut stderr);
+            }
+            log::warn!("toast: the helper failed ({status}): {}", stderr.trim());
+        }
+        return;
     }
 }
 
@@ -447,6 +522,24 @@ mod tests {
         // A long message without a title is shown whole, as the body.
         let t = parse(&json!({ "message": "y".repeat(120) }).to_string()).unwrap();
         assert_eq!((t.title.as_str(), t.body.chars().count()), ("", 120));
+    }
+
+    #[test]
+    fn a_toast_makes_way_once_it_could_be_read_and_somebody_waits() {
+        let mut screen = Screen {
+            current: None,
+            waiting: VecDeque::new(),
+        };
+        assert!(!screen.is_over(Duration::from_secs(60)), "nobody waits");
+        screen.wait(Toast::new("Achievement unlocked", "First blood"));
+        assert!(!screen.is_over(Duration::from_secs(1)));
+        assert!(screen.is_over(SHOWN_AT_LEAST));
+
+        for i in 0..MAX_WAITING {
+            screen.wait(Toast::new(&format!("message {i}"), ""));
+        }
+        assert_eq!(screen.waiting.len(), MAX_WAITING);
+        assert_eq!(screen.waiting[0].title, "message 0", "the oldest one went");
     }
 
     #[test]
