@@ -18,6 +18,8 @@ import { paint } from './ui';
 
 export const MANIFEST_FILE = 'manifest.yaml';
 export const HELP_FILE = 'help.md';
+/** The most the launcher reads of each of the two. */
+const MAX_TEXT_BYTES = 1024 * 1024;
 
 /** Accepted image extensions, in lookup preference order. */
 export const IMAGE_EXTENSIONS = ['jpg', 'jpeg', 'png', 'webp'] as const;
@@ -125,6 +127,16 @@ function resolvesInside(dir: string, full: string): boolean {
   const real = fs.realpathSync(full);
   const base = fs.realpathSync(dir);
   return real === base || real.startsWith(base + path.sep);
+}
+
+/** Mirrors `read_text` in games.rs. */
+function readText(dir: string, name: string): string {
+  const full = path.join(dir, name);
+  if (!resolvesInside(dir, full)) throw new Error('it resolves outside the package folder');
+  const stat = fs.statSync(full);
+  if (!stat.isFile()) throw new Error('not a regular file');
+  if (stat.size > MAX_TEXT_BYTES) throw new Error(`larger than ${MAX_TEXT_BYTES / 1024} KiB`);
+  return fs.readFileSync(full, 'utf8');
 }
 
 /** Image references in help.md: `![alt](src)` and raw-HTML `<img src>`. */
@@ -279,10 +291,9 @@ export function validatePackage(dir: string, id: string = path.basename(dir)): P
     );
   }
 
-  const manifestPath = path.join(dir, MANIFEST_FILE);
   let raw: string;
   try {
-    raw = fs.readFileSync(manifestPath, 'utf8');
+    raw = readText(dir, MANIFEST_FILE);
   } catch (err) {
     errors.push(`cannot read ${MANIFEST_FILE}: ${(err as Error).message}`);
     return report;
@@ -437,7 +448,7 @@ export function validatePackage(dir: string, id: string = path.basename(dir)): P
   const helpName = listFiles(dir).has(HELP_FILE) ? HELP_FILE : undefined;
   if (helpName) {
     try {
-      const md = fs.readFileSync(path.join(dir, helpName), 'utf8');
+      const md = readText(dir, helpName);
       inventory.helpMd = md.trim() !== '';
       if (!inventory.helpMd) warnings.push(`${HELP_FILE} is empty (ignored)`);
       else checkHelpImages(md, dir, warnings);

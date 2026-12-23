@@ -130,7 +130,7 @@ A folder whose name breaks these rules is skipped entirely.
 
 ## `manifest.yaml` reference
 
-The manifest is a [YAML](https://yaml.org) file encoded as UTF-8. Keys are
+The manifest is a [YAML](https://yaml.org) file encoded as UTF-8, at most 1 MiB. Keys are
 case-sensitive and use `camelCase`. Minimal valid manifest:
 
 ```yaml
@@ -392,7 +392,7 @@ folder. A package can never reach files elsewhere on the cabinet:
 
 Absolute paths, `~` and `..` segments are rejected anywhere in `path`, `isoPath`, `exe`,
 `workingDir` and `memoryCards`, and so is a symbolic link inside the package that leads
-outside it.
+outside it - for `manifest.yaml` and `help.md` too.
 A leading `./` is fine (`./run.sh`). `workingDir` follows the same rules. `prefix` is
 not a package path - leave it out.
 
@@ -645,7 +645,7 @@ The launcher is forgiving: a problem in one package never stops the cabinet.
 **Errors** - the package is skipped and the game does not appear:
 
 - The folder name is not a valid [game id](#the-game-id).
-- `manifest.yaml` is missing, unreadable, or not valid YAML.
+- `manifest.yaml` is missing, unreadable, larger than 1 MiB, or not valid YAML.
 - A required field (`title`, `developer`, `players`, `releaseDate`, `launchers`) is
   missing, or a field has the wrong type (e.g. a list where text is expected).
 - `launchers` is empty, an entry has an unknown `type`, or misses a field its type
@@ -659,7 +659,7 @@ The launcher is forgiving: a problem in one package never stops the cabinet.
 - Unknown keys in `manifest.yaml` or in `controllerLayout`.
 - `saves` that can't be used (the game runs, but progress isn't kept).
 - A `launch/<n>.jpg` that doesn't match any launch option.
-- An unreadable `help.md`.
+- An unreadable `help.md`, or one larger than 1 MiB.
 
 The [validator](#for-operators-validating-and-installing) additionally warns about
 missing labels/descriptions/pictures when there are several launch options, country

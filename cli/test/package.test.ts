@@ -46,6 +46,38 @@ describe('validatePackage', () => {
     expect(check(dir).errors[0]).toContain('not valid YAML');
   });
 
+  it('reads manifest.yaml and help.md only from inside the package, up to 1 MiB', () => {
+    const outside = makePackage(tempDir(), 'other', MINIMAL);
+    try {
+      const secret = path.join(outside, 'manifest.yaml');
+      const help = makePackage(root, 'help', MINIMAL);
+      fs.symlinkSync(secret, path.join(help, 'help.md'));
+      expect(check(help)).toMatchObject({ errors: [], inventory: { helpMd: false } });
+      expect(check(help).warnings).toContainEqual(
+        expect.stringMatching(/^cannot read help.md: .*outside the package/),
+      );
+
+      const manifest = path.join(root, 'manifest');
+      fs.mkdirSync(manifest);
+      fs.symlinkSync(secret, path.join(manifest, 'manifest.yaml'));
+      expect(check(manifest).errors).toEqual([
+        expect.stringMatching(/^cannot read manifest.yaml: .*outside the package/),
+      ]);
+    } finally {
+      fs.rmSync(path.dirname(outside), { recursive: true, force: true });
+    }
+
+    const big = makePackage(root, 'big', MINIMAL);
+    fs.writeFileSync(path.join(big, 'help.md'), 'x'.repeat(1024 * 1024 + 1));
+    expect(check(big).warnings).toContainEqual(
+      expect.stringMatching(/^cannot read help.md: larger than/),
+    );
+    fs.appendFileSync(path.join(big, 'manifest.yaml'), `# ${'x'.repeat(1024 * 1024)}`);
+    expect(check(big).errors).toEqual([
+      expect.stringMatching(/^cannot read manifest.yaml: larger than/),
+    ]);
+  });
+
   it('rejects missing required fields and an empty launcher list', () => {
     const { developer: _, ...noDeveloper } = MINIMAL;
     expect(check(makePackage(root, 'a', noDeveloper)).errors).toEqual([

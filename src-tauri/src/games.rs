@@ -30,6 +30,8 @@ use std::path::{Component, Path, PathBuf};
 
 pub const MANIFEST_FILE: &str = "manifest.yaml";
 pub const HELP_FILE: &str = "help.md";
+/// The most the launcher reads of each of the two.
+const MAX_TEXT_BYTES: usize = 1024 * 1024;
 
 /// Accepted image extensions, in lookup preference order. `.jpg` is the
 /// documented format; the others are tolerated so a package doesn't break
@@ -247,8 +249,7 @@ pub fn load_game(dir: &Path) -> Result<LoadedGame, String> {
         ));
     }
 
-    let manifest_path = dir.join(MANIFEST_FILE);
-    let content = std::fs::read_to_string(&manifest_path)
+    let content = read_text(dir, MANIFEST_FILE)
         .map_err(|e| format!("'{id}': cannot read {MANIFEST_FILE}: {e}"))?;
     let value: serde_norway::Value = serde_norway::from_str(&content)
         .map_err(|e| format!("'{id}': {MANIFEST_FILE} is not valid YAML: {e}"))?;
@@ -395,7 +396,7 @@ pub fn load_game(dir: &Path) -> Result<LoadedGame, String> {
     warnings.extend(layout_warnings);
 
     let help_md = match files.get(HELP_FILE) {
-        Some(name) => match std::fs::read_to_string(dir.join(name.as_str())) {
+        Some(name) => match read_text(dir, name) {
             Ok(md) if !md.trim().is_empty() => Some(md),
             Ok(_) => None,
             Err(e) => {
@@ -699,6 +700,20 @@ fn resolve_sign_in(
 
 pub fn is_leaderboard_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
+/// Reads the manifest or the help page. In a package copied by hand either can
+/// be a link: to the station's config, or to a device that never ends.
+fn read_text(dir: &Path, name: &str) -> Result<String, String> {
+    let path = join_in_package(dir, "file", name)?;
+    let meta = std::fs::metadata(&path).map_err(|e| e.to_string())?;
+    if !meta.is_file() {
+        return Err("not a regular file".into());
+    }
+    if meta.len() > MAX_TEXT_BYTES as u64 {
+        return Err(format!("larger than {} KiB", MAX_TEXT_BYTES / 1024));
+    }
+    std::fs::read_to_string(&path).map_err(|e| e.to_string())
 }
 
 fn non_blank(s: Option<String>) -> Option<String> {
@@ -1679,6 +1694,56 @@ launchers:
             let err = load_game(&dir).unwrap_err();
             assert!(err.starts_with("'h': launchers[2]"), "{launcher}: {err}");
         }
+    }
+
+    // A package copied by hand can hold links: the help page showed the
+    // station's own config, token included.
+    #[test]
+    fn manifest_and_help_are_only_read_from_inside_the_package() {
+        use std::os::unix::fs::symlink;
+        let root = TempDir::new().unwrap();
+        let outside = TempDir::new().unwrap();
+        let secret = package(&outside, "other", MINIMAL).join(MANIFEST_FILE);
+
+        let dir = package(&root, "help", MINIMAL);
+        symlink(&secret, dir.join(HELP_FILE)).unwrap();
+        let loaded = load_game(&dir).unwrap();
+        assert_eq!(loaded.game.help_md, None);
+        assert!(
+            loaded.warnings[0].starts_with("cannot read help.md: "),
+            "{:?}",
+            loaded.warnings
+        );
+
+        let dir = root.path().join("manifest");
+        std::fs::create_dir(&dir).unwrap();
+        symlink(&secret, dir.join(MANIFEST_FILE)).unwrap();
+        let err = load_game(&dir).unwrap_err();
+        assert!(
+            err.starts_with("'manifest': cannot read manifest.yaml: "),
+            "{err}"
+        );
+
+        let dir = package(&root, "inside", MINIMAL);
+        std::fs::write(dir.join("rules.md"), "Rules").unwrap();
+        symlink("rules.md", dir.join(HELP_FILE)).unwrap();
+        let help = load_game(&dir).unwrap().game.help_md;
+        assert_eq!(help.as_deref(), Some("Rules"));
+    }
+
+    #[test]
+    fn manifest_and_help_have_a_size_limit() {
+        let root = TempDir::new().unwrap();
+        let mebibyte = "x".repeat(1024 * 1024);
+        let dir = package(&root, "help", MINIMAL);
+        std::fs::write(dir.join(HELP_FILE), &mebibyte).unwrap();
+        assert!(load_game(&dir).unwrap().game.help_md.is_some());
+        std::fs::write(dir.join(HELP_FILE), format!("{mebibyte}x")).unwrap();
+        assert_eq!(load_game(&dir).unwrap().game.help_md, None);
+
+        let dir = package(&root, "manifest", &format!("{MINIMAL}# {mebibyte}"));
+        let err = load_game(&dir).unwrap_err();
+        assert!(err.contains("cannot read manifest.yaml: "), "{err}");
     }
 
     const PS2: &str = "title: T\ndeveloper: D\nplayers: 1\nreleaseDate: 2020\nlaunchers:\n";
