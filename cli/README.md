@@ -84,9 +84,10 @@ errors. A folder without its own `manifest.yaml` is treated as a games
 library and every package inside it is checked.
 
 Zips are extracted to a temporary folder first. Archives with absolute
-paths, `..` components or symlinks pointing outside the package are
-refused; nothing inside is ever executed. On Linux, executables referenced
-by an `executable` launch option are checked for their executable bit.
+paths, `..` components, symlinks that lead outside the package or files
+stored inside a symlink are refused; nothing inside is ever executed. On
+Linux, executables referenced by an `executable` launch option are checked
+for their executable bit.
 
 ### `pack`
 

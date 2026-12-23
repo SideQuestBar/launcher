@@ -42,6 +42,64 @@ export function unsafeZipPaths(names: string[]): string[] {
   });
 }
 
+/** As many symlinks as Linux follows before it gives up. */
+const MAX_SYMLINKS = 40;
+
+/**
+ * Refuses a symlink of the package that leaves it. The path alone doesn't
+ * tell: after `x/up -> ..`, `x/up/..` is the folder above `x`. So this follows
+ * every symlink on the way (`links`: path in the package -> target), like the
+ * system will.
+ */
+function checkSymlink(links: Map<string, string>, link: string): void {
+  const refuse = (why: string) =>
+    new Error(`refusing symlink '${link}' -> '${links.get(link)}' that ${why}`);
+  let followed = 0;
+  const follow = (folder: string[], target: string): string[] => {
+    if (target.startsWith('/')) throw refuse('points outside the package');
+    if (++followed > MAX_SYMLINKS) throw refuse('leads in a circle');
+    let at = folder;
+    for (const part of target.split('/')) {
+      if (part === '' || part === '.') continue;
+      if (part === '..') {
+        if (at.length === 0) throw refuse('points outside the package');
+        at = at.slice(0, -1);
+        continue;
+      }
+      const next = [...at, part];
+      const via = links.get(next.join('/'));
+      at = via === undefined ? next : follow(at, via);
+    }
+    return at;
+  };
+  follow(link.split('/').slice(0, -1), links.get(link) ?? '');
+}
+
+/** The entry's path as it ends up on disk: `./a//b/` is `a/b`. */
+function entryPath(name: string): string {
+  return name
+    .split('/')
+    .filter((part) => part !== '' && part !== '.')
+    .join('/');
+}
+
+/** Refuses symlinks that leave the package, and entries that would be written through one. */
+function checkSymlinks(items: ZipItem[]): void {
+  const isLink = (item: ZipItem) => item.isSymlink && !item.isDirectory;
+  const links = new Map(
+    items.filter(isLink).map((item) => [entryPath(item.name), item.target ?? '']),
+  );
+  for (const link of links.keys()) checkSymlink(links, link);
+  for (const item of items) {
+    const parts = entryPath(item.name).split('/');
+    for (let n = isLink(item) ? parts.length - 1 : parts.length; n > 0; n--) {
+      const parent = parts.slice(0, n).join('/');
+      if (links.has(parent))
+        throw new Error(`refusing '${item.name}' stored inside the symlink '${parent}'`);
+    }
+  }
+}
+
 async function describe(entry: ZipEntry): Promise<ZipItem> {
   return {
     name: entry.name,
@@ -71,9 +129,10 @@ export interface ExtractOptions {
 }
 
 /**
- * Extracts `zipPath` into `dest`. Refuses absolute paths, `..` hops and
- * symlinks that point outside the archive before writing anything; Unix
- * mode bits are restored on POSIX so packaged executables stay executable.
+ * Extracts `zipPath` into `dest`, a folder nobody else has put anything in.
+ * Refuses absolute paths, `..` hops, symlinks that point outside the archive
+ * and entries inside a symlink before writing anything; Unix mode bits are
+ * restored on POSIX so packaged executables stay executable.
  */
 export async function extractZip(
   zipPath: string,
@@ -89,33 +148,20 @@ export async function extractZip(
     const unsafe = unsafeZipPaths(items.map((e) => e.name));
     if (unsafe.length > 0)
       throw new Error(`refusing archive with unsafe paths: ${unsafe.join(', ')}`);
-    for (const item of items.filter((e) => e.isSymlink)) {
-      const target = item.target ?? '';
-      const resolved = path.posix.normalize(
-        path.posix.join(path.posix.dirname(item.name), target.replace(/\\/g, '/')),
-      );
-      if (target.startsWith('/') || resolved === '..' || resolved.startsWith('../'))
-        throw new Error(
-          `refusing symlink '${item.name}' -> '${target}' that points outside the package`,
-        );
-    }
+    checkSymlinks(items);
 
     fs.mkdirSync(dest, { recursive: true });
+    const symlinks: { item: ZipItem; target: string }[] = [];
     for (const [i, entry] of entries.entries()) {
       const item = items[i];
-      const target = path.join(dest, ...item.name.split('/').filter(Boolean));
+      const target = path.join(dest, entryPath(item.name));
       if (item.isDirectory) {
         fs.mkdirSync(target, { recursive: true });
         continue;
       }
       fs.mkdirSync(path.dirname(target), { recursive: true });
       if (item.isSymlink) {
-        if (process.platform === 'win32') {
-          options.onSkip?.(`skipped symlink ${item.name} (not supported on Windows)`);
-          continue;
-        }
-        fs.rmSync(target, { force: true });
-        fs.symlinkSync(item.target ?? '', target);
+        symlinks.push({ item, target });
         continue;
       }
       const sink = Bun.file(target).writer();
@@ -126,6 +172,15 @@ export async function extractZip(
       }
       if (process.platform !== 'win32' && item.mode) fs.chmodSync(target, item.mode & 0o777);
       fs.utimesSync(target, entry.modified, entry.modified);
+    }
+    // Last, so that no file is ever written through one.
+    for (const { item, target } of symlinks) {
+      if (process.platform === 'win32') {
+        options.onSkip?.(`skipped symlink ${item.name} (not supported on Windows)`);
+        continue;
+      }
+      fs.rmSync(target, { force: true });
+      fs.symlinkSync(item.target ?? '', target);
     }
   } finally {
     await zip.close();
