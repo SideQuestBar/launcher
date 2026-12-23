@@ -478,7 +478,8 @@ Good to know:
 - A launch option with preset memory cards (`memoryCards`) keeps those. `saves` can't be combined with a
   `personal-save` option - it replaces it.
 - Symbolic links of your own are not followed, and the launcher's own data, SSH / GPG keys and autostart
-  folders are out of reach whatever the rules say.
+  folders are out of reach whatever the rules say. Links, and files with a backslash or a control
+  character in their name, are never part of a save; the launcher's log names them.
 - A mistake in `saves` doesn't stop the game: it is logged, and nobody's progress is kept.
   `side-launcher-cli check` reports it.
 

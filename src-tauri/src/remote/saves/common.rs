@@ -23,9 +23,9 @@
 //! or power cut mid-game is collected by [`Saves::recover`] like theirs.
 
 use super::{
-    by_name, commit, discard, fetch, hashes, io_err, now_iso, read_json, remove_whole, replace,
-    snapshot_tree, write_json_atomic, ActiveSave, FileMount, Matcher, SaveFile, SaveKind, Saves,
-    Snapshot, MAX_TREE_BYTES, MAX_TREE_FILES, MAX_UPLOAD_BYTES,
+    by_name, collectable, commit, discard, fetch, hashes, io_err, now_iso, read_json, remove_whole,
+    replace, snapshot_tree, write_json_atomic, ActiveSave, FileMount, Matcher, SaveFile, SaveKind,
+    Saves, Snapshot, MAX_TREE_BYTES, MAX_TREE_FILES, MAX_UPLOAD_BYTES,
 };
 use crate::remote::model::is_valid_sha256;
 use crate::remote::uploads::CommonSaveUpload;
@@ -326,7 +326,7 @@ impl Saves {
         recovered: bool,
     ) -> Result<(), String> {
         let game = &active.game;
-        let files = save_files::scan(&mount.root, matcher, &mount.off_limits)?;
+        let files = collectable(game, mount, matcher)?;
         let mut total = 0;
         let mut largest = 0;
         for rel in &files {

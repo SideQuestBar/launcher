@@ -1105,6 +1105,31 @@ fn without_the_platform_a_kept_copy_only_starts_when_checked_this_sign_in() {
 }
 
 #[test]
+fn a_save_the_game_moved_elsewhere_is_no_way_into_the_players_copy() {
+    let (url, _platform) = start_platform(cloud_files());
+    let s = station(&url);
+    let root = game_folder(&s.appdata.join(".."));
+    sign_in(&s);
+    let target = FileTarget {
+        rules: vec!["Saves/*.sav".into()],
+        ..neon_target(&s.appdata, &root)
+    };
+    s.players
+        .prepare_files("neon", target, FileSource::Own)
+        .unwrap();
+    std::fs::create_dir(root.join("Backup")).unwrap();
+    let backup = root.join("Backup/slot1.sav");
+    std::fs::rename(root.join("Saves/slot1.sav"), &backup).unwrap();
+    std::fs::write(root.join("Saves/slot1.sav"), "ada 2").unwrap();
+    s.players.session_ended("neon");
+
+    // A guest's game makes a backup of its own.
+    std::fs::write(&backup, "guest").unwrap();
+    let copy = s.appdata.join("remote/players/u1/saves/neon/1");
+    assert_eq!(tree(&copy), pairs(&[("Saves/slot1.sav", "ada 2")]));
+}
+
+#[test]
 fn progress_written_through_the_links_survives_a_crash() {
     let (url, platform) = start_platform(cloud_files());
     let mut root = std::path::PathBuf::new();

@@ -1126,7 +1126,7 @@ impl Saves {
                 save_files::detach_link(&mount.root, &rel)?;
             }
         }
-        let files = save_files::scan(&mount.root, matcher, &mount.off_limits)?;
+        let files = collectable(&active.game, mount, matcher)?;
         let dir = self.slot_dir(&active.player_id, &active.game, active.slot);
         let mut total = 0;
         let mut largest = 0;
@@ -1568,6 +1568,21 @@ impl Saves {
                 .and_then(|m| m.modified())
                 .is_ok_and(|t| t.elapsed().unwrap_or_default() < KEEP_UNUSED)
     }
+}
+
+/// The files of a session's save. Whatever the rules name besides them is
+/// nobody's progress and stays where it is, so say so.
+fn collectable(game: &str, mount: &FileMount, matcher: &Matcher) -> Result<Vec<String>, String> {
+    let (files, left_out) = save_files::scan_all(&mount.root, matcher, &mount.off_limits)?;
+    if !left_out.is_empty() {
+        let first: Vec<&String> = left_out.iter().take(5).collect();
+        log::warn!(
+            "remote: {} file(s) can't be part of a save of '{game}' and are not kept - links, or \
+             names the platform doesn't take: {first:?}",
+            left_out.len()
+        );
+    }
+    Ok(files)
 }
 
 /// Downloads one file of a save (sha256, destination).

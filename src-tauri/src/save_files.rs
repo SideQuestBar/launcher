@@ -459,40 +459,59 @@ impl OffLimits {
 /// The files below `root` the rules name, sorted, as relative paths.
 /// Symbolic links are never followed or included.
 pub fn scan(root: &Path, matcher: &Matcher, off_limits: &OffLimits) -> Result<Vec<String>, String> {
+    scan_all(root, matcher, off_limits).map(|(files, _)| files)
+}
+
+/// [`scan`], and what else the rules name but no save can hold: links, special
+/// files and names the platform refuses.
+pub fn scan_all(
+    root: &Path,
+    matcher: &Matcher,
+    off_limits: &OffLimits,
+) -> Result<(Vec<String>, Vec<String>), String> {
     let root = match root.canonicalize() {
         Ok(r) => r,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Default::default()),
         Err(e) => return Err(format!("{}: {e}", root.display())),
     };
-    walk(
+    let (mut files, mut left_out) = walk(
         &root,
         |path, segments| !off_limits.covers(path) && matcher.reaches_into(segments),
         |_, kind| kind.is_file(),
-    )
-    .map(|files| {
-        files
-            .into_iter()
-            .filter(|rel| matcher.matches(rel) && !off_limits.covers(&root.join(rel)))
-            .collect()
-    })
+    )?;
+    let named = |rel: &String| matcher.matches(rel) && !off_limits.covers(&root.join(rel));
+    files.retain(named);
+    left_out.retain(named);
+    Ok((files, left_out))
 }
 
-/// The symbolic links leading into the folder `into`, in the folders the rules
-/// reach: the player's linked files, also where the game moved them to a name
-/// the rules don't include.
+/// The symbolic links below `root` leading into the folder `into`: the
+/// player's linked files, also where the game moved them to a name the rules
+/// don't include. Without a folder off limits below it, `root` is the game's
+/// own and searched as a whole; the home folder isn't, nor one that is too
+/// full: only where the rules lead.
 pub fn links_into(
     root: &Path,
     matcher: &Matcher,
     off_limits: &OffLimits,
     into: &Path,
 ) -> Result<Vec<String>, String> {
-    walk(
-        root,
-        |path, segments| !off_limits.covers(path) && matcher.reaches_into(segments),
-        |path, kind| {
-            kind.is_symlink() && std::fs::read_link(path).is_ok_and(|to| to.starts_with(into))
-        },
-    )
+    let links = |everywhere: bool| {
+        walk(
+            root,
+            |path, segments| {
+                !off_limits.covers(path) && (everywhere || matcher.reaches_into(segments))
+            },
+            |path, kind| {
+                kind.is_symlink() && std::fs::read_link(path).is_ok_and(|to| to.starts_with(into))
+            },
+        )
+        .map(|(links, _)| links)
+    };
+    if off_limits.folders.iter().any(|f| f.starts_with(root)) {
+        return links(false);
+    }
+    links(true).or_else(|_| links(false))
 }
 
 /// Every file below `root`, sorted, as relative paths.
@@ -500,15 +519,18 @@ pub fn list_tree(root: &Path) -> Result<Vec<String>, String> {
     if !root.exists() {
         return Ok(Vec::new());
     }
-    walk(root, |_, _| true, |_, kind| kind.is_file())
+    walk(root, |_, _| true, |_, kind| kind.is_file()).map(|(files, _)| files)
 }
 
+/// What is `wanted` below `root`, and what isn't: links, special files and
+/// invalid names, but no plain files. Both sorted, as relative paths.
 fn walk(
     root: &Path,
     enter: impl Fn(&Path, &[&str]) -> bool,
     wanted: impl Fn(&Path, std::fs::FileType) -> bool,
-) -> Result<Vec<String>, String> {
+) -> Result<(Vec<String>, Vec<String>), String> {
     let mut out = Vec::new();
+    let mut rest = Vec::new();
     let mut seen = 0usize;
     let mut todo = vec![String::new()];
     while let Some(rel) = todo.pop() {
@@ -536,18 +558,18 @@ fn walk(
                     root.display()
                 ));
             }
-            let Some(name) = entry.file_name().to_str().map(String::from) else {
-                continue;
-            };
+            let name = entry.file_name();
             if name == PARTIAL {
                 continue;
             }
+            let shown = name.to_string_lossy();
             let path = if rel.is_empty() {
-                name
+                shown.into_owned()
             } else {
-                format!("{rel}/{name}")
+                format!("{rel}/{shown}")
             };
-            if !is_valid_save_path(&path) {
+            if name.to_str().is_none() || !is_valid_save_path(&path) {
+                rest.push(path);
                 continue;
             }
             let kind = entry
@@ -560,11 +582,14 @@ fn walk(
                 if enter(&entry.path(), &segments) {
                     todo.push(path);
                 }
+            } else if !kind.is_file() {
+                rest.push(path);
             }
         }
     }
     out.sort();
-    Ok(out)
+    rest.sort();
+    Ok((out, rest))
 }
 
 /// `root/rel` for writing: its folders are created, and none of them may be
@@ -988,6 +1013,62 @@ mod tests {
         assert_eq!(std::fs::read(&moved).unwrap(), b"progress");
         assert_eq!(std::fs::metadata(&moved).unwrap().modified().unwrap(), time);
         assert_eq!(std::fs::read_dir(to.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn links_are_found_wherever_the_game_moved_them() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let copy = root.join("elsewhere");
+        let link = |rel: &str| {
+            let path = root.join("home").join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::os::unix::fs::symlink(copy.join("a.sav"), path).unwrap();
+        };
+        link("Neon/Saves/a.sav");
+        link("Neon/Backup/a.sav");
+        let find = |folder: &str, rule: &str| {
+            let limits = OffLimits {
+                folders: vec![root.join("home/.ssh")],
+                ..OffLimits::default()
+            };
+            links_into(&root.join(folder), &matcher(&[rule]), &limits, &copy).unwrap()
+        };
+        assert_eq!(
+            find("home/Neon", "Saves/*.sav"),
+            ["Backup/a.sav", "Saves/a.sav"]
+        );
+        // Everybody's folder: only where the rules lead.
+        assert_eq!(find("home", "Neon/Saves/*.sav"), ["Neon/Saves/a.sav"]);
+
+        // One that is too full to look through.
+        let first = root.join("home/Neon/Cache/0");
+        std::fs::create_dir(first.parent().unwrap()).unwrap();
+        std::fs::write(&first, "").unwrap();
+        for i in 1..=MAX_SCANNED {
+            std::fs::hard_link(&first, first.with_file_name(i.to_string())).unwrap();
+        }
+        assert_eq!(find("home/Neon", "Saves/*.sav"), ["Saves/a.sav"]);
+    }
+
+    #[test]
+    fn what_no_save_can_hold_is_told_apart() {
+        use std::os::unix::ffi::OsStrExt;
+        let dir = tempfile::TempDir::new().unwrap();
+        let root = dir.path();
+        std::fs::create_dir(root.join("Saves")).unwrap();
+        for name in [&b"a.sav"[..], b"b\\c.sav", b"d\xff.sav", b"e\\f.txt"] {
+            let name = std::ffi::OsStr::from_bytes(name);
+            std::fs::write(root.join("Saves").join(name), "").unwrap();
+        }
+        std::os::unix::fs::symlink("a.sav", root.join("Saves/latest.sav")).unwrap();
+        let (files, left_out) =
+            scan_all(root, &matcher(&["Saves/*.sav"]), &OffLimits::default()).unwrap();
+        assert_eq!(files, ["Saves/a.sav"]);
+        assert_eq!(
+            left_out,
+            ["Saves/b\\c.sav", "Saves/d\u{fffd}.sav", "Saves/latest.sav"]
+        );
     }
 
     #[test]
