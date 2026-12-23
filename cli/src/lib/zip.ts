@@ -166,7 +166,8 @@ export async function extractZip(
       }
       const sink = Bun.file(target).writer();
       try {
-        for await (const chunk of entry.contentIterator()) sink.write(chunk);
+        // Only an awaited write reports a full disk; `end()` doesn't.
+        for await (const chunk of entry.contentIterator()) await sink.write(chunk);
       } finally {
         await sink.end();
       }
@@ -246,7 +247,7 @@ export async function writeZip(
 
   const sink = Bun.file(outPath).writer();
   try {
-    for await (const chunk of createZipArchive(entries())) sink.write(chunk);
+    for await (const chunk of createZipArchive(entries())) await sink.write(chunk);
   } catch (err) {
     await sink.end();
     fs.rmSync(outPath, { force: true });

@@ -144,6 +144,28 @@ describe('side-launcher-cli', () => {
     expect(fs.readdirSync(path.join(root, 'etc'))).toEqual(['station.yaml']);
   });
 
+  posixOnly('install: refuses a zip that does not fit on the disk', async () => {
+    const dir = makePackage(root, 'celeste', MINIMAL);
+    touch(dir, 'zz-last.iso', new Uint8Array(100_000));
+    const zip = path.join(root, 'celeste.zip');
+    expect((await runCli(['pack', dir, '--out', zip])).code).toBe(0);
+    const gamesDir = path.join(root, 'games');
+    const res = await runCli(['install', zip, '--games-dir', gamesDir], { maxFileKiB: 64 });
+    expect(res.code).toBe(1);
+    expect(res.stderr).toContain('cannot extract');
+    expect(fs.existsSync(gamesDir)).toBe(false);
+  });
+
+  posixOnly('pack: fails on a full disk instead of leaving half a zip', async () => {
+    const dir = makePackage(root, 'celeste', MINIMAL);
+    touch(dir, 'zz-last.iso', new Uint8Array(100_000));
+    const out = path.join(root, 'celeste.zip');
+    const res = await runCli(['pack', dir, '--out', out, '--store'], { maxFileKiB: 64 });
+    expect(res.code).toBe(1);
+    expect(res.stdout).not.toContain('Packed');
+    expect(fs.readdirSync(root)).toEqual(['celeste']);
+  });
+
   it('pack: refuses to write inside the package or over an existing zip', async () => {
     const pkgDir = makePackage(root, 'celeste', MINIMAL);
     const inside = await runCli(['pack', pkgDir, '--out', path.join(pkgDir, 'x.zip')]);
