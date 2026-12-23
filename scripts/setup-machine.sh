@@ -114,6 +114,37 @@ write_file() {
   install_as "$owner" "$mode" /dev/stdin "$path" <<<"$content"
 }
 
+# ini_set <owner> <file> <section> <key> <value>: sets one key of an INI file
+# (`Key = value`, as PCSX2 and DuckStation write them), adding the section
+# when it is missing; every other line stays as it was.
+ini_set() {
+  local owner=$1 file=$2 section=$3 key=$4 value=$5 content
+  if (( DRY_RUN )); then
+    printf '    %s[dry-run] %s: [%s] %s = %s%s\n' "$DIM" "$file" "$section" "$key" "$value" "$RESET"
+    return
+  fi
+  content=$(awk -v section="$section" -v key="$key" -v value="$value" '
+    function put() { print key " = " value; done = 1 }
+    function flush() { for (; blanks > 0; blanks--) print "" }
+    /^[[:space:]]*\[/ {
+      if (ins && !done) put()
+      flush()
+      ins = ($0 ~ "^[[:space:]]*\\[" section "\\][[:space:]]*$")
+      if (ins) seen = 1
+      print
+      next
+    }
+    ins && /^[[:space:]]*$/ { blanks++; next }
+    ins && $0 ~ "^[[:space:]]*" key "[[:space:]]*=" { flush(); if (!done) put(); next }
+    { flush(); print }
+    END {
+      if (ins && !done) put()
+      flush()
+      if (!seen) { print ""; print "[" section "]"; put() }
+    }' "$file")
+  install_as "$owner" "$(stat -c %a "$file")" /dev/stdin "$file" <<<"$content"
+}
+
 # Pipelines never end in `grep -q` / `head`: under pipefail the writer then
 # dies of SIGPIPE and a match reads as a failure.
 
@@ -663,7 +694,51 @@ step_runners() {
     fi
   fi
   [[ -n $PCSX2_PATH$DUCKSTATION_PATH ]] && info "Both emulators need a BIOS dump: run each once to go through its setup wizard."
+  if ask "    Set up the emulators' memory cards for preset and personal saves?" Y; then
+    emulator_memory_cards
+  fi
   return 0
+}
+
+# What preset and personal memory cards (docs/emulators.md §6) need: PCSX2 on
+# one file card in slot 1 named like the presets (Mcd001.ps2), DuckStation on
+# one card per game, the same across the discs of a playlist. The launcher
+# itself only points the card folder elsewhere for a launch. The settings files
+# only exist once the emulator's setup wizard ran, and PCSX2 resets a file
+# without its settings version, so a missing one is left for a re-run.
+emulator_memory_cards() {
+  local pcsx2_ini="$HOME_DIR/.config/PCSX2/inis/PCSX2.ini"
+  local duckstation_ini="$HOME_DIR/.local/share/duckstation/settings.ini"
+  local name file
+  for name in PCSX2 DuckStation; do
+    if [[ $name == PCSX2 ]]; then file=$pcsx2_ini; else file=$duckstation_ini; fi
+    if [[ ! -f $file ]]; then
+      info "$name: no $file yet - run $name once (its setup wizard), then run this script again."
+      continue
+    fi
+    # The emulator writes its settings back when it exits.
+    if pgrep -u "$KIOSK_USER" -i -f "${name}(-qt)?(\.appimage)?( |$)" >/dev/null; then
+      warn "$name is running: close it and run this script again to set its memory cards."
+      continue
+    fi
+    if [[ $name == PCSX2 ]]; then
+      ini_set "$KIOSK_USER" "$file" MemoryCards Slot1_Enable true
+      ini_set "$KIOSK_USER" "$file" MemoryCards Slot1_Filename Mcd001.ps2
+      ini_set "$KIOSK_USER" "$file" MemoryCards Slot2_Enable false
+      ini_set "$KIOSK_USER" "$file" MemoryCards Slot2_Filename Mcd002.ps2
+      info "PCSX2: slot 1 on Mcd001.ps2, slot 2 off ($file)."
+      if compgen -G "$HOME_DIR/.config/PCSX2/inis/gamesettings/*.ini" >/dev/null &&
+        grep -l -E '^[[:space:]]*(Slot[12]_Filename|MemoryCards)' \
+          "$HOME_DIR"/.config/PCSX2/inis/gamesettings/*.ini >/dev/null; then
+        warn "PCSX2: a game's own settings choose a memory card (inis/gamesettings): its presets and personal saves won't be found."
+      fi
+    else
+      ini_set "$KIOSK_USER" "$file" MemoryCards Card1Type PerGameTitle
+      ini_set "$KIOSK_USER" "$file" MemoryCards Card2Type None
+      ini_set "$KIOSK_USER" "$file" MemoryCards UsePlaylistTitle true
+      info "DuckStation: one card per game in slot 1, slot 2 empty ($file)."
+    fi
+  done
 }
 
 step_share_button() {

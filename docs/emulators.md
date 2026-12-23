@@ -137,6 +137,25 @@ Nothing to do for the basics: everyone shares the cabinet's cards. What else a g
 
 For the last one, DuckStation's *Separate Card Per Game (Title)* is enough. PCSX2 puts all games on the same card unless told otherwise: create a card under *Settings → Memory Cards*, named after the game, and select it for slot 1 in the game's own *Properties → Memory Cards*. With one card for all games, a player's save would carry every other game along.
 
+`scripts/setup-machine.sh` sets these for you (step 5, once the emulators' setup wizards ran):
+
+```ini
+# PCSX2.ini
+[MemoryCards]
+Slot1_Enable = true
+Slot1_Filename = Mcd001.ps2
+Slot2_Enable = false
+Slot2_Filename = Mcd002.ps2
+
+# DuckStation settings.ini
+[MemoryCards]
+Card1Type = PerGameTitle
+Card2Type = None
+UsePlaylistTitle = true
+```
+
+Leave `[Folders] MemoryCards` (PCSX2) and `Directory` (DuckStation) as they are: SideLauncher points them at a preset or a player's slot for a launch and puts them back afterwards.
+
 **Don't rename or move the card folder** while SideLauncher is running a game.
 
 **Save states** are not saves: they stay on the cabinet, belong to nobody, and can break with an emulator update. Keep their hotkeys off the controller.
