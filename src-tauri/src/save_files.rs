@@ -636,6 +636,15 @@ fn copy_whole(source: &Path, dest: &Path) -> std::io::Result<()> {
     copied.sync_all()
 }
 
+/// Has `from/rel` in `to` as well, for a folder that takes the place of
+/// `from`: as the same file where that is possible.
+pub fn share_file(from: &Path, to: &Path, rel: &str) -> Result<(), String> {
+    if std::fs::hard_link(from.join(rel), target(to, rel)?).is_ok() {
+        return Ok(());
+    }
+    copy_file(from, to, rel)
+}
+
 /// Makes `to/rel` a symbolic link to `from/rel` (`from` is absolute).
 pub fn link_file(from: &Path, to: &Path, rel: &str) -> Result<(), String> {
     let dest = target(to, rel)?;

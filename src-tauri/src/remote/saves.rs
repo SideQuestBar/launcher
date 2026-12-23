@@ -64,7 +64,7 @@ mod common;
 use super::client::{ApiError, StationClient, MAX_UPLOAD_BYTES};
 use super::model::{
     io_err, is_valid_sha256, now_iso, read_json, remove_dir_all_if_exists, remove_file_durable,
-    sha256_file, write_json_atomic, RemotePaths,
+    sha256_file, syncfs, write_json_atomic, RemotePaths,
 };
 use super::player::{PlayerState, RemoteSave};
 use super::uploads::{SaveFile, SaveUpload, SaveVersions, Uploads};
@@ -516,8 +516,14 @@ impl Saves {
             .unwrap_or_default()
     }
 
-    fn store_state(&self, player_id: &str, state: &LocalState) {
-        if let Err(e) = write_json_atomic(&self.state_path(player_id), state) {
+    fn store_state(&self, player_id: &str, state: &LocalState) -> Result<(), String> {
+        let path = self.state_path(player_id);
+        write_json_atomic(&path, state).map_err(io_err("cannot write", &path))
+    }
+
+    /// [`Self::store_state`] for what can be done without.
+    fn try_store_state(&self, player_id: &str, state: &LocalState) {
+        if let Err(e) = self.store_state(player_id, state) {
             log::warn!("remote: cannot record the saves of player {player_id}: {e}");
         }
     }
@@ -576,6 +582,7 @@ impl Saves {
     }
 
     fn clear_mount(&self) {
+        syncfs(&self.paths.dir);
         let path = self.paths.mounted_save();
         if let Err(e) = remove_file_durable(&path) {
             log::warn!("remote: cannot remove {}: {e}", path.display());
@@ -658,7 +665,8 @@ impl Saves {
                     (Plan::Download, Some(save)) => (save, local, record),
                     (Plan::UpToDate, _) => {
                         state.set(game, slot, remote.map(|s| s.version), hashes(&local));
-                        self.store_and_mark(&state, player_id, game, slot);
+                        self.store_state(player_id, &state)?;
+                        self.mark_known(player_id, game, slot);
                         return Ok(());
                     }
                     (plan @ (Plan::Upload | Plan::Archive), _) => {
@@ -682,7 +690,7 @@ impl Saves {
                             &mut state, player_id, session_id, game, slot, &emulator, &dir, &local,
                             archive,
                         )?;
-                        self.store_state(player_id, &state);
+                        self.try_store_state(player_id, &state);
                         if archive {
                             // Their copy is queued: now the download.
                             continue;
@@ -692,9 +700,10 @@ impl Saves {
                     }
                     // (A download always has a platform save: this is Clear.)
                     (Plan::Clear | Plan::Download, _) => {
-                        remove_dir_all_if_exists(&dir).map_err(io_err("cannot clear", &dir))?;
+                        remove_whole(&dir).map_err(io_err("cannot clear", &dir))?;
                         state.set(game, slot, None, BTreeMap::new());
-                        self.store_and_mark(&state, player_id, game, slot);
+                        self.store_state(player_id, &state)?;
+                        self.mark_known(player_id, game, slot);
                         return Ok(());
                     }
                 }
@@ -715,17 +724,15 @@ impl Saves {
                 discard(&incoming);
                 return Err("the player signed out".into());
             }
-            commit(&dir, &incoming, &save.files, &local)?;
             state.set(game, slot, Some(save.version), remote_hashes(save));
-            self.store_and_mark(&state, player_id, game, slot);
+            commit(&dir, &incoming, &save.files, &local, || {
+                self.store_state(player_id, &state)
+            })
+            .inspect_err(|_| discard(&incoming))?;
+            self.mark_known(player_id, game, slot);
             return Ok(());
         }
         Err("the slot kept changing during the download - try again".into())
-    }
-
-    fn store_and_mark(&self, state: &LocalState, player_id: &str, game: &str, slot: u8) {
-        self.store_state(player_id, state);
-        self.mark_known(player_id, game, slot);
     }
 
     /// Whether the station's copy is ahead of the platform's: waiting to
@@ -793,7 +800,7 @@ impl Saves {
         let mut state = self.load_state(player_id);
         if state.get(game, slot).is_some() {
             state.entry(game, slot).used_at = Some(unix_now());
-            self.store_state(player_id, &state);
+            self.try_store_state(player_id, &state);
         }
     }
 
@@ -970,8 +977,13 @@ impl Saves {
         Ok(())
     }
 
+    /// Records that the files are in place for `phase`. They have to be on
+    /// disk before that is: btrfs keeps a record that was flushed and may
+    /// lose the renames before it, and files would be taken for others.
     fn set_phase(&self, active: &mut ActiveSave, phase: Phase) -> Result<(), String> {
         if let Some(mount) = active.files.as_mut() {
+            syncfs(&mount.root);
+            syncfs(&self.paths.dir);
             mount.phase = phase;
         }
         self.write_mount(active)
@@ -1092,6 +1104,7 @@ impl Saves {
         for rel in save_files::list_tree(&stash)? {
             save_files::move_file(&stash, &mount.root, &rel)?;
         }
+        syncfs(&mount.root);
         remove_dir_all_if_exists(&stash).map_err(io_err("cannot clear", &stash))
     }
 
@@ -1148,7 +1161,7 @@ impl Saves {
                     == Some(&hashes(&now))
             });
             if !intact {
-                remove_dir_all_if_exists(&dir).map_err(io_err("cannot clear", &dir))?;
+                remove_whole(&dir).map_err(io_err("cannot clear", &dir))?;
             }
             return Ok(());
         }
@@ -1167,8 +1180,7 @@ impl Saves {
             if after == active.baseline {
                 return Ok(false);
             }
-            remove_dir_all_if_exists(&dir).map_err(io_err("cannot clear", &dir))?;
-            std::fs::rename(&incoming, &dir).map_err(io_err("cannot move", &dir))?;
+            discard(&replace(&dir, &incoming, || Ok(()))?);
             let mut state = self.load_state(&active.player_id);
             self.queue_upload(
                 &mut state,
@@ -1181,7 +1193,7 @@ impl Saves {
                 &after,
                 false,
             )?;
-            self.store_state(&active.player_id, &state);
+            self.try_store_state(&active.player_id, &state);
             Ok(true)
         })();
         if !matches!(collected, Ok(true)) {
@@ -1320,7 +1332,7 @@ impl Saves {
             false,
         )
         .map_err(|e| log::warn!("remote: {e}"))?;
-        self.store_state(&active.player_id, &state);
+        self.try_store_state(&active.player_id, &state);
         if recovered {
             log::warn!(
                 "remote: save {} of '{}' was still in use when the launcher stopped - \
@@ -1449,7 +1461,7 @@ impl SaveVersions for Saves {
         let _guard = lock_or_recover(&self.lock);
         let mut state = self.load_state(player_id);
         state.entry(game, slot).version = Some(version);
-        self.store_state(player_id, &state);
+        self.try_store_state(player_id, &state);
     }
 
     fn common_version(&self, game: &str, preset: &str) -> Option<u64> {
@@ -1528,7 +1540,7 @@ impl Saves {
                     );
                     return true;
                 }
-                match remove_dir_all_if_exists(&dir) {
+                match remove_whole(&dir) {
                     Ok(()) => {
                         log::info!("remote: deleted an unused copy of a save of '{game}'");
                         false
@@ -1542,7 +1554,7 @@ impl Saves {
         }
         state.games.retain(|_, slots| !slots.is_empty());
         if state.games != before.games {
-            self.store_state(id, &state);
+            self.try_store_state(id, &state);
         }
         if !state.games.is_empty() {
             return true;
@@ -1612,20 +1624,85 @@ fn fetch(
     }
 }
 
-/// Makes `dir` (holding `local`) hold `files`: the files fetched into
-/// `incoming` replace theirs, the unchanged ones stay.
-fn commit(dir: &Path, incoming: &Path, files: &[SaveFile], local: &Snapshot) -> Result<(), String> {
-    std::fs::create_dir_all(dir).map_err(io_err("cannot create", dir))?;
-    for name in local.keys() {
-        if !files.iter().any(|f| &f.name == name) {
-            let p = dir.join(name);
-            std::fs::remove_file(&p).map_err(io_err("cannot remove", &p))?;
+/// Where a save's folder goes before it is deleted. Named like a download, so
+/// that one left behind is cleaned up.
+fn aside(dir: &Path) -> PathBuf {
+    let name = dir.file_name().unwrap_or_default().to_string_lossy();
+    dir.with_file_name(format!(".{name}.incoming-old-{}", uuid::Uuid::new_v4()))
+}
+
+/// Deletes a save's folder. Cut off halfway, no part of it is left there,
+/// which would pass for progress.
+fn remove_whole(dir: &Path) -> std::io::Result<()> {
+    let old = aside(dir);
+    match std::fs::rename(dir, &old) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        moved => moved?,
+    }
+    discard(&old);
+    Ok(())
+}
+
+/// Puts the folder `incoming` in the place of `dir`, as a whole. In between,
+/// `dir` isn't there and `record` runs; when that fails, nothing changes.
+/// Returns where the old folder is now, for the caller to discard.
+fn replace(
+    dir: &Path,
+    incoming: &Path,
+    record: impl FnOnce() -> Result<(), String>,
+) -> Result<PathBuf, String> {
+    let old = aside(dir);
+    let moved = match std::fs::rename(dir, &old) {
+        Ok(()) => true,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+        Err(e) => return Err(io_err("cannot move", dir)(e)),
+    };
+    if let Err(e) = record() {
+        if moved {
+            if let Err(e) = std::fs::rename(&old, dir) {
+                log::error!("remote: cannot put {} back: {e}", dir.display());
+            }
+        }
+        return Err(e);
+    }
+    std::fs::rename(incoming, dir).map_err(io_err("cannot move", incoming))?;
+    Ok(old)
+}
+
+/// Makes `dir` (holding `local`) hold `files`: the ones that changed were
+/// fetched into `incoming`, the others are still the same. `record` writes
+/// down that it does.
+///
+/// Whenever this is cut off, `dir` is the old version, or the new one with
+/// its record, or not there, which is never taken for progress. Anything
+/// else would be uploaded over the player's newest save.
+fn commit(
+    dir: &Path,
+    incoming: &Path,
+    files: &[SaveFile],
+    local: &Snapshot,
+    record: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    for f in files {
+        if local.get(&f.name).is_some_and(|(sha, _)| sha == &f.sha256) {
+            save_files::share_file(dir, incoming, &f.name)?;
         }
     }
-    for rel in save_files::list_tree(incoming)? {
-        save_files::move_file(incoming, dir, &rel)?;
+    let old = replace(dir, incoming, || {
+        syncfs(incoming);
+        record()
+    })?;
+    // What was next to the save and no part of it: a card kept as a folder.
+    for entry in std::fs::read_dir(&old).into_iter().flatten().flatten() {
+        let (name, to) = (entry.file_name(), dir.join(entry.file_name()));
+        if !local.keys().any(|rel| Path::new(rel).starts_with(&name)) && !to.exists() {
+            if let Err(e) = std::fs::rename(entry.path(), &to) {
+                log::warn!("remote: cannot keep {}: {e}", to.display());
+            }
+        }
     }
-    remove_dir_all_if_exists(incoming).map_err(io_err("cannot clear", incoming))
+    discard(&old);
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1656,6 +1733,71 @@ mod tests {
             std::fs::write(d.join(format!("Mcd{i:03}.ps2")), b"x").unwrap();
         }
         assert!(snapshot(d).is_err());
+    }
+
+    // A folder that is neither the old version nor the recorded one would
+    // pass for progress and replace the player's newest save.
+    #[test]
+    fn a_downloaded_version_takes_the_place_of_the_old_one_as_a_whole() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let (dir, incoming) = (tmp.path().join("1"), tmp.path().join(".1.incoming-x"));
+        let write = |root: &Path, files: &[(&str, &str)]| {
+            for (name, data) in files {
+                let file = root.join(name);
+                std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+                std::fs::write(file, data).unwrap();
+            }
+        };
+        let old = [("gone", "3"), ("profile", "3"), ("world", "same")];
+        let new = [("a", "4"), ("profile/ada", "4"), ("world", "same")];
+        write(&dir, &old);
+        let local = snapshot_tree(&dir).unwrap();
+        write(&incoming, &new);
+        let version = snapshot_tree(&incoming).unwrap();
+        let files: Vec<SaveFile> = version
+            .iter()
+            .map(|(name, (sha256, size))| SaveFile {
+                name: name.clone(),
+                sha256: sha256.clone(),
+                size: *size,
+            })
+            .collect();
+        // Only what changed is downloaded.
+        std::fs::remove_file(incoming.join("world")).unwrap();
+
+        let full = || {
+            assert!(!dir.exists(), "never progress, whatever the record says");
+            Err("the disk is full".to_string())
+        };
+        commit(&dir, &incoming, &files, &local, full).unwrap_err();
+        assert_eq!(snapshot_tree(&dir).unwrap(), local);
+
+        commit(&dir, &incoming, &files, &local, || Ok(())).unwrap();
+        assert_eq!(snapshot_tree(&dir).unwrap(), version);
+        assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 1);
+    }
+
+    // PCSX2 can keep a card as a folder, which is never uploaded.
+    #[test]
+    fn a_download_keeps_what_is_no_part_of_the_save() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let (dir, incoming) = (tmp.path().join("1"), tmp.path().join(".1.incoming-x"));
+        std::fs::create_dir_all(dir.join("Mcd003.ps2")).unwrap();
+        std::fs::write(dir.join("Mcd003.ps2/save"), "folder card").unwrap();
+        std::fs::write(dir.join("Mcd001.ps2"), "3").unwrap();
+        let local = snapshot(&dir).unwrap();
+        std::fs::create_dir(&incoming).unwrap();
+        std::fs::write(incoming.join("Mcd002.ps2"), "4").unwrap();
+        let files = [SaveFile {
+            name: "Mcd002.ps2".into(),
+            sha256: sha256_file(&incoming.join("Mcd002.ps2")).unwrap(),
+            size: 1,
+        }];
+        commit(&dir, &incoming, &files, &local, || Ok(())).unwrap();
+        assert_eq!(
+            save_files::list_tree(&dir).unwrap(),
+            ["Mcd002.ps2", "Mcd003.ps2/save"]
+        );
     }
 
     #[test]

@@ -23,7 +23,7 @@
 //! or power cut mid-game is collected by [`Saves::recover`] like theirs.
 
 use super::{
-    commit, discard, fetch, hashes, io_err, now_iso, read_json, remove_dir_all_if_exists,
+    commit, discard, fetch, hashes, io_err, now_iso, read_json, remove_whole, replace,
     snapshot_tree, write_json_atomic, ActiveSave, FileMount, Matcher, SaveFile, SaveKind, Saves,
     Snapshot, MAX_TREE_BYTES, MAX_TREE_FILES, MAX_UPLOAD_BYTES,
 };
@@ -150,11 +150,9 @@ impl Saves {
     }
 
     /// Call with `lock` held.
-    fn store_common(&self, game: &str, key: &str, record: &CommonRecord) {
+    fn store_common(&self, game: &str, key: &str, record: &CommonRecord) -> Result<(), String> {
         let path = self.common_state_path(game, key);
-        if let Err(e) = write_json_atomic(&path, record) {
-            log::warn!("remote: cannot record the common save '{key}' of '{game}': {e}");
-        }
+        write_json_atomic(&path, record).map_err(io_err("cannot write", &path))
     }
 
     /// The copy's files; `None` when there is no copy. Call with `lock` held.
@@ -234,17 +232,15 @@ impl Saves {
                             version: remote.version,
                             files: local_hashes,
                         };
-                        self.store_common(game, key, &record);
-                        return Ok(());
+                        return self.store_common(game, key, &record);
                     }
                     CommonPlan::Clear => {
-                        remove_dir_all_if_exists(&dir).map_err(io_err("cannot clear", &dir))?;
+                        remove_whole(&dir).map_err(io_err("cannot clear", &dir))?;
                         let record = CommonRecord {
                             version: remote.version,
                             files: None,
                         };
-                        self.store_common(game, key, &record);
-                        return Ok(());
+                        return self.store_common(game, key, &record);
                     }
                     CommonPlan::Upload => {
                         log::warn!(
@@ -253,8 +249,7 @@ impl Saves {
                         );
                         let local = local.unwrap_or_default();
                         self.queue_common(game, key, &dir, &local, &mut record)?;
-                        self.store_common(game, key, &record);
-                        return Ok(());
+                        return self.store_common(game, key, &record);
                     }
                     CommonPlan::Download => (local, record),
                 }
@@ -272,12 +267,14 @@ impl Saves {
                 discard(&incoming);
                 continue;
             }
-            commit(&dir, &incoming, files, &have)?;
             let record = CommonRecord {
                 version: remote.version,
                 files: remote_files,
             };
-            self.store_common(game, key, &record);
+            commit(&dir, &incoming, files, &have, || {
+                self.store_common(game, key, &record)
+            })
+            .inspect_err(|_| discard(&incoming))?;
             log::info!(
                 "remote: loaded version {} of the common save '{key}' of '{game}'",
                 remote.version
@@ -372,13 +369,12 @@ impl Saves {
             if after == active.baseline {
                 return Ok(false);
             }
-            remove_dir_all_if_exists(&dir).map_err(io_err("cannot clear", &dir))?;
-            std::fs::rename(&incoming, &dir).map_err(io_err("cannot move", &dir))?;
+            discard(&replace(&dir, &incoming, || Ok(()))?);
             let mut record = self.load_common(game, key);
             if self.client.get().is_some() {
                 self.queue_common(game, key, &dir, &after, &mut record)?;
             }
-            self.store_common(game, key, &record);
+            self.store_common(game, key, &record)?;
             Ok(true)
         })();
         if !matches!(collected, Ok(true)) {
@@ -421,7 +417,9 @@ impl Saves {
         let _guard = lock_or_recover(&self.lock);
         let mut record = self.load_common(game, key);
         record.version = version;
-        self.store_common(game, key, &record);
+        if let Err(e) = self.store_common(game, key, &record) {
+            log::warn!("remote: {e}");
+        }
     }
 
     /// Download and collect folders a crash left behind
