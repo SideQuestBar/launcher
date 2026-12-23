@@ -22,7 +22,7 @@
 //! ([`SaveVersions::uploaded`]), so the next launch on it queues it again.
 
 use super::client::{ApiError, StationClient, MAX_UPLOAD_BYTES};
-use super::model::{is_valid_sha256, remove_file_durable, sha256_file, RemotePaths};
+use super::model::{fsync_dir, is_valid_sha256, remove_file_durable, sha256_file, RemotePaths};
 use super::outbox::{JsonlOutbox, OutboxRecord};
 use crate::util::lock_or_recover;
 use serde::{Deserialize, Serialize};
@@ -281,6 +281,7 @@ impl Uploads {
             return Ok(());
         }
         if take {
+            std::fs::File::open(src)?.sync_all()?;
             std::fs::rename(src, &target)
         } else {
             let tmp = self.blobs.join(format!(".{sha256}.tmp"));
@@ -288,6 +289,12 @@ impl Uploads {
             std::fs::File::open(&tmp)?.sync_all()?;
             std::fs::rename(&tmp, &target)
         }
+    }
+
+    /// Queues a job. Its files are on the disk before the line that names them.
+    fn append(&self, job: &UploadJob) -> std::io::Result<()> {
+        fsync_dir(&self.blobs);
+        self.outbox.append(job)
     }
 
     fn wake(&self) {
@@ -334,8 +341,7 @@ impl Uploads {
             let _guard = lock_or_recover(&self.blob_lock);
             self.store_blob(file, &sha256, true)
                 .map_err(|e| format!("cannot keep the screenshot: {e}"))?;
-            self.outbox
-                .append(&job)
+            self.append(&job)
                 .map_err(|e| format!("cannot queue the screenshot: {e}"))?;
         }
         self.wake();
@@ -359,13 +365,12 @@ impl Uploads {
                 self.store_blob(path, &f.sha256, false)
                     .map_err(|e| format!("cannot keep {}: {e}", path.display()))?;
             }
-            self.outbox
-                .append(&UploadJob::Save {
-                    player_id: player_id.to_string(),
-                    game: game.to_string(),
-                    save,
-                })
-                .map_err(|e| format!("cannot queue the save: {e}"))?;
+            self.append(&UploadJob::Save {
+                player_id: player_id.to_string(),
+                game: game.to_string(),
+                save,
+            })
+            .map_err(|e| format!("cannot queue the save: {e}"))?;
         }
         self.wake();
         Ok(())
@@ -386,12 +391,11 @@ impl Uploads {
                 self.store_blob(path, &f.sha256, false)
                     .map_err(|e| format!("cannot keep {}: {e}", path.display()))?;
             }
-            self.outbox
-                .append(&UploadJob::CommonSave {
-                    game: game.to_string(),
-                    save,
-                })
-                .map_err(|e| format!("cannot queue the common save: {e}"))?;
+            self.append(&UploadJob::CommonSave {
+                game: game.to_string(),
+                save,
+            })
+            .map_err(|e| format!("cannot queue the common save: {e}"))?;
         }
         self.wake();
         Ok(())
