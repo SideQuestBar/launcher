@@ -239,9 +239,22 @@ pub fn read_pgid<S: ProcSource + ?Sized>(src: &S, pid: u32) -> Option<u32> {
 
 /// The state letter in `/proc/<pid>/stat`: `T` while stopped, `Z` for a zombie.
 pub fn read_state<S: ProcSource + ?Sized>(src: &S, pid: u32) -> Option<char> {
-    let stat = src.read_stat(pid)?;
+    state_in(&src.read_stat(pid)?)
+}
+
+fn state_in(stat: &str) -> Option<char> {
     let (_, after_comm) = stat.rsplit_once(')')?;
     after_comm.trim_start().chars().next()
+}
+
+/// Whether every thread of `pid` has stopped or ended.
+pub fn stands_still(pid: u32) -> bool {
+    let threads = std::fs::read_dir(format!("/proc/{pid}/task"));
+    threads.into_iter().flatten().flatten().all(|thread| {
+        let stat = read_text(&format!("{}/stat", thread.path().display()));
+        let state = stat.as_deref().and_then(state_in);
+        state.is_none_or(|state| matches!(state, 'T' | 't' | 'Z' | 'X'))
+    })
 }
 
 /// Whether `pid` is still running. A zombie isn't: it has ended and waits for
@@ -507,6 +520,25 @@ mod tests {
         assert_eq!(read_state(&src, 100), Some('S'));
         assert_eq!(read_state(&src, 101), Some('Z'));
         assert_eq!(read_state(&src, 200), None);
+    }
+
+    #[test]
+    fn a_process_stands_still_once_it_is_stopped_or_gone() {
+        let mut child = std::process::Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .expect("spawn sleep");
+        let pid = child.id();
+        let running = !stands_still(pid);
+        let _ = crate::util::signal_pid(pid, libc::SIGSTOP);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while !stands_still(pid) && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let stopped = stands_still(pid);
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(running && stopped && stands_still(pid));
     }
 
     #[test]

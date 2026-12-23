@@ -656,13 +656,28 @@ fn tagged_processes(tag: &str) -> Vec<u32> {
 
 /// SIGSTOPs every process of the game that `find` finds; whether there was one.
 fn freeze(find: impl Fn() -> Vec<u32>) -> bool {
+    let stop = |pid| signal_succeeded(pid, libc::SIGSTOP);
+    freeze_all(find, stop, crate::proc::stands_still)
+}
+
+fn freeze_all(
+    find: impl Fn() -> Vec<u32>,
+    stop: impl Fn(u32) -> bool,
+    stands_still: impl Fn(u32) -> bool,
+) -> bool {
     let mut frozen = Vec::new();
-    // A few rounds: a process can fork between a scan and its SIGSTOP.
+    // A few rounds: a process can fork between a scan and its SIGSTOP. It also
+    // finishes the fork it is in the middle of, so the next scan waits until it
+    // stands still.
     for _ in 0..5 {
         let mut new = find();
-        new.retain(|pid| !frozen.contains(pid) && signal_succeeded(*pid, libc::SIGSTOP));
+        new.retain(|pid| !frozen.contains(pid) && stop(*pid));
         if new.is_empty() {
             break;
+        }
+        let deadline = Instant::now() + std::time::Duration::from_millis(50);
+        while !new.iter().all(|pid| stands_still(*pid)) && Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(1));
         }
         frozen.extend(new);
     }
@@ -976,6 +991,40 @@ mod tests {
         let gone = !crate::proc::process_exists(&src, escaped);
         let _ = crate::util::signal_pid(escaped, libc::SIGKILL);
         assert!(gone, "escaped pid={escaped} survived the stop");
+    }
+
+    // A game was starting up when it was frozen, and its first child, too late
+    // for the last look, played on behind the lock.
+    #[test]
+    fn freezing_waits_for_a_fork_that_is_under_way() {
+        let game = std::cell::RefCell::new(vec![1]);
+        let stopped = std::cell::RefCell::new(Vec::new());
+        let looks = std::cell::Cell::new(0);
+        let frozen = freeze_all(
+            || game.borrow().clone(),
+            |pid| {
+                stopped.borrow_mut().push(pid);
+                true
+            },
+            |_| {
+                looks.set(looks.get() + 1);
+                if looks.get() == 3 {
+                    game.borrow_mut().push(2);
+                }
+                looks.get() >= 3
+            },
+        );
+        assert!(frozen);
+        assert_eq!(*stopped.borrow(), [1, 2]);
+    }
+
+    // One that waits for a disk doesn't stop, and the menu has to open.
+    #[test]
+    fn freezing_does_not_wait_forever() {
+        let started = Instant::now();
+        assert!(freeze_all(|| vec![1], |_| true, |_| false));
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+        assert!(!freeze_all(Vec::new, |_| true, |_| false));
     }
 
     /// Starts `script` with the launch tag `tag` in a session of its own, the
