@@ -602,6 +602,30 @@ describe('validatePackage', () => {
     expect(outside.errors.join()).toContain('inside the package');
   });
 
+  it.skipIf(process.platform === 'win32')(
+    'looks into a preset folder without following links',
+    () => {
+      const option = { type: 'steam', label: 'x', description: 'x', appId: 1 };
+      const dir = makePackage(root, 'links', {
+        ...MINIMAL,
+        launchers: ['loop', 'linked', 'outside'].map((preset) => ({ ...option, preset })),
+        saves: { folder: '~/x', files: ['Saves/'] },
+      });
+      touch(dir, 'loop/Saves/1.sav');
+      fs.symlinkSync('.', path.join(dir, 'loop/self'));
+      touch(dir, 'linked/readme');
+      fs.symlinkSync('../loop/Saves', path.join(dir, 'linked/Saves'));
+      fs.symlinkSync(root, path.join(dir, 'outside'));
+      const r = check(dir);
+      expect(r.warnings.filter((w) => w.startsWith('launchers'))).toEqual([
+        "launchers[2]: preset 'linked' holds no file the save rules include - the launcher refuses to start it",
+      ]);
+      expect(r.errors).toEqual([
+        "launchers[3]: preset 'outside' resolves outside the package folder",
+      ]);
+    },
+  );
+
   it('resolves personal-save like the launcher', () => {
     const personal = { type: 'personal-save', label: 'My saves', description: 'Yours.' };
     const ok = check(

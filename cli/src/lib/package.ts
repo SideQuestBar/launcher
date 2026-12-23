@@ -758,6 +758,14 @@ function validateSaveStarts(launchers: unknown, rules: string[] | null, report: 
     const preset = typeof opt.preset === 'string' && opt.preset.trim() ? opt.preset : null;
     const save = typeof opt.save === 'string' && opt.save.trim() ? opt.save.trim() : null;
     const warn = (text: string) => report.warnings.push(`launchers[${i + 1}]: ${text}`);
+    const folder =
+      preset && isPackageRelative(preset) ? findInPackage(report.dir, preset) : undefined;
+    if (folder && !resolvesInside(report.dir, folder)) {
+      report.errors.push(
+        `launchers[${i + 1}]: preset '${preset}' resolves outside the package folder`,
+      );
+      continue;
+    }
     const keep = opt.keepProgress;
     if (keep !== undefined && keep !== null && typeof keep !== 'boolean')
       warn("'keepProgress' must be true or false - ignored");
@@ -769,7 +777,6 @@ function validateSaveStarts(launchers: unknown, rules: string[] | null, report: 
     if (!rules) warn("'save' / 'preset' is ignored: the game has no usable 'saves'");
     else if (opt.memoryCards) warn("'save' / 'preset' is ignored: the option has 'memoryCards'");
     else if (preset && isPackageRelative(preset)) {
-      const folder = findInPackage(report.dir, preset);
       const files = folder ? listTree(folder) : [];
       if (!files.some(saveMatcher(rules)))
         warn(
@@ -779,15 +786,22 @@ function validateSaveStarts(launchers: unknown, rules: string[] | null, report: 
   }
 }
 
-function listTree(dir: string): string[] {
+/**
+ * The files below `dir`, without following links, like `list_tree` in
+ * save_files.rs. A recursive `readdir` does follow them: a few that lead back
+ * up have it go round until the memory is full.
+ */
+function listTree(dir: string, prefix = ''): string[] {
+  let entries: fs.Dirent[];
   try {
-    return fs
-      .readdirSync(dir, { recursive: true, withFileTypes: true })
-      .filter((e) => e.isFile())
-      .map((e) => path.relative(dir, path.join(e.parentPath, e.name)).split(path.sep).join('/'));
+    entries = fs.readdirSync(dir, { withFileTypes: true });
   } catch {
     return [];
   }
+  return entries.flatMap((e) => {
+    if (e.isDirectory()) return listTree(path.join(dir, e.name), `${prefix}${e.name}/`);
+    return e.isFile() ? [prefix + e.name] : [];
+  });
 }
 
 /**
