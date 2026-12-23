@@ -386,8 +386,9 @@ ui:
 
 ### In-game menu
 
-The in-game menu is the modal that opens when the user presses Guide /
-Start while a game is running. It always offers two entries - **Resume
+The in-game menu is the modal that opens when the user presses Guide while a
+game is running (on a controller without a Guide button: Start, which otherwise
+belongs to the game). It always offers two entries - **Resume
 game** (top, default focus) and **Exit game** (bottom, danger-tinted) - and
 three optional entries between them, each toggle-able via config. A game
 started with a launch option that is `restartable` also gets **Restart game**,

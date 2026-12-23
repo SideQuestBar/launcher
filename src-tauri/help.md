@@ -11,7 +11,7 @@
 | **X** or **Space** | Open the screenshot viewer |
 | **Y** or **Escape** | Open this help window (shortcut) |
 | **Start** | Open the menu |
-| **Guide** or **Start** (in-game) | Open the in-game menu while a game is running |
+| **Guide** (in-game) | Open the in-game menu while a game is running. On a controller without a Guide button: **Start** |
 | **B** | Back / Close |
 
 ## Menu
@@ -27,7 +27,7 @@ Press **Start** from the launcher to open the menu. Depending on your `ui.*` con
 
 ## In-game menu
 
-Press **Guide** (or **Start** if Guide isn't reported) while a game is running. Items shown depend on `ui.inGameMenu.*`:
+Press **Guide** (or **Start** on a controller without a Guide button) while a game is running. Items shown depend on `ui.inGameMenu.*`:
 
 - **Resume game** - Dismiss the menu and unfreeze the game.
 - **Restart game** - Close the game and start it again the same way. Only for challenges and other launch options that allow it.

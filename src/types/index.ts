@@ -141,6 +141,8 @@ export type ControllerAction =
   | 'x'
   | 'y'
   | 'home'
+  /** Start during a game, which it belongs to: a sign of life, nothing else. */
+  | 'start'
   /** View / Back button: the player panel (sign in, sign out). */
   | 'view'
   /** Right trigger: favourite the selected game (signed-in players). */

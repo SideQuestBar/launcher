@@ -439,19 +439,27 @@ pub fn spawn_controller_thread(
                     EventType::ButtonPressed(btn, _) => {
                         log::debug!("Button pressed: {:?} (gamepad {})", btn, gamepad_id);
 
+                        let in_play = app_handle
+                            .try_state::<AppState>()
+                            .is_some_and(|s| s.game_process.in_play());
+                        let has_guide = gilrs.gamepad(event.id).button_code(Button::Mode).is_some();
+                        let (raise, action) = press(btn, has_guide, in_play);
+
                         // Guide/Home button: always raise the launcher window directly in
                         // Rust so this path is independent of WebKit's background-tab
                         // throttling policy. If a game is running and not yet paused,
                         // pause it and focus the launcher. If already paused (in-game
                         // menu is open), skip focus_launcher entirely so it doesn't race
                         // with the focus_process call that resume() issues.
-                        if btn == Button::Mode {
+                        if raise {
                             let already_paused = app_handle
                                 .try_state::<AppState>()
                                 .map(|s| {
                                     let running = s.game_process.is_running();
                                     let paused = s.game_process.is_paused();
-                                    log::info!("Mode pressed - running={running} paused={paused}");
+                                    log::info!(
+                                        "{btn:?} pressed - running={running} paused={paused}"
+                                    );
                                     if running && !paused {
                                         let _ = s.game_process.pause();
                                         shared.set_status(LauncherStatus::Overlay);
@@ -465,7 +473,7 @@ pub fn spawn_controller_thread(
                             }
                         }
 
-                        if let Some(action) = map_button(btn) {
+                        if let Some(action) = action {
                             log::debug!("Controller input: {} -> {}", gamepad_id, action);
                             let _ = app_handle.emit(
                                 "controller_input",
@@ -650,7 +658,8 @@ fn map_button(btn: Button) -> Option<&'static str> {
         Button::LeftTrigger => Some("lb"),
         Button::RightTrigger => Some("rb"),
         // Guide/Xbox logo button - only reported with xpadneo or on kernels that
-        // expose BTN_MODE. Button::Start (≡ Menu) is the reliable fallback.
+        // expose BTN_MODE. Button::Start (≡ Menu) is the reliable fallback, see
+        // `press` for what it is during a game.
         Button::Mode | Button::Start => Some("home"),
         // View / Back: the player panel (sign in by QR, sign out).
         Button::Select => Some("view"),
@@ -663,6 +672,20 @@ fn map_button(btn: Button) -> Option<&'static str> {
         Button::DPadUp => Some("nav_up"),
         Button::DPadDown => Some("nav_down"),
         _ => None,
+    }
+}
+
+/// What a button press does: whether it raises the launcher (freezing a running
+/// game first), and the action the page gets.
+///
+/// Most games use Start, so during play it is the game's own. Only on a pad
+/// that has no Guide button is it the way to the in-game menu. The page still
+/// hears of it: somebody is playing.
+fn press(btn: Button, pad_has_guide: bool, in_play: bool) -> (bool, Option<&'static str>) {
+    match btn {
+        Button::Start if in_play && pad_has_guide => (false, Some("start")),
+        Button::Start if in_play => (true, Some("home")),
+        _ => (btn == Button::Mode, map_button(btn)),
     }
 }
 
@@ -760,6 +783,29 @@ mod tests {
         // BTN_MODE (no xpadneo / no Guide button).
         assert_eq!(map_button(Button::Mode), Some("home"));
         assert_eq!(map_button(Button::Start), Some("home"));
+    }
+
+    // Most games use Start. It reached the page as `home`, which opened a menu
+    // behind the game, and the next press resumed a game nobody had paused.
+    #[test]
+    fn start_belongs_to_the_game_during_play() {
+        assert_eq!(press(Button::Start, true, true), (false, Some("start")));
+        assert_eq!(press(Button::Mode, true, true), (true, Some("home")));
+    }
+
+    #[test]
+    fn start_is_the_way_out_of_a_game_on_a_pad_without_a_guide_button() {
+        assert_eq!(press(Button::Start, false, true), (true, Some("home")));
+    }
+
+    #[test]
+    fn start_opens_and_closes_the_menus_of_the_launcher() {
+        for pad_has_guide in [true, false] {
+            assert_eq!(
+                press(Button::Start, pad_has_guide, false),
+                (false, Some("home"))
+            );
+        }
     }
 
     #[test]

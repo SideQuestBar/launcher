@@ -372,6 +372,14 @@ impl GameProcessManager {
             || self.is_restarting()
     }
 
+    /// Whether a game is up and taking input, not frozen behind the launcher.
+    pub fn in_play(&self) -> bool {
+        self.is_running()
+            && !self.is_paused()
+            && (lock_or_recover(&self.process_group).is_some()
+                || lock_or_recover(&self.watched_pid).is_some())
+    }
+
     pub fn is_paused(&self) -> bool {
         self.game_paused.lock().map(|p| *p).unwrap_or(false)
     }
@@ -997,6 +1005,24 @@ mod tests {
         assert!(frozen, "the game kept running behind the menu");
         assert_eq!(window_owner, Some(starter.id()));
         assert!(running && paused_alone);
+    }
+
+    // Steam takes its time to start a game: until then the launcher is what is
+    // on screen.
+    #[test]
+    fn a_game_is_in_play_once_it_has_a_process_and_is_not_paused() {
+        let m = dummy_manager();
+        assert!(!m.in_play());
+        *m.game_running.lock().unwrap() = true;
+        assert!(!m.in_play(), "still being started by Steam");
+        *m.watched_pid.lock().unwrap() = Some(1234);
+        assert!(m.in_play());
+        *m.game_paused.lock().unwrap() = true;
+        assert!(!m.in_play(), "behind the menu");
+        *m.game_paused.lock().unwrap() = false;
+        *m.watched_pid.lock().unwrap() = None;
+        *m.process_group.lock().unwrap() = Some(1234);
+        assert!(m.in_play());
     }
 
     #[test]

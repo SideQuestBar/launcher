@@ -581,6 +581,22 @@ describe('a game started over MQTT', () => {
   );
 });
 
+// The game has these presses too: a menu they opened behind it was closed by the
+// next press of Guide, which was meant to open it.
+it('leaves Start to the running game, where one press of Guide opens the menu', async () => {
+  await boot();
+  await waitFor(() => expect(handlers.has('game_restart_failed')).toBe(true));
+  handlers.get('game_started')?.({ payload: { gameId: 'celeste', restartable: false } });
+  await waitFor(() => expect(appState().view).toBe('playing'));
+
+  pad('start');
+  expect(appState().ingameMenuActive).toBe(false);
+  pad('home');
+  expect(appState().ingameMenuActive).toBe(true);
+  pad('start');
+  expect(appState().ingameMenuActive).toBe(true);
+});
+
 describe('restarting a game from the in-game menu', () => {
   const start = async (restartable: boolean) => {
     const app = await boot();
