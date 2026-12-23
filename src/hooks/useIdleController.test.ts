@@ -281,6 +281,31 @@ describe('useIdleController', () => {
     expect(bag.actions.setIdleActive).not.toHaveBeenCalled();
   });
 
+  it('gives a sign-in on the phone five minutes', () => {
+    const bag = makeArgs({ state: { view: 'account' } });
+    start(bag);
+    perfNow.mockReturnValue(299_000);
+    vi.advanceTimersByTime(2_000);
+    expect(bag.actions.setIdleActive).not.toHaveBeenCalled();
+    // Nobody came back from their phone: the panel goes, the slideshow starts.
+    perfNow.mockReturnValue(301_000);
+    vi.advanceTimersByTime(2_000);
+    expect(bag.actions.setView).toHaveBeenCalledWith('main');
+    expect(bag.actions.setIdleActive).toHaveBeenCalledWith(true);
+  });
+
+  it('closes the panel of a signed-in player after the usual time', () => {
+    const info = { id: 'p1', name: 'Ada', image: null };
+    const bag = makeArgs({
+      state: { view: 'account', player: { ...DEFAULT_PLAYER_STATE, info } },
+    });
+    start(bag);
+    perfNow.mockReturnValue(31_000);
+    vi.advanceTimersByTime(2_000);
+    expect(bag.actions.setView).toHaveBeenCalledWith('main');
+    expect(bag.actions.setIdleActive).toHaveBeenCalledWith(true);
+  });
+
   // IDLE-30: in-game idle prompt fires when game is running + idle +
   // outside the post-launch grace window.
   it('fires the in-game idle prompt when game running, idle, past grace', () => {

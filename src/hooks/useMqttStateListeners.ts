@@ -72,12 +72,10 @@ export async function useMqttStateListeners(args: UseMqttStateListenersArgs): Pr
     // while a game is launching/running or when it's already up.
     if (!canShowSlideshow(state)) return;
     if (state.idleActive) return;
-    if (state.gameRunning || state.launching) return;
+    if (state.gameRunning || state.launching || state.launchingGame) return;
     // Dismiss any modal sitting on top of the carousel so the slideshow
     // shows over a clean main view.
-    if (state.view === 'settings' || state.view === 'easter-egg') {
-      actions.setView('main');
-    }
+    if (state.view !== 'main') actions.setView('main');
     actions.setIdleActive(true);
   });
 

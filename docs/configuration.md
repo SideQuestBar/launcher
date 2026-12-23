@@ -465,7 +465,7 @@ Games are visited in a randomly-shuffled order; once the deck is exhausted it is
 
 The overlay is suppressed when there are no games configured, while a game is running, while the launcher is locked, while a game is being spawned (the brief "launching" window), and **when the station is in `only_game` mode** (the slideshow would just loop on the single allowed game). Dismissing the slideshow also drops the user back on the carousel pointing at whichever game was on screen at the moment of dismissal - handy as a passive discovery surface.
 
-When the idle timer fires while the user has the **main settings menu**, **media browser**, **easter-egg view**, or **pre-launch countdown** open, the launcher dismisses that overlay first and then enters the slideshow. The user has clearly walked away - there's no value in pinning a stale modal to the screen until they come back.
+When the idle timer fires while the user has the **main settings menu**, the **player panel**, or a **pre-launch countdown** open, the launcher dismisses that overlay first and then enters the slideshow. The user has clearly walked away - there's no value in pinning a stale modal to the screen until they come back. While nobody is signed in, the player panel gets at least 5 minutes: signing in happens on the phone, without any input on the cabinet. The **media browser** and the **easter-egg view** hold the slideshow back until they are closed, because looking at them doesn't take input the launcher would notice.
 
 ```yaml
 ui:

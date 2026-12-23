@@ -49,6 +49,12 @@ export interface UseIdleControllerArgs {
 const DEFAULT_TICK_MS = 2000;
 
 /**
+ * How long somebody may need for signing in on their phone, where no input
+ * reaches the launcher: the platform's logins are valid for five minutes.
+ */
+const SIGN_IN_MS = 5 * 60_000;
+
+/**
  * Starts the idle interval and returns a cleanup that clears it.
  */
 export function useIdleController(args: UseIdleControllerArgs): () => void {
@@ -74,8 +80,8 @@ export function useIdleController(args: UseIdleControllerArgs): () => void {
     if (state.locked) return;
     // Both setter and reader use `performance.now()` (monotonic) so an NTP
     // step backwards mid-session can't yield a negative delta.
-    const idleElapsed = performance.now() - lastInputAt() > cfg.idleTimeoutSecs * 1000;
-    if (!idleElapsed) return;
+    const idleMs = performance.now() - lastInputAt();
+    if (idleMs <= cfg.idleTimeoutSecs * 1000) return;
 
     // Branch 1: in-game idle prompt.
     //
@@ -157,6 +163,8 @@ export function useIdleController(args: UseIdleControllerArgs): () => void {
     // overlay is up; the user dismisses with B explicitly.
     if (state.view === 'easter-egg') return;
 
+    if (state.view === 'account' && !state.player.info && idleMs < SIGN_IN_MS) return;
+
     // Auto-dismiss anything sitting on top of the main carousel view so
     // the slideshow shows over a clean home screen. The user has been
     // idle for `idleTimeoutSecs` - whatever modal or alternate view
@@ -168,7 +176,7 @@ export function useIdleController(args: UseIdleControllerArgs): () => void {
         logError('cancel_pre_launching (idle) failed', err),
       );
     }
-    if (state.view === 'settings') {
+    if (state.view === 'settings' || state.view === 'account') {
       actions.setView('main');
     }
 

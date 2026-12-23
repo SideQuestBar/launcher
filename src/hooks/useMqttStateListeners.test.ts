@@ -217,16 +217,19 @@ describe('useMqttStateListeners', () => {
     expect(actions.setIdleActive).toHaveBeenCalledWith(true);
   });
 
-  it('slideshow_triggered dismisses a settings overlay before activating', async () => {
-    const { handlers } = wireListen();
-    const actions = makeActions();
-    await useMqttStateListeners({ state: makeState({ view: 'settings' }), actions });
+  it.each(['settings', 'easter-egg', 'account', 'media'] as const)(
+    'slideshow_triggered closes the %s view before activating',
+    async (view) => {
+      const { handlers } = wireListen();
+      const actions = makeActions();
+      await useMqttStateListeners({ state: makeState({ view }), actions });
 
-    handlers.get('slideshow_triggered')?.({ payload: {} });
+      handlers.get('slideshow_triggered')?.({ payload: {} });
 
-    expect(actions.setView).toHaveBeenCalledWith('main');
-    expect(actions.setIdleActive).toHaveBeenCalledWith(true);
-  });
+      expect(actions.setView).toHaveBeenCalledWith('main');
+      expect(actions.setIdleActive).toHaveBeenCalledWith(true);
+    },
+  );
 
   it.each([
     ['locked launcher', { locked: true }],
@@ -236,6 +239,7 @@ describe('useMqttStateListeners', () => {
     ['slideshow already up', { idleActive: true }],
     ['a game is running', { gameRunning: true }],
     ['a game is launching', { launching: true }],
+    ['the countdown to a launch', { launchingGame: makeState().games[0] }],
   ])('slideshow_triggered is suppressed: %s', async (_label, overrides) => {
     const { handlers } = wireListen();
     const actions = makeActions();
