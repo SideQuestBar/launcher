@@ -10,6 +10,7 @@
 //! keep them in sync.
 
 use crate::config::{expand_tilde, RunnersConfig};
+use crate::remote::model::fsync_dir;
 use crate::types::Launcher;
 use serde::{Deserialize, Deserializer, Serialize};
 use std::path::{Component, Path, PathBuf};
@@ -27,7 +28,7 @@ const MEMORY_CARDS: &str = "{memoryCards}";
 /// folder holding `drive_c`.
 const PREFIX: &str = "{prefix}";
 
-/// A file half copied over a link ([`detach_link`]); never part of a save.
+/// A file that is still being copied ([`copy`]); never part of a save.
 const PARTIAL: &str = ".sidelauncher-partial";
 
 /// `saves` of a manifest.
@@ -611,17 +612,28 @@ pub fn copy_file(from: &Path, to: &Path, rel: &str) -> Result<(), String> {
     copy(&source, &dest).map_err(|e| format!("cannot copy {}: {e}", source.display()))
 }
 
+/// Puts a copy of `source` in the place of `dest`, in one step: with a full
+/// disk or a power cut, `dest` stays what it was.
 fn copy(source: &Path, dest: &Path) -> std::io::Result<()> {
+    let partial = dest.with_file_name(PARTIAL);
+    // One that was left behind; whatever it is, nothing is written through it.
+    let _ = std::fs::remove_file(&partial);
+    let written = copy_whole(source, &partial).and_then(|()| std::fs::rename(&partial, dest));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&partial);
+    }
+    written
+}
+
+fn copy_whole(source: &Path, dest: &Path) -> std::io::Result<()> {
     let modified = std::fs::metadata(source).and_then(|m| m.modified());
     std::fs::copy(source, dest)?;
-    if let (Ok(time), Ok(f)) = (
-        modified,
-        std::fs::OpenOptions::new().append(true).open(dest),
-    ) {
-        let _ = f.set_modified(time);
-        let _ = f.sync_all();
+    // Opened for reading, because the copy is write-protected if the save is.
+    let copied = std::fs::File::open(dest)?;
+    if let Ok(time) = modified {
+        let _ = copied.set_modified(time);
     }
-    Ok(())
+    copied.sync_all()
 }
 
 /// Makes `to/rel` a symbolic link to `from/rel` (`from` is absolute).
@@ -641,9 +653,7 @@ pub fn detach_link(root: &Path, rel: &str) -> Result<(), String> {
         log::warn!("{} led to a file that is gone", link.display());
         return std::fs::remove_file(&link).map_err(err);
     }
-    let partial = link.with_file_name(PARTIAL);
-    copy(&source, &partial).map_err(err)?;
-    std::fs::rename(&partial, &link).map_err(err)
+    copy(&source, &link).map_err(err)
 }
 
 /// Moves `from/rel` to `to/rel`, also across file systems.
@@ -654,6 +664,9 @@ pub fn move_file(from: &Path, to: &Path, rel: &str) -> Result<(), String> {
         return Ok(());
     }
     copy_file(from, to, rel)?;
+    for folder in dest.ancestors().skip(1).take_while(|f| f.starts_with(to)) {
+        fsync_dir(folder);
+    }
     std::fs::remove_file(&source).map_err(|e| format!("cannot remove {}: {e}", source.display()))
 }
 
@@ -916,6 +929,48 @@ mod tests {
         std::os::unix::fs::symlink(tmp.path().join("elsewhere"), to.join("Game.ps2")).unwrap();
         assert!(copy_file(&from, &to, "Game.ps2").is_err());
         assert!(tmp.path().join("elsewhere/empty").exists());
+    }
+
+    #[test]
+    fn a_file_that_is_copied_is_whole_or_not_there() {
+        let to = tempfile::TempDir::new().unwrap();
+        // Another file system, and reading from the start of it fails.
+        let proc = Path::new("/proc/self");
+        type Place = fn(&Path, &Path, &str) -> Result<(), String>;
+        for place in [copy_file as Place, move_file] {
+            place(proc, to.path(), "mem").unwrap_err();
+            assert_eq!(std::fs::read_dir(to.path()).unwrap().count(), 0);
+        }
+        std::fs::write(to.path().join("mem"), "the last whole one").unwrap();
+        for place in [copy_file as Place, move_file] {
+            place(proc, to.path(), "mem").unwrap_err();
+            let left = std::fs::read(to.path().join("mem")).unwrap();
+            assert_eq!(left, b"the last whole one");
+        }
+    }
+
+    #[test]
+    fn files_move_to_another_file_system() {
+        let Ok(from) = tempfile::TempDir::new_in("/dev/shm") else {
+            return;
+        };
+        let to = tempfile::TempDir::new().unwrap();
+        let source = from.path().join("a.sav");
+        std::fs::write(&source, "progress").unwrap();
+        let time = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        std::fs::File::open(&source)
+            .unwrap()
+            .set_modified(time)
+            .unwrap();
+        // Some games write-protect their saves.
+        std::fs::set_permissions(&source, std::os::unix::fs::PermissionsExt::from_mode(0o444))
+            .unwrap();
+        move_file(from.path(), to.path(), "a.sav").unwrap();
+        assert!(!source.exists());
+        let moved = to.path().join("a.sav");
+        assert_eq!(std::fs::read(&moved).unwrap(), b"progress");
+        assert_eq!(std::fs::metadata(&moved).unwrap().modified().unwrap(), time);
+        assert_eq!(std::fs::read_dir(to.path()).unwrap().count(), 1);
     }
 
     #[test]
