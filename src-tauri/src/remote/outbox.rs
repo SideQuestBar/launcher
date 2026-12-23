@@ -64,15 +64,17 @@ impl<T: OutboxRecord> JsonlOutbox<T> {
     }
 
     fn read_all(&self) -> std::io::Result<Vec<T>> {
-        let content = match std::fs::read_to_string(&self.path) {
+        let content = match std::fs::read(&self.path) {
             Ok(c) => c,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
             Err(e) => return Err(e),
         };
+        // As bytes: a line torn inside a character must not take the others
+        // with it.
         Ok(content
-            .lines()
-            .filter(|l| !l.trim().is_empty())
-            .filter_map(|l| match serde_json::from_str(l) {
+            .split(|b| *b == b'\n')
+            .filter(|l| !l.trim_ascii().is_empty())
+            .filter_map(|l| match serde_json::from_slice(l) {
                 Ok(r) => Some(r),
                 Err(e) => {
                     log::warn!(
@@ -123,5 +125,45 @@ impl<T: OutboxRecord> JsonlOutbox<T> {
             out.push(b'\n');
         }
         write_atomic(&self.path, &out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde::{Deserialize, Serialize};
+
+    #[derive(Debug, PartialEq, Serialize, Deserialize)]
+    struct Line {
+        id: String,
+        text: String,
+    }
+
+    impl OutboxRecord for Line {
+        fn record_id(&self) -> &str {
+            &self.id
+        }
+    }
+
+    #[test]
+    fn a_line_cut_inside_a_character_costs_only_that_line() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("queue.jsonl");
+        let outbox = JsonlOutbox::new(path.clone());
+        let line = |id: &str| Line {
+            id: id.into(),
+            text: "Pokémon 🎮".into(),
+        };
+        outbox.append(&line("a")).unwrap();
+        outbox.append(&line("b")).unwrap();
+        let whole = std::fs::read(&path).unwrap();
+        // The line ends in the emoji's four bytes, `"}` and a line break.
+        std::fs::write(&path, &whole[..whole.len() - 5]).unwrap();
+        outbox.append(&line("c")).unwrap();
+
+        assert_eq!(outbox.pending(10).unwrap(), [line("a"), line("c")]);
+        assert_eq!(outbox.len(), 2);
+        outbox.ack(&["a".to_string()].into()).unwrap();
+        assert_eq!(outbox.pending(10).unwrap(), [line("c")]);
     }
 }
