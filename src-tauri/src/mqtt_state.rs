@@ -93,6 +93,29 @@ impl SharedLauncherState {
         }
     }
 
+    /// Locks the screen for the launcher itself, unless it is locked already.
+    /// What it returns is for [`Self::take_back_lock`].
+    pub fn lock_for_us(&self) -> Option<Instant> {
+        let mut locked = lock_or_recover(&self.locked);
+        if std::mem::replace(&mut *locked, true) {
+            return None;
+        }
+        let now = Instant::now();
+        *lock_or_recover(&self.locked_at) = Some(now);
+        Some(now)
+    }
+
+    /// Ends the lock [`Self::lock_for_us`] made at `ours`; whether it did.
+    /// A lock somebody gave since then is theirs and stays.
+    pub fn take_back_lock(&self, ours: Instant) -> bool {
+        let mut locked = lock_or_recover(&self.locked);
+        let still_ours = *locked && *lock_or_recover(&self.locked_at) == Some(ours);
+        if still_ours {
+            *locked = false;
+        }
+        still_ours
+    }
+
     /// Whether the screen is locked, and was after `moment`.
     pub fn locked_after(&self, moment: Instant) -> bool {
         let locked = lock_or_recover(&self.locked);
@@ -260,6 +283,23 @@ mod tests {
             1,
             "atomic status+game change should publish exactly once"
         );
+    }
+
+    #[test]
+    fn the_launcher_only_takes_back_a_lock_of_its_own() {
+        let (s, _rx) = fresh();
+        let locked = || *s.locked.lock().unwrap();
+
+        let ours = s.lock_for_us().unwrap();
+        assert!(locked() && s.take_back_lock(ours) && !locked());
+
+        // Somebody locks the station while it is locked for an update.
+        let ours = s.lock_for_us().unwrap();
+        s.set_locked(true);
+        assert!(!s.take_back_lock(ours) && locked());
+
+        // Locked by somebody before.
+        assert_eq!(s.lock_for_us(), None);
     }
 
     #[test]

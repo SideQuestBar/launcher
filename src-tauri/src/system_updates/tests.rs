@@ -2,6 +2,7 @@
 use super::*;
 use crate::config::TimeOfDay;
 use chrono::NaiveDate;
+use std::sync::atomic::Ordering;
 use tempfile::TempDir;
 
 /// A machine the test controls; clones share it.

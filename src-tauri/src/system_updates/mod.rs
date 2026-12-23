@@ -22,10 +22,9 @@ use check::{Family, Package, Pending};
 use chrono::{DateTime, Datelike, Local, NaiveDateTime, SecondsFormat, TimeZone, Utc};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const DOWNLOAD_UNIT: &str = "sidelauncher-update-download.service";
 const APPLY_UNIT: &str = "sidelauncher-update-apply.service";
@@ -155,7 +154,8 @@ pub trait Machine: Send {
     /// Runs `f` with launches held off and the screen locked, unless a game
     /// is being played. Returns whether it ran.
     fn while_free(&self, f: &mut dyn FnMut()) -> bool;
-    /// Ends the lock [`Self::while_free`] set (not one that was there before).
+    /// Ends the lock [`Self::while_free`] set, not one somebody gave before it
+    /// or since.
     fn unlock(&self);
 }
 
@@ -661,8 +661,8 @@ pub struct Station {
     pub app: tauri::AppHandle,
     pub cache: PathBuf,
     pub language: String,
-    /// The screen is locked because of us.
-    pub locked: AtomicBool,
+    /// When the screen was locked because of us.
+    pub locked: Mutex<Option<Instant>>,
 }
 
 impl Station {
@@ -671,19 +671,12 @@ impl Station {
         self.app.try_state::<crate::AppState>()
     }
 
-    fn set_lock(&self, locked: bool) {
+    fn tell_lock(&self, shared: &crate::mqtt_state::SharedLauncherState, locked: bool) {
         use tauri::Emitter;
-        let Some(state) = self.state() else {
-            return;
-        };
-        if std::mem::replace(&mut *lock_or_recover(&state.shared.locked), locked) == locked {
-            return;
-        }
-        self.locked.store(locked, Ordering::SeqCst);
         let _ = self
             .app
             .emit("lock_changed", crate::types::LockChangedPayload { locked });
-        state.shared.trigger_publish();
+        shared.trigger_publish();
     }
 }
 
@@ -757,15 +750,22 @@ impl Machine for Station {
             if state.saves.is_mounted() {
                 return false;
             }
-            self.set_lock(true);
+            if let Some(at) = state.shared.lock_for_us() {
+                *lock_or_recover(&self.locked) = Some(at);
+                self.tell_lock(&state.shared, true);
+            }
             f();
             true
         }) == Some(true)
     }
 
     fn unlock(&self) {
-        if self.locked.load(Ordering::SeqCst) {
-            self.set_lock(false);
+        let ours = lock_or_recover(&self.locked).take();
+        let (Some(state), Some(ours)) = (self.state(), ours) else {
+            return;
+        };
+        if state.shared.take_back_lock(ours) {
+            self.tell_lock(&state.shared, false);
         }
     }
 }

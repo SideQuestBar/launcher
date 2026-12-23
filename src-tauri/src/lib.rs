@@ -678,7 +678,7 @@ pub fn run() {
                     app: app.handle().clone(),
                     cache: app_data_dir.join("cache").join("system-updates"),
                     language: launcher_config.ui.language.clone(),
-                    locked: AtomicBool::new(false),
+                    locked: Mutex::default(),
                 }),
             );
             let launcher_updates = updater::LauncherUpdates::new(&launcher_config.updater);
