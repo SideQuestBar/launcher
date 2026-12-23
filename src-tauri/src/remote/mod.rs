@@ -61,6 +61,7 @@ use std::sync::atomic::Ordering;
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use uploads::SaveVersions as _;
 
 /// Server-side bounds of the station protocol (see the web platform's
 /// `server/api/station/v1/*`). A value outside them would get the whole batch
@@ -76,6 +77,8 @@ const MAX_TRIES: usize = 1000;
 
 const RETRY_MIN: Duration = Duration::from_secs(30);
 const RETRY_MAX: Duration = Duration::from_secs(30 * 60);
+/// How often the copies of players' saves are gone through ([`Worker::tidy_saves`]).
+const TIDY_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
 /// While downloading, push progress to the platform at most this often.
 const PROGRESS_STATUS_EVERY: Duration = Duration::from_secs(30);
 /// While a staged deployment waits for the game being played, how often the
@@ -492,6 +495,10 @@ impl Remote {
             None => start_saves(&boot, memory_cards),
         };
         let worker_players = players.clone();
+        let worker_saves = players
+            .as_ref()
+            .map(|p| Arc::clone(p.saves()))
+            .or_else(|| saves.clone());
         let tracker = Arc::new(SessionTracker::new(applied_revision.clone()));
         let remote = Arc::new(Remote {
             tx: Mutex::new(tx),
@@ -582,6 +589,7 @@ impl Remote {
                     incident_outbox,
                     status_failing: false,
                     players: worker_players,
+                    saves: worker_saves,
                     config: boot.config,
                     library,
                     tracker,
@@ -767,6 +775,7 @@ struct Worker {
     /// Told when sessions reached the platform: the signed-in player's
     /// stats changed.
     players: Option<Arc<Players>>,
+    saves: Option<Arc<saves::Saves>>,
     config: Option<station_config::ConfigSync>,
     library: Arc<LibraryStore>,
     tracker: Arc<SessionTracker>,
@@ -783,9 +792,11 @@ impl Worker {
         self.post_status();
         let mut sync_failures: u32 = 0;
         let mut flush_failures: u32 = 0;
+        let mut tidy_failures: u32 = 0;
 
         let mut next_sync = self.after_sync(&mut sync_failures, Instant::now());
         let mut next_flush = self.after_flush(&mut flush_failures, Instant::now());
+        let mut next_tidy = self.tidy_saves(&mut tidy_failures, Instant::now());
 
         loop {
             let now = Instant::now();
@@ -793,8 +804,7 @@ impl Worker {
             let wake = [next_sync, next_flush, next_apply]
                 .into_iter()
                 .flatten()
-                .min()
-                .unwrap_or(now + Duration::from_secs(3600));
+                .fold(next_tidy, Instant::min);
             let cmd = match rx.recv_timeout(wake.saturating_duration_since(now)) {
                 Ok(cmd) => Some(cmd),
                 Err(RecvTimeoutError::Timeout) => None,
@@ -835,6 +845,32 @@ impl Worker {
             let flush_due = next_flush.is_none_or(|t| t <= now);
             if (want_flush && flush_due) || next_flush.is_some_and(|t| t <= now) {
                 next_flush = self.after_flush(&mut flush_failures, now);
+            }
+            if next_tidy <= now {
+                next_tidy = self.tidy_saves(&mut tidy_failures, now);
+            }
+        }
+    }
+
+    /// Deletes the copies of players' saves that nobody used for a month, and
+    /// those of players whose data was deleted on the platform. Also on a
+    /// station nobody signs in to any more. Returns when to do it again.
+    fn tidy_saves(&self, failures: &mut u32, now: Instant) -> Instant {
+        let Some(saves) = &self.saves else {
+            return now + TIDY_EVERY;
+        };
+        saves.sweep();
+        match saves.forget_deleted_players() {
+            Ok(done) => {
+                *failures = 0;
+                now + if done { TIDY_EVERY } else { RETRY_MAX }
+            }
+            Err(e) => {
+                *failures += 1;
+                if *failures == 1 {
+                    log::warn!("remote: cannot ask which players' data was deleted: {e}");
+                }
+                now + backoff(*failures)
             }
         }
     }
@@ -1369,6 +1405,7 @@ mod tests {
             incident_outbox,
             status_failing: false,
             players: None,
+            saves: None,
             config: None,
             tracker: Arc::new(SessionTracker::new(None)),
             packages_idle: Box::new(move |change| {
@@ -1477,6 +1514,45 @@ mod tests {
         std::fs::remove_file(p.mounted_save()).unwrap();
         assert!(worker.apply_staged());
         assert_eq!(worker.report.applied_revision.as_deref(), Some("r1"));
+    }
+
+    #[test]
+    fn the_players_saves_are_gone_through_daily_and_sooner_when_that_failed() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let paths = RemotePaths::new(&dir.path().join("appdata"), &dir.path().join("games"));
+        let library = LibraryStore::load(&paths.games, vec![], None);
+        let mut worker = idle_worker(paths.clone(), library, Arc::default());
+        let now = Instant::now();
+        let mut failures = 0;
+        assert_eq!(worker.tidy_saves(&mut failures, now), now + TIDY_EVERY);
+
+        let saves = saves::Saves::new(
+            paths.clone(),
+            false,
+            uploads::Uploads::new(&paths),
+            crate::memory_cards::MemoryCards::new(&paths.dir, &Default::default()),
+            Default::default(),
+        );
+        let cfg = RemoteConfig {
+            url: "http://127.0.0.1:1".into(),
+            ..enabled_cfg()
+        };
+        saves.set_client(StationClient::new(&cfg).unwrap());
+        worker.saves = Some(saves);
+        assert_eq!(
+            worker.tidy_saves(&mut failures, now),
+            now + TIDY_EVERY,
+            "nobody to ask about"
+        );
+
+        let player = paths.players_dir().join(uuid::Uuid::new_v4().to_string());
+        std::fs::create_dir_all(player.join("saves/ico/1")).unwrap();
+        std::fs::write(player.join("saves/ico/1/Mcd001.ps2"), "card").unwrap();
+        let state = r#"{"games":{"ico":{"1":{"version":1,"files":{}}}}}"#;
+        std::fs::write(player.join("saves.json"), state).unwrap();
+        assert_eq!(worker.tidy_saves(&mut failures, now), now + RETRY_MIN);
+        assert_eq!(worker.tidy_saves(&mut failures, now), now + RETRY_MIN * 2);
+        assert!(player.join("saves/ico/1/Mcd001.ps2").exists());
     }
 
     fn enabled_cfg() -> RemoteConfig {

@@ -17,7 +17,7 @@
 use super::client::{ApiError, StationClient};
 use super::model::{now_iso, read_json, remove_file_durable, RemotePaths};
 use super::saves::{FileSource, FileTarget, SaveKind, SaveOwner, Saves};
-use super::uploads::{SaveFile, SaveVersions, Uploads};
+use super::uploads::{PlayerEventKind, SaveFile, Uploads};
 use crate::config::PlayerConfig;
 use crate::memory_cards::{Emulator, MemoryCards, PERSONAL_SLOTS};
 use crate::types::LauncherError;
@@ -30,10 +30,6 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const HEARTBEAT_EVERY: Duration = Duration::from_secs(60);
-
-/// How often unused copies of saves are looked for, besides every sign-in
-/// and sign-out.
-const SWEEP_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// One press of the Share button can arrive twice (controller + keyboard
 /// shortcut, key repeat); one screenshot per this interval.
@@ -271,7 +267,10 @@ impl Players {
         super::screenshots::remove_leftovers(&self.paths.screenshots_dir());
         match read_json::<StoredSession>(&self.paths.player_json()) {
             Ok(Some(stored)) => {
-                log::info!("remote: resuming the session of {}", stored.player.name);
+                log::info!(
+                    "remote: resuming the session of player {}",
+                    stored.player.id
+                );
                 self.saves.set_player(Some(&stored.player.id));
                 *lock_or_recover(&self.active) = Some(Active {
                     stored,
@@ -335,18 +334,12 @@ impl Players {
 
     fn run(&self, rx: mpsc::Receiver<Cmd>) {
         let mut failing = false;
-        let mut swept = Instant::now();
         loop {
             match rx.recv_timeout(HEARTBEAT_EVERY) {
                 Ok(Cmd::Refresh) | Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => return,
             }
             self.heartbeat(&mut failing);
-            // Also on a station nobody signs in to any more.
-            if swept.elapsed() >= SWEEP_EVERY {
-                swept = Instant::now();
-                self.saves.sweep();
-            }
         }
     }
 
@@ -501,7 +494,9 @@ impl Players {
     }
 
     fn sign_in(&self, stored: StoredSession) {
-        log::info!("remote: {} signed in", stored.player.name);
+        // By id, never by name: the log files are sent to the platform and
+        // outlive the player's account.
+        log::info!("remote: player {} signed in", stored.player.id);
         self.saves.set_player(Some(&stored.player.id));
         *lock_or_recover(&self.active) = Some(Active {
             stored,
@@ -534,7 +529,10 @@ impl Players {
         let Some(ended) = ended else {
             return false;
         };
-        log::info!("remote: {} signed out ({reason})", ended.stored.player.name);
+        log::info!(
+            "remote: player {} signed out ({reason})",
+            ended.stored.player.id
+        );
         self.saves.set_player(None);
         (self.emit)(&self.snapshot_event(Some(reason)));
         true
@@ -747,6 +745,20 @@ impl Players {
 
     pub fn session_ended(&self, game: &str) {
         self.saves.finish(game);
+    }
+
+    /// The easter egg was found on the station itself. The platform is told
+    /// who found it; for a guest there is nothing to tell.
+    pub fn easter_egg_found(&self) {
+        let Some(session_id) = self.session_id() else {
+            return;
+        };
+        let queued = self
+            .uploads
+            .enqueue_event(&session_id, PlayerEventKind::EasterEgg, now_iso());
+        if let Err(e) = queued {
+            log::warn!("remote: {e}");
+        }
     }
 
     /// The screenshot button was pressed during `game`. With a player signed

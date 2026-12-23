@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Screenshots, memory cards and common saves on their way to the platform.
+//! Screenshots, memory cards, common saves and what players did in the
+//! launcher itself, on their way to the platform.
 //!
 //! A job is queued in `<appdata>/remote/uploads.jsonl` together with a
 //! content-addressed copy of every file it references
@@ -7,10 +8,12 @@
 //! exactly what existed when the job was queued, whatever happens to the
 //! original afterwards. The `remote-uploads` thread sends the files
 //! (`HEAD`/`PUT /uploads/{sha256}`) and then the record (`POST /screenshots`,
-//! `PUT /saves/{slug}`, `PUT /common-saves/{slug}`), oldest job first. A job leaves the queue when the
-//! platform accepted it, or when it can never be accepted (unknown player
-//! session; for a screenshot also a rejected shape); network and server
-//! errors are retried with backoff, so uploads survive outages and reboots.
+//! `PUT /saves/{slug}`, `PUT /common-saves/{slug}`, `POST /player-events`),
+//! oldest job first. A job leaves the queue when the platform accepted it, or
+//! when it can never be accepted (unknown player session; for a screenshot or
+//! an event also a rejected shape, or a platform too old to know events);
+//! network and server errors are retried with backoff, so uploads survive
+//! outages and reboots.
 //! A save the platform refuses (`400`/`404`/`413`/`415`/`422` - a reverse
 //! proxy's body limit, a blob collected before the record arrived, …) is a
 //! player's progress: it stays queued and is retried on its own backoff,
@@ -82,6 +85,24 @@ pub struct CommonSaveUpload {
     pub files: Vec<SaveFile>,
 }
 
+/// What a player can do in the launcher itself that the platform wants to
+/// know (it may give a medal for it).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlayerEventKind {
+    /// Entered the code that opens the easter egg.
+    EasterEgg,
+}
+
+/// `POST /player-events` body.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlayerEventUpload {
+    pub session_id: String,
+    pub kind: PlayerEventKind,
+    pub at: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum UploadJob {
@@ -98,6 +119,10 @@ pub enum UploadJob {
         game: String,
         save: CommonSaveUpload,
     },
+    PlayerEvent {
+        id: String,
+        event: PlayerEventUpload,
+    },
 }
 
 impl OutboxRecord for UploadJob {
@@ -106,6 +131,7 @@ impl OutboxRecord for UploadJob {
             UploadJob::Screenshot { shot } => &shot.id,
             UploadJob::Save { save, .. } => &save.id,
             UploadJob::CommonSave { save, .. } => &save.id,
+            UploadJob::PlayerEvent { id, .. } => id,
         }
     }
 }
@@ -118,6 +144,7 @@ impl UploadJob {
             UploadJob::CommonSave { save, .. } => {
                 save.files.iter().map(|f| f.sha256.as_str()).collect()
             }
+            UploadJob::PlayerEvent { .. } => vec![],
         }
     }
 }
@@ -179,7 +206,7 @@ enum Failure {
     /// Never acceptable - drop the job.
     Drop(String),
     /// The platform refused this job: a save is tried again later on its
-    /// own, a screenshot is dropped.
+    /// own, a screenshot or an event is dropped.
     Rejected(String),
     /// Platform unreachable or failing - retry the whole queue later.
     Retry(String),
@@ -212,7 +239,7 @@ fn slot_key(job: &UploadJob) -> Option<SaveKey> {
         UploadJob::CommonSave { game, save } => {
             Some(SaveKey::Common(game.clone(), save.preset.clone()))
         }
-        UploadJob::Screenshot { .. } => None,
+        UploadJob::Screenshot { .. } | UploadJob::PlayerEvent { .. } => None,
     }
 }
 
@@ -401,6 +428,57 @@ impl Uploads {
         Ok(())
     }
 
+    /// Queues something the player of `session_id` did in the launcher.
+    /// Once per session is enough while it waits.
+    pub fn enqueue_event(
+        &self,
+        session_id: &str,
+        kind: PlayerEventKind,
+        at: String,
+    ) -> Result<(), String> {
+        let _guard = lock_or_recover(&self.blob_lock);
+        let waiting = self.jobs().unwrap_or_default().iter().any(|j| {
+            matches!(j, UploadJob::PlayerEvent { event, .. }
+                if event.session_id == session_id && event.kind == kind)
+        });
+        if !waiting {
+            self.outbox
+                .append(&UploadJob::PlayerEvent {
+                    id: uuid::Uuid::new_v4().to_string(),
+                    event: PlayerEventUpload {
+                        session_id: session_id.to_string(),
+                        kind,
+                        at,
+                    },
+                })
+                .map_err(|e| format!("cannot queue a player's event: {e}"))?;
+        }
+        self.wake();
+        Ok(())
+    }
+
+    /// Drops the queued saves of `players`, whose data was deleted. Their
+    /// other jobs name a session the platform doesn't know any more: it
+    /// refuses them for good.
+    pub fn forget_players(&self, players: &HashSet<String>) {
+        let theirs: HashSet<String> = self
+            .jobs()
+            .unwrap_or_default()
+            .iter()
+            .filter(
+                |j| matches!(j, UploadJob::Save { player_id, .. } if players.contains(player_id)),
+            )
+            .map(|j| j.record_id().to_string())
+            .collect();
+        if theirs.is_empty() {
+            return;
+        }
+        if let Err(e) = self.outbox.ack(&theirs) {
+            log::warn!("remote: cannot update the upload queue: {e}");
+        }
+        self.collect_blobs();
+    }
+
     /// The queued jobs; `None` when the queue can't be read - then nothing
     /// may be assumed uploaded.
     fn jobs(&self) -> Option<Vec<UploadJob>> {
@@ -417,7 +495,9 @@ impl Uploads {
             .iter()
             .filter_map(|j| match j {
                 UploadJob::Screenshot { shot } => Some(shot.size),
-                UploadJob::Save { .. } | UploadJob::CommonSave { .. } => None,
+                UploadJob::Save { .. }
+                | UploadJob::CommonSave { .. }
+                | UploadJob::PlayerEvent { .. } => None,
             })
             .fold((0, 0), |(n, total), size| (n + 1, total + size))
     }
@@ -454,7 +534,9 @@ impl Uploads {
                 .into_iter()
                 .filter_map(|j| match j {
                     UploadJob::Save { player_id, .. } => Some(player_id),
-                    UploadJob::Screenshot { .. } | UploadJob::CommonSave { .. } => None,
+                    UploadJob::Screenshot { .. }
+                    | UploadJob::CommonSave { .. }
+                    | UploadJob::PlayerEvent { .. } => None,
                 })
                 .collect(),
         )
@@ -671,6 +753,9 @@ impl Uploads {
                 if let Some(v) = versions {
                     v.common_uploaded(game, version, save);
                 }
+            }
+            UploadJob::PlayerEvent { event, .. } => {
+                client.post_player_event(event).map_err(classify)?;
             }
         }
         Ok(())

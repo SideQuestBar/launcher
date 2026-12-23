@@ -136,6 +136,7 @@ interface CtxBag {
   returnToGame: ReturnType<typeof vi.fn>;
   handlePlayingMenuItem: ReturnType<typeof vi.fn>;
   advanceKonami: ReturnType<typeof vi.fn>;
+  easterEggFound: ReturnType<typeof vi.fn>;
   openSettingsAt: ReturnType<typeof vi.fn>;
   toggleFavorite: ReturnType<typeof vi.fn>;
   signOutPlayer: ReturnType<typeof vi.fn>;
@@ -187,6 +188,7 @@ function makeCtx(
     returnToGame: vi.fn(),
     handlePlayingMenuItem: vi.fn(),
     advanceKonami: vi.fn(() => overrides.advanceKonamiReturnValue ?? false),
+    easterEggFound: vi.fn(),
     openSettingsAt: vi.fn(),
     toggleFavorite: vi.fn(),
     signOutPlayer: vi.fn(),
@@ -227,6 +229,7 @@ function makeCtx(
     returnToGame: bag.returnToGame,
     handlePlayingMenuItem: bag.handlePlayingMenuItem,
     advanceKonami: bag.advanceKonami,
+    easterEggFound: bag.easterEggFound,
     openSettingsAt: bag.openSettingsAt,
     toggleFavorite: bag.toggleFavorite,
     signOutPlayer: bag.signOutPlayer,
@@ -388,10 +391,10 @@ describe('konami partial-match consumption (INPUT-74)', () => {
     expect(actions.setView).not.toHaveBeenCalled();
   });
 
-  it('completing the sequence routes to the easter-egg view', () => {
-    const { ctx, actions } = makeCtx({ advanceKonamiReturnValue: true });
+  it('completing the sequence opens the easter egg', () => {
+    const { ctx, easterEggFound } = makeCtx({ advanceKonamiReturnValue: true });
     dispatchAction('a', 'pad', ctx);
-    expect(actions.setView).toHaveBeenCalledWith('easter-egg');
+    expect(easterEggFound).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -738,9 +741,9 @@ describe('launch-options picker', () => {
 
 describe('konami FSM (UNIT-F-10)', () => {
   it('controller actions advance konami when not in pre-launch', () => {
-    const { ctx, actions } = makeCtx({ advanceKonamiReturnValue: true });
+    const { ctx, easterEggFound } = makeCtx({ advanceKonamiReturnValue: true });
     dispatchAction('a', 'pad', ctx);
-    expect(actions.setView).toHaveBeenCalledWith('easter-egg');
+    expect(easterEggFound).toHaveBeenCalledTimes(1);
   });
 
   it('controller B during the pre-launch countdown advances konami and cancels', () => {

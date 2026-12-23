@@ -24,6 +24,8 @@ use tempfile::TempDir;
 
 const TOKEN: &str = "sls_integration";
 const PLAYER_TOKEN: &str = "sps_player";
+const ADA: &str = "0b9c1f4e-6d0a-4c38-9a57-1f2e3d4c5b6a";
+const GRACE: &str = "7f1e2d3c-4b5a-4968-8776-5a4b3c2d1e0f";
 
 fn sha(data: &[u8]) -> String {
     Sha256::digest(data)
@@ -58,6 +60,13 @@ struct Platform {
     saves_put: Vec<serde_json::Value>,
     logouts: Vec<String>,
     blob_requests: u32,
+    events: Vec<serde_json::Value>,
+    /// `POST /player-events` answers this (status, body) instead of storing.
+    events_fail: Option<(&'static str, &'static str)>,
+    events_refused: u32,
+    /// Players whose data was deleted, and who the station asked about.
+    forgotten: Vec<&'static str>,
+    asked: Vec<Vec<String>>,
 }
 
 fn read_request(
@@ -102,8 +111,8 @@ fn respond(stream: &mut TcpStream, status: &str, body: &[u8]) {
 /// Who signs in: session, player id and name.
 fn signed_in(p: &Platform) -> String {
     let (session, id, name) = match p.grace {
-        true => ("S2", "u2", "Grace"),
-        false => ("S1", "u1", "Ada"),
+        true => ("S2", GRACE, "Grace"),
+        false => ("S1", ADA, "Ada"),
     };
     format!(r#""sessionId":"{session}","player":{{"id":"{id}","name":"{name}","image":null}}"#)
 }
@@ -152,7 +161,8 @@ fn handle(stream: &mut TcpStream, st: &Arc<Mutex<Platform>>) {
         return respond(stream, "401 Unauthorized", b"{}");
     }
     let route = path.trim_start_matches("/api/station/v1/").to_string();
-    if route.starts_with("player") && !route.starts_with("player/logins") {
+    let of_player = route == "player" || route.starts_with("player/");
+    if of_player && !route.starts_with("player/logins") {
         let ok = headers.get("x-player-token").map(String::as_str) == Some(PLAYER_TOKEN);
         if !ok || p.ended {
             return respond(
@@ -208,6 +218,22 @@ fn handle(stream: &mut TcpStream, st: &Arc<Mutex<Platform>>) {
             let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
             p.logouts.push(v["reason"].as_str().unwrap().to_string());
             respond(stream, "200 OK", br#"{"ok":true}"#)
+        }
+        ("POST", "player-events") => {
+            if let Some((status, body)) = p.events_fail {
+                p.events_refused += 1;
+                return respond(stream, status, body.as_bytes());
+            }
+            p.events.push(serde_json::from_slice(&body).unwrap());
+            respond(stream, "200 OK", br#"{"ok":true}"#)
+        }
+        ("POST", "forgotten-players") => {
+            let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            let players = v["players"].as_array().unwrap().iter();
+            p.asked
+                .push(players.map(|id| id.as_str().unwrap().to_string()).collect());
+            let body = serde_json::json!({ "forgotten": p.forgotten });
+            respond(stream, "200 OK", body.to_string().as_bytes())
         }
         ("PUT", r) if r.starts_with("player/favorites/") => {
             let game = r["player/favorites/".len()..].to_string();
@@ -369,8 +395,12 @@ fn station_with(
     }
 }
 
+fn player_dir(appdata: &Path, player: &str) -> std::path::PathBuf {
+    appdata.join("remote/players").join(player)
+}
+
 fn slot_dir(appdata: &Path, slot: u8) -> std::path::PathBuf {
-    appdata.join(format!("remote/players/u1/saves/ico/{slot}"))
+    player_dir(appdata, ADA).join(format!("saves/ico/{slot}"))
 }
 
 fn sign_in(s: &Station) {
@@ -609,7 +639,7 @@ fn a_game_cut_off_by_a_crash_is_uploaded_at_the_next_start() {
         write_json(
             &appdata.join("remote/mounted-save.json"),
             serde_json::json!({
-                "playerId": "u1", "sessionId": "S1", "game": "ico", "slot": 1,
+                "playerId": ADA, "sessionId": "S1", "game": "ico", "slot": 1,
                 "emulator": "pcsx2",
                 "baseline": { "Mcd001.ps2": [sha(b"cloud card v3"), 13] },
             }),
@@ -651,11 +681,11 @@ fn a_sync_uploads_cards_the_platform_never_got_instead_of_overwriting_them() {
             &appdata.join("remote/player.json"),
             serde_json::json!({
                 "token": PLAYER_TOKEN, "sessionId": "S1",
-                "player": { "id": "u1", "name": "Ada", "image": null },
+                "player": { "id": ADA, "name": "Ada", "image": null },
             }),
         );
         write_json(
-            &appdata.join("remote/players/u1/saves.json"),
+            &player_dir(appdata, ADA).join("saves.json"),
             serde_json::json!({ "games": { "ico": { "1": { "version": 3 } } } }),
         );
         write_card(appdata, 1, b"played, never uploaded");
@@ -754,11 +784,11 @@ fn cards_an_older_launcher_left_are_kept_in_the_history_before_a_newer_save_load
             &appdata.join("remote/player.json"),
             serde_json::json!({
                 "token": PLAYER_TOKEN, "sessionId": "S1",
-                "player": { "id": "u1", "name": "Ada", "image": null },
+                "player": { "id": ADA, "name": "Ada", "image": null },
             }),
         );
         write_json(
-            &appdata.join("remote/players/u1/saves.json"),
+            &player_dir(appdata, ADA).join("saves.json"),
             serde_json::json!({ "games": { "ico": { "1": { "version": 3 } } } }),
         );
         write_card(appdata, 1, b"maybe progress");
@@ -983,7 +1013,7 @@ fn a_launch_gives_up_on_a_platform_that_stopped_in_the_middle_of_an_answer() {
         assert!(launch().is_err(), "{route}");
         assert_eq!(tree(&root), pairs(GUEST));
         // Nothing there that would pass for their progress.
-        let copy = s.appdata.join("remote/players/u1/saves/neon/1");
+        let copy = player_dir(&s.appdata, ADA).join("saves/neon/1");
         assert!(!copy.exists(), "{route}");
     }
 
@@ -1024,7 +1054,7 @@ fn a_launch_links_the_players_files_and_only_downloads_what_is_new() {
     let (url, platform) = start_platform(cloud_files());
     let s = station(&url);
     let root = game_folder(&s.appdata.join(".."));
-    let cache = s.appdata.join("remote/players/u1/saves/neon/1");
+    let cache = player_dir(&s.appdata, ADA).join("saves/neon/1");
     let target = || neon_target(&s.appdata, &root);
     sign_in(&s);
     std::thread::sleep(Duration::from_millis(150));
@@ -1133,7 +1163,7 @@ fn a_save_the_game_moved_elsewhere_is_no_way_into_the_players_copy() {
 
     // A guest's game makes a backup of its own.
     std::fs::write(&backup, "guest").unwrap();
-    let copy = s.appdata.join("remote/players/u1/saves/neon/1");
+    let copy = player_dir(&s.appdata, ADA).join("saves/neon/1");
     assert_eq!(tree(&copy), pairs(&[("Saves/slot1.sav", "ada 2")]));
 }
 
@@ -1143,7 +1173,7 @@ fn progress_written_through_the_links_survives_a_crash() {
     let mut root = std::path::PathBuf::new();
     let s = station_after(&url, |appdata, _| {
         root = appdata.parent().unwrap().join("home/Neon");
-        let cache = appdata.join("remote/players/u1/saves/neon/1");
+        let cache = player_dir(appdata, ADA).join("saves/neon/1");
         write_tree(&cache, &[("Saves/slot1.sav", "ada further")]);
         write_tree(
             &root,
@@ -1156,7 +1186,7 @@ fn progress_written_through_the_links_survives_a_crash() {
         write_json(
             &appdata.join("remote/mounted-save.json"),
             serde_json::json!({
-                "playerId": "u1", "sessionId": "S1", "game": "neon", "slot": 1,
+                "playerId": ADA, "sessionId": "S1", "game": "neon", "slot": 1,
                 "emulator": "files",
                 "baseline": { "Saves/slot1.sav": [sha(b"ada 1"), 5] },
                 "files": {
@@ -1416,7 +1446,7 @@ fn an_interrupted_exchange_is_taken_back_at_the_next_start() {
             write_json(
                 &appdata.join("remote/mounted-save.json"),
                 serde_json::json!({
-                    "playerId": "u1", "sessionId": "S1", "game": "neon", "slot": 1,
+                    "playerId": ADA, "sessionId": "S1", "game": "neon", "slot": 1,
                     "emulator": "files", "baseline": {},
                     "files": {
                         "root": root.canonicalize().unwrap(), "rules": target.rules,
@@ -1452,7 +1482,7 @@ fn cut_off_in(appdata: &Path, root: &Path) {
     write_json(
         &appdata.join("remote/mounted-save.json"),
         serde_json::json!({
-            "playerId": "u1", "sessionId": "S1", "game": "neon", "slot": 1,
+            "playerId": ADA, "sessionId": "S1", "game": "neon", "slot": 1,
             "emulator": "files",
             "baseline": { "Saves/slot1.sav": [sha(b"ada 1"), 5] },
             "files": {
@@ -1491,7 +1521,7 @@ fn an_update_waits_until_a_game_cut_off_in_its_package_is_collected() {
             }),
         );
         let root = games.join("neon/build");
-        let cache = appdata.join("remote/players/u1/saves/neon/1");
+        let cache = player_dir(appdata, ADA).join("saves/neon/1");
         write_tree(&cache, &[("Saves/slot1.sav", "ada 1")]);
         write_tree(&root, &[("Saves/new.sav", "ada, chapter 2")]);
         std::os::unix::fs::symlink(cache.join("Saves/slot1.sav"), root.join("Saves/slot1.sav"))
@@ -1543,14 +1573,14 @@ fn a_station_whose_save_folder_is_gone_recovers_at_the_next_start() {
             if installed {
                 write_tree(&games.join("neon"), &[("manifest.yaml", "r2")]);
             }
-            let cache = appdata.join("remote/players/u1/saves/neon/1");
+            let cache = player_dir(appdata, ADA).join("saves/neon/1");
             write_tree(&cache, &[("Saves/slot1.sav", "ada further")]);
             write_tree(&appdata.join("remote/guest-saves"), &GUEST[..2]);
             cut_off_in(appdata, &games.canonicalize().unwrap().join("neon/build"));
         });
         assert!(!s.appdata.join("remote/mounted-save.json").exists());
         s.players.saves().settle().unwrap();
-        let cache = s.appdata.join("remote/players/u1/saves/neon/1");
+        let cache = player_dir(&s.appdata, ADA).join("saves/neon/1");
         assert_eq!(tree(&cache), pairs(&[("Saves/slot1.sav", "ada further")]));
 
         let neon = s.appdata.join("games/neon");
@@ -1833,4 +1863,197 @@ fn a_preset_cut_off_by_a_crash_is_taken_out_without_a_player() {
     assert_ne!(tree(&root), pairs(GUEST));
     saves().recover();
     assert_eq!(tree(&root), pairs(GUEST));
+}
+
+#[test]
+fn the_easter_egg_counts_for_whoever_is_signed_in() {
+    let (url, platform) = start_platform(Platform::default());
+    let s = station(&url);
+    let queue = s.appdata.join("remote/uploads.jsonl");
+    s.players.easter_egg_found();
+    assert!(!queue.exists(), "a guest's is nobody's");
+
+    sign_in(&s);
+    s.players.easter_egg_found();
+    wait_for("the event", || !platform.lock().unwrap().events.is_empty());
+    let event = platform.lock().unwrap().events[0].clone();
+    let mut keys: Vec<_> = event.as_object().unwrap().keys().collect();
+    keys.sort();
+    assert_eq!(keys, ["at", "kind", "sessionId"]);
+    assert_eq!(
+        (&event["sessionId"], &event["kind"]),
+        (&"S1".into(), &"easter_egg".into())
+    );
+    assert!(event["at"].as_str().unwrap().ends_with('Z'), "{event}");
+    wait_for("the queue to empty", || !queue.exists());
+}
+
+#[test]
+fn an_easter_egg_found_offline_is_told_later_and_only_once() {
+    let (url, platform) = start_platform(Platform {
+        events_fail: Some(("503 Service Unavailable", "{}")),
+        ..Platform::default()
+    });
+    let s = station(&url);
+    sign_in(&s);
+    for _ in 0..3 {
+        s.players.easter_egg_found();
+    }
+    wait_for("the attempt", || {
+        platform.lock().unwrap().events_refused > 0
+    });
+    s.players.sign_out("user");
+    let queued = std::fs::read_to_string(s.appdata.join("remote/uploads.jsonl")).unwrap();
+    assert_eq!(queued.lines().count(), 1, "{queued}");
+
+    // The station starts again, with nobody signed in.
+    platform.lock().unwrap().events_fail = None;
+    let again = station_after(&url, |appdata, _| {
+        std::fs::create_dir_all(appdata.join("remote")).unwrap();
+        std::fs::write(appdata.join("remote/uploads.jsonl"), &queued).unwrap();
+    });
+    wait_for("the event", || !platform.lock().unwrap().events.is_empty());
+    assert_eq!(platform.lock().unwrap().events[0]["sessionId"], "S1");
+    let queue = again.appdata.join("remote/uploads.jsonl");
+    wait_for("the queue to empty", || !queue.exists());
+}
+
+#[test]
+fn an_event_the_platform_never_takes_is_dropped() {
+    for refusal in [
+        // A platform that doesn't know events.
+        ("404 Not Found", "{}"),
+        ("400 Bad Request", "{}"),
+        (
+            "409 Conflict",
+            r#"{"statusCode":409,"data":{"code":"player_session_unknown"}}"#,
+        ),
+    ] {
+        let (url, platform) = start_platform(Platform {
+            events_fail: Some(refusal),
+            ..Platform::default()
+        });
+        let s = station(&url);
+        sign_in(&s);
+        s.players.easter_egg_found();
+        let queue = s.appdata.join("remote/uploads.jsonl");
+        wait_for(refusal.0, || {
+            platform.lock().unwrap().events_refused == 1 && !queue.exists()
+        });
+    }
+}
+
+/// A station that keeps a save of Ada and of Grace the platform never got, both
+/// still queued, and a folder that is no player's.
+fn station_of_two(url: &str, signed_in: Option<&str>) -> Station {
+    station_after(url, |appdata, _| {
+        let mut queue = String::new();
+        for (player, session) in [(ADA, "S1"), (GRACE, "S2")] {
+            let content = format!("progress of {player}");
+            let dir = player_dir(appdata, player);
+            write_tree(&dir.join("saves/neon/1"), &[("a.sav", &content)]);
+            write_json(
+                &dir.join("saves.json"),
+                serde_json::json!({ "games": { "neon": { "1": { "version": 1, "files": {} } } } }),
+            );
+            write_tree(
+                &appdata.join("remote/upload-blobs"),
+                &[(&sha(content.as_bytes()), &content)],
+            );
+            let job = serde_json::json!({
+                "kind": "save", "playerId": player, "game": "neon",
+                "save": {
+                    "id": player, "sessionId": session, "slot": 1, "emulator": "files",
+                    "baseVersion": 1, "savedAt": "2026-12-01T20:00:00.000Z",
+                    "files": [{
+                        "name": "a.sav", "sha256": sha(content.as_bytes()), "size": content.len(),
+                    }],
+                },
+            });
+            queue += &format!("{job}\n");
+        }
+        std::fs::write(appdata.join("remote/uploads.jsonl"), queue).unwrap();
+        std::fs::create_dir_all(player_dir(appdata, "not-a-player")).unwrap();
+        if let Some(player) = signed_in {
+            write_json(
+                &appdata.join("remote/player.json"),
+                serde_json::json!({
+                    "token": PLAYER_TOKEN, "sessionId": "S1",
+                    "player": { "id": player, "name": "Ada", "image": null },
+                }),
+            );
+        }
+    })
+}
+
+#[test]
+fn everything_of_a_player_whose_data_was_deleted_goes() {
+    let (url, platform) = start_platform(Platform {
+        saves_fail: Some(("413 Payload Too Large", "{}")),
+        // Only who was asked about: never a folder the platform names.
+        forgotten: vec![ADA, "not-a-player", "../.."],
+        ..Platform::default()
+    });
+    let s = station_of_two(&url, None);
+    // Refused, so both wait in the queue.
+    wait_for("the uploads", || platform.lock().unwrap().refused >= 2);
+
+    assert_eq!(s.players.saves().forget_deleted_players(), Ok(true));
+    let mut asked = platform.lock().unwrap().asked.concat();
+    asked.sort();
+    assert_eq!(asked, [ADA, GRACE]);
+
+    assert!(!player_dir(&s.appdata, ADA).exists());
+    let grace = player_dir(&s.appdata, GRACE);
+    assert!(grace.join("saves/neon/1/a.sav").exists());
+    assert!(grace.join("saves.json").exists());
+    let queue = std::fs::read_to_string(s.appdata.join("remote/uploads.jsonl")).unwrap();
+    assert!(!queue.contains(ADA) && queue.contains(GRACE), "{queue}");
+    let blobs = tree(&s.appdata.join("remote/upload-blobs"));
+    assert_eq!(blobs.len(), 1, "{blobs:?}");
+    assert!(blobs[0].1.contains(GRACE), "{blobs:?}");
+}
+
+#[test]
+fn a_deleted_player_who_is_still_signed_in_is_forgotten_afterwards() {
+    let (url, _platform) = start_platform(Platform {
+        saves_fail: Some(("413 Payload Too Large", "{}")),
+        player_down: true,
+        forgotten: vec![ADA],
+        ..Platform::default()
+    });
+    let s = station_of_two(&url, Some(ADA));
+    assert!(s.players.signed_in());
+    assert_eq!(s.players.saves().forget_deleted_players(), Ok(false));
+    assert!(player_dir(&s.appdata, ADA)
+        .join("saves/neon/1/a.sav")
+        .exists());
+
+    s.players.sign_out("user");
+    assert_eq!(s.players.saves().forget_deleted_players(), Ok(true));
+    assert!(!player_dir(&s.appdata, ADA).exists());
+    assert!(player_dir(&s.appdata, GRACE).exists());
+}
+
+#[test]
+fn a_platform_that_cant_be_asked_costs_nobody_their_saves() {
+    let (url, _platform) = start_platform(Platform {
+        stalls: Some("nothing"),
+        ..Platform::default()
+    });
+    let s = station_of_two(&url, None);
+    // Its answer to anything but the right token is `401`.
+    let cfg = RemoteConfig {
+        enabled: true,
+        url,
+        token: "sls_revoked".into(),
+        ..RemoteConfig::default()
+    };
+    let paths = RemotePaths::new(&s.appdata, &s.appdata.join("games"));
+    let uploads = Uploads::new(&paths);
+    let saves = Saves::new(paths, true, uploads, Arc::clone(&s.cards), HashMap::new());
+    saves.set_client(StationClient::new(&cfg).unwrap());
+    assert!(saves.forget_deleted_players().is_err());
+    assert!(player_dir(&s.appdata, ADA).exists());
+    assert!(player_dir(&s.appdata, GRACE).exists());
 }

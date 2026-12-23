@@ -443,6 +443,13 @@ function LauncherApp() {
         return false;
       }
 
+      // Entering the code, which the platform may reward; an admin's
+      // `cmd/easter_egg` only opens the view.
+      function easterEggFound() {
+        actions.setView('easter-egg');
+        invoke('easter_egg_found').catch((err) => logError('easter_egg_found failed', err));
+      }
+
       function cancelPreLaunch() {
         actions.setLaunchingGame(null);
         invoke('cancel_pre_launching').catch((err) => logError('cancel_pre_launching failed', err));
@@ -483,6 +490,7 @@ function LauncherApp() {
         returnToGame,
         handlePlayingMenuItem,
         advanceKonami,
+        easterEggFound,
         openSettingsAt: setSettingsInitialSubView,
         toggleFavorite: (game) => void toggleFavorite(state, actions, game.id),
         signOutPlayer: () => signOutPlayer(state, 'user'),
@@ -598,7 +606,7 @@ function LauncherApp() {
 
         const ko = KB_KONAMI_ONLY[e.key];
         if (ko !== undefined) {
-          if (advanceKonami(ko)) actions.setView('easter-egg');
+          if (advanceKonami(ko)) easterEggFound();
           return;
         }
 

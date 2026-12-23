@@ -332,6 +332,20 @@ pub async fn player_sign_out(
     Ok(())
 }
 
+/// The easter egg was found by entering its code. Not called when an admin
+/// opens it with MQTT `cmd/easter_egg`.
+#[tauri::command]
+pub async fn easter_egg_found(app_handle: tauri::AppHandle) -> Result<(), LauncherError> {
+    let Some(p) = crate::remote::players(&app_handle) else {
+        return Ok(());
+    };
+    blocking(move || {
+        p.easter_egg_found();
+        Ok(())
+    })
+    .await
+}
+
 #[tauri::command]
 pub async fn player_toggle_favorite(
     game_id: String,

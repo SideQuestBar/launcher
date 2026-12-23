@@ -14,7 +14,7 @@
 use super::model::Deployment;
 use super::player::{LoginPoll, LoginStart, PlayerState};
 use super::sessions::SessionRecord;
-use super::uploads::{CommonSaveUpload, SaveFile, SaveUpload, ScreenshotUpload};
+use super::uploads::{CommonSaveUpload, PlayerEventUpload, SaveFile, SaveUpload, ScreenshotUpload};
 use crate::config::RemoteConfig;
 use serde::Serialize;
 use std::io::{Read, Write};
@@ -221,6 +221,11 @@ fn read_json<T: serde::de::DeserializeOwned>(
 #[derive(serde::Deserialize)]
 struct SessionsAccepted {
     accepted: u64,
+}
+
+#[derive(serde::Deserialize)]
+struct Forgotten {
+    forgotten: Vec<String>,
 }
 
 /// Follows at most 5 redirects, and only within the origin of the request
@@ -605,6 +610,24 @@ impl StationClient {
 
     pub fn post_screenshot(&self, shot: &ScreenshotUpload) -> Result<(), ApiError> {
         self.post("screenshots", shot).map(|_| ())
+    }
+
+    pub fn post_player_event(&self, event: &PlayerEventUpload) -> Result<(), ApiError> {
+        self.post("player-events", event).map(|_| ())
+    }
+
+    /// `POST /forgotten-players`: those of `players` whose data was deleted
+    /// on the platform. Empty with a platform that predates it (`404`).
+    pub fn forgotten_players(&self, players: &[String]) -> Result<Vec<String>, ApiError> {
+        #[derive(Serialize)]
+        struct Body<'a> {
+            players: &'a [String],
+        }
+        match self.post("forgotten-players", &Body { players }) {
+            Ok(resp) => Ok(read_json::<Forgotten>(resp)?.forgotten),
+            Err(ApiError::Status(404, _)) => Ok(Vec::new()),
+            Err(e) => Err(e),
+        }
     }
 
     /// `PUT /saves/{slug}`; returns the new version.

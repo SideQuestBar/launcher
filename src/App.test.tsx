@@ -20,6 +20,7 @@ import { logError } from './lib/log';
 import type { LauncherActions, LauncherState } from './store';
 import {
   type Category,
+  type ControllerAction,
   type ControllerInputPayload,
   DEFAULT_UI_CONFIG,
   type Game,
@@ -621,6 +622,38 @@ describe('a game started over MQTT', () => {
       expect(vi.mocked(invoke)).toHaveBeenCalledWith('close_ingame_menu', { leaveGame: false });
     },
   );
+});
+
+describe('the easter egg', () => {
+  const found = () =>
+    vi.mocked(invoke).mock.calls.filter(([command]) => command === 'easter_egg_found').length;
+  const arrows = ['Up', 'Up', 'Down', 'Down', 'Left', 'Right', 'Left', 'Right'];
+
+  it('is reported when a player enters its code on the controller', async () => {
+    await boot();
+    const directions = arrows.map((a) => `nav_${a.toLowerCase()}` as ControllerAction);
+    for (const action of [...directions, 'b'] as const) pad(action);
+    expect(found()).toBe(0);
+    pad('a');
+    expect(appState().view).toBe('easter-egg');
+    expect(found()).toBe(1);
+  });
+
+  it('is reported when a player enters its code on the keyboard', async () => {
+    await boot();
+    for (const key of [...arrows.map((a) => `Arrow${a}`), 'b', 'a'])
+      fireEvent.keyDown(window, { key });
+    expect(appState().view).toBe('easter-egg');
+    expect(found()).toBe(1);
+  });
+
+  it('is not when an admin opens it from elsewhere', async () => {
+    await boot();
+    await waitFor(() => expect(handlers.has('easter_egg_triggered')).toBe(true));
+    handlers.get('easter_egg_triggered')?.({ payload: null });
+    expect(appState().view).toBe('easter-egg');
+    expect(found()).toBe(0);
+  });
 });
 
 // The game has these presses too: a menu they opened behind it was closed by the

@@ -22,7 +22,9 @@
 //!
 //! The copies outlive the sign-out, so that a returning player needs no
 //! download. One unused for [`KEEP_UNUSED`] is deleted ([`Saves::sweep`]),
-//! but never while it holds progress the platform hasn't got.
+//! but never while it holds progress the platform hasn't got. Those of a
+//! player whose data was deleted on the platform go in any case
+//! ([`Saves::forget_deleted_players`]).
 //!
 //! ## Putting it in place
 //!
@@ -90,6 +92,9 @@ const FILES_KIND: &str = "files";
 
 /// How long the station keeps its copy of a save nobody plays on.
 const KEEP_UNUSED: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+
+/// Server-side bound on the players of one `POST /forgotten-players`.
+const MAX_ASKED_PLAYERS: usize = 5000;
 
 /// How a game keeps its players' progress.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1487,12 +1492,7 @@ impl SaveVersions for Saves {
         };
         let _guard = lock_or_recover(&self.lock);
         keep.extend(lock_or_recover(&self.signed_in).clone());
-        // Running, or ended without its progress queued yet.
-        let mounted = lock_or_recover(&self.active).clone().or_else(|| {
-            read_json::<ActiveSave>(&self.paths.mounted_save())
-                .ok()
-                .flatten()
-        });
+        let mounted = self.mounted();
         keep.extend(mounted.as_ref().map(|a| a.player_id.clone()));
         let Ok(entries) = std::fs::read_dir(self.paths.players_dir()) else {
             return;
@@ -1514,6 +1514,77 @@ impl SaveVersions for Saves {
 }
 
 impl Saves {
+    /// Asks the platform which of the players this station keeps something of
+    /// had their data deleted, and deletes it here too - progress the platform
+    /// never got included. `false` when somebody's files are still in use:
+    /// then it has to be done again.
+    pub fn forget_deleted_players(&self) -> Result<bool, ApiError> {
+        let Some(client) = self.client.get() else {
+            return Ok(true);
+        };
+        let mut done = true;
+        for asked in self.kept_players().chunks(MAX_ASKED_PLAYERS) {
+            let forgotten: HashSet<String> = client
+                .forgotten_players(asked)?
+                .into_iter()
+                .filter(|id| asked.contains(id))
+                .collect();
+            if !forgotten.is_empty() {
+                done &= self.forget_players(&forgotten);
+            }
+        }
+        Ok(done)
+    }
+
+    /// The players the station keeps saves of, or has some queued.
+    fn kept_players(&self) -> Vec<String> {
+        let mut players = self.uploads.pending_players().unwrap_or_default();
+        if let Ok(entries) = std::fs::read_dir(self.paths.players_dir()) {
+            players.extend(
+                entries
+                    .flatten()
+                    .map(|e| e.file_name().to_string_lossy().into_owned()),
+            );
+        }
+        // The platform's ids are UUIDs, and it refuses a list with anything else.
+        players.retain(|id| is_valid_player_id(id) && uuid::Uuid::try_parse(id).is_ok());
+        players.into_iter().collect()
+    }
+
+    /// Deletes everything kept of `players`; `false` when one of them is
+    /// signed in or being played as, whose files have to stay for now.
+    fn forget_players(&self, players: &HashSet<String>) -> bool {
+        let _guard = lock_or_recover(&self.lock);
+        let mut in_use: HashSet<String> =
+            lock_or_recover(&self.signed_in).iter().cloned().collect();
+        in_use.extend(self.mounted().map(|a| a.player_id));
+        let gone: HashSet<String> = players.difference(&in_use).cloned().collect();
+        self.uploads.forget_players(&gone);
+        lock_or_recover(&self.known).retain(|(player, ..)| !gone.contains(player));
+        let mut done = gone.len() == players.len();
+        for id in &gone {
+            let dir = self.player_dir(id);
+            match remove_dir_all_if_exists(&dir) {
+                Ok(()) => log::info!("remote: forgot player {id}, whose data was deleted"),
+                Err(e) => {
+                    log::warn!("remote: cannot remove {}: {e}", dir.display());
+                    done = false;
+                }
+            }
+        }
+        done
+    }
+
+    /// The save in place for a game: running, or ended without its progress
+    /// queued yet. Call with `lock` held.
+    fn mounted(&self) -> Option<ActiveSave> {
+        lock_or_recover(&self.active).clone().or_else(|| {
+            read_json::<ActiveSave>(&self.paths.mounted_save())
+                .ok()
+                .flatten()
+        })
+    }
+
     /// Deletes the copies of the player's saves nobody used for
     /// [`KEEP_UNUSED`]; whether anything worth keeping is left. Call with
     /// `lock` held.

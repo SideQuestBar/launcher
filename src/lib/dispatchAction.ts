@@ -107,6 +107,8 @@ export interface DispatchContext {
   handlePlayingMenuItem: (id: PlayingMenuItem['id']) => void;
   /** Advance the konami FSM. Returns `true` on the final 'a' press. */
   advanceKonami: (action: ControllerAction) => boolean;
+  /** Opens the easter egg and tells the platform who found it. */
+  easterEggFound: () => void;
   /** Open the settings menu directly into a subview (e.g. Y → help). */
   openSettingsAt: (subView: 'help' | 'preferences') => void;
   /** Add or remove `game` from the signed-in player's favourites. */
@@ -269,7 +271,7 @@ export function dispatchAction(
   const konamiEligible =
     source === 'kb' ? isNavAction : state.launchingGame === null || action === 'b';
   if (konamiEligible && ctx.advanceKonami(action)) {
-    actions.setView('easter-egg');
+    ctx.easterEggFound();
     return;
   }
 
