@@ -122,7 +122,9 @@ fn extract_launch_option(parsed: &Option<Value>) -> Result<Option<OptionPick>, S
         return if crate::games::is_launch_option_id(id) {
             Ok(Some(OptionPick::Id(id.to_string())))
         } else {
-            Err(format!("launchOption must be a launch option id or number, got {raw}"))
+            Err(format!(
+                "launchOption must be a launch option id or number, got {raw}"
+            ))
         };
     }
     raw.as_u64()
@@ -1050,7 +1052,10 @@ mod tests {
     #[test]
     fn extract_launch_option_is_one_based_and_optional() {
         let raw = br#"{"gameId":"celeste","launchOption":2}"#;
-        assert_eq!(extract_launch_option(&parse(raw)), Ok(Some(OptionPick::Index(1))));
+        assert_eq!(
+            extract_launch_option(&parse(raw)),
+            Ok(Some(OptionPick::Index(1)))
+        );
         let raw = br#"{"gameId":"thps4","launchOption":"alcatraz"}"#;
         assert_eq!(
             extract_launch_option(&parse(raw)),
