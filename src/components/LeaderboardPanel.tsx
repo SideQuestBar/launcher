@@ -45,6 +45,20 @@ export function clearLeaderboardCache(): void {
 const [switchablePeriods, setSwitchablePeriods] = createSignal(0);
 export const leaderboardPeriodsSwitchable = () => switchablePeriods() > 1;
 
+/** A score, and in parentheses what the game says about the run. */
+function Score(props: { text: string; detail?: string | null }) {
+  return (
+    <span class={s.score}>
+      {props.text}
+      <Show when={props.detail}>
+        <span class={s.detail}>
+          (<span class={s.detailText}>{props.detail}</span>)
+        </span>
+      </Show>
+    </span>
+  );
+}
+
 /**
  * A SideQuest platform leaderboard on the right of the main screen: the
  * focused launch option's in the picker, else the game's first (see
@@ -159,10 +173,20 @@ export default function LeaderboardPanel() {
     return p ? formatScore(value, p.leaderboard, locale()) : '';
   };
 
+  const hasDetails = () => {
+    const p = page();
+    return !!p && (p.entries.some((e) => e.detail) || !!p.me?.detail);
+  };
+
   return (
     <Show when={page()}>
       {(p) => (
-        <section class={s.panel} aria-label={t('leaderboard.title')} data-testid="leaderboard">
+        <section
+          class={s.panel}
+          classList={{ [s.wide]: hasDetails() }}
+          aria-label={t('leaderboard.title')}
+          data-testid="leaderboard"
+        >
           <header class={s.header}>
             <span class={s.heading}>
               <Trophy size={13} />
@@ -216,7 +240,7 @@ export default function LeaderboardPanel() {
                       {entry.rank}
                     </span>
                     <span class={s.player}>{entry.name}</span>
-                    <span class={s.score}>{score(entry.score)}</span>
+                    <Score text={score(entry.score)} detail={entry.detail} />
                   </li>
                 )}
               </For>
@@ -228,7 +252,7 @@ export default function LeaderboardPanel() {
               <div class={`${s.row} ${s.me} ${s.you}`} data-testid="leaderboard-you">
                 <span class={s.rank}>#{me().rank}</span>
                 <span class={s.player}>{t('leaderboard.you')}</span>
-                <span class={s.score}>{score(me().score)}</span>
+                <Score text={score(me().score)} detail={me().detail} />
               </div>
             )}
           </Show>

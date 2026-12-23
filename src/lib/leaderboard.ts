@@ -30,6 +30,8 @@ export interface LeaderboardEntry {
   rank: number;
   name: string;
   score: number;
+  /** What the game says about the run (the skater, the car); absent on an older platform. */
+  detail?: string | null;
   /** The signed-in player's row. */
   me: boolean;
 }
@@ -38,7 +40,7 @@ export interface LeaderboardPage {
   leaderboard: LeaderboardInfo;
   period: LeaderboardPeriod;
   entries: LeaderboardEntry[];
-  me: { rank: number; score: number } | null;
+  me: { rank: number; score: number; detail?: string | null } | null;
   total: number;
 }
 

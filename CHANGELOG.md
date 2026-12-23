@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **More about a score on the leaderboard** - what a game says about a run (the skater, the car) is shown in parentheses next to the score.
 - **Restart game** - a launch option with `restartable: true` in the manifest can be restarted from the in-game menu, for challenges where a player wants to try again right away. After a confirmation, the game closes and starts again exactly the way it was started: same launch option, same memory card. All tries count as one session.
 
 ## [1.1.4] - 2026-12-23

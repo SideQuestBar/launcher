@@ -17,6 +17,10 @@
   animation: fadeIn 240ms ease;
 }
 
+.panel.wide {
+  width: clamp(20rem, 27vw, 30rem);
+}
+
 .header {
   display: flex;
   flex-direction: column;
@@ -160,10 +164,27 @@
 }
 
 .score {
+  display: flex;
+  align-items: baseline;
+  justify-content: flex-end;
+  gap: 0.4rem;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
   text-align: right;
   white-space: nowrap;
+}
+
+.detail {
+  display: flex;
+  max-width: 10rem;
+  font-size: 0.78rem;
+  font-weight: 500;
+  color: var(--text-2);
+}
+
+.detailText {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .empty {

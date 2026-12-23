@@ -99,6 +99,24 @@ describe('LeaderboardPanel', () => {
     expect(periods[0]).toHaveAttribute('aria-current', 'true');
   });
 
+  it('shows what the game says about a run next to its score', async () => {
+    platform((id, period) =>
+      page(id, period, {
+        entries: [
+          { rank: 1, name: 'Alice', score: 61_234, detail: 'Skyline', me: false },
+          { rank: 2, name: 'Bob', score: 62_000, detail: null, me: false },
+        ],
+        me: { rank: 14, score: 70_000, detail: 'Civic' },
+      }),
+    );
+    mount();
+    await vi.advanceTimersByTimeAsync(FETCH_DEBOUNCE_MS);
+    const rows = screen.getAllByRole('listitem');
+    expect(rows[0]).toHaveTextContent('1:01.234(Skyline)');
+    expect(rows[1]?.textContent).not.toContain('(');
+    expect(screen.getByTestId('leaderboard-you')).toHaveTextContent('1:10.000(Civic)');
+  });
+
   it('stays hidden without player sign-in', async () => {
     platform((id, period) => page(id, period));
     mount(false);
