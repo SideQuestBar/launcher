@@ -23,7 +23,8 @@
 //! ## Never interrupt a session
 //!
 //! Installing swaps the AppImage out from under the running process and
-//! applying it needs a restart, so nothing happens while a game is running:
+//! applying it needs a restart, so nothing happens while a game is running
+//! (or starting, or its saves are still being put away):
 //! the check is skipped entirely and retried on the next boot. If a game
 //! starts *during* a download the install still completes, but the restart
 //! is skipped - the new version takes effect the next time the launcher
@@ -39,6 +40,8 @@
 //! for `cmd/restart` or the next start.
 
 use crate::config::{UpdateChannel, UpdaterConfig};
+use crate::game_process::GameProcessManager;
+use crate::remote::saves::Saves;
 use crate::util::lock_or_recover;
 use serde::Serialize;
 use std::sync::{Arc, Mutex};
@@ -71,13 +74,19 @@ fn must_not_disturb(game_running: Option<bool>) -> bool {
     game_running.unwrap_or(true)
 }
 
+/// A game is running or being started, or has ended and its saves are still
+/// being put away.
+fn busy(games: &GameProcessManager, saves: &Saves) -> bool {
+    games.is_running_or_launching() || saves.is_mounted()
+}
+
 /// Whether the updater must keep its hands off the install / restart.
 fn game_is_running(app: &tauri::AppHandle) -> bool {
     let state = app.try_state::<crate::AppState>();
     if state.is_none() {
         log::warn!("updater: launcher state unavailable, assuming a game may be running");
     }
-    must_not_disturb(state.map(|s| s.game_process.is_running()))
+    must_not_disturb(state.map(|s| busy(&s.game_process, &s.saves)))
 }
 
 fn clip(text: &str) -> String {
@@ -410,6 +419,12 @@ async fn find(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::RunnersConfig;
+    use crate::memory_cards::MemoryCards;
+    use crate::playtime::PlaytimeStore;
+    use crate::remote::model::RemotePaths;
+    use crate::remote::uploads::Uploads;
+    use std::collections::HashMap;
 
     fn report() -> Report {
         Report::new(&UpdaterConfig::default())
@@ -527,6 +542,32 @@ mod tests {
     #[test]
     fn must_not_disturb_fails_safe_when_the_state_is_unreadable() {
         assert!(must_not_disturb(None));
+    }
+
+    // Between "launch" and the running game (saves are fetched, the countdown
+    // is over) and while an ended game's saves are put away, `is_running` says
+    // no: a restart then would lose the launch or the save.
+    #[test]
+    fn a_launch_being_prepared_counts_as_busy() {
+        let dir = tempfile::tempdir().unwrap();
+        let playtime = PlaytimeStore::load(dir.path().join("playtime.json"));
+        let games = GameProcessManager::new(Arc::new(playtime));
+        let paths = RemotePaths::new(dir.path(), &dir.path().join("games"));
+        let uploads = Uploads::new(&paths);
+        let cards = MemoryCards::new(dir.path(), &RunnersConfig::default());
+        let saves = Saves::new(paths, false, uploads, cards, HashMap::new());
+        assert!(!busy(&games, &saves));
+        let mut during = None;
+        let _ = games.launch_exclusive(
+            || {
+                during = Some((games.is_running(), busy(&games, &saves)));
+                Err(crate::types::LauncherError::AlreadyRunning)
+            },
+            || Ok(()),
+            || {},
+        );
+        assert_eq!(during, Some((false, true)));
+        assert!(!busy(&games, &saves));
     }
 
     #[test]
