@@ -20,6 +20,8 @@ use std::time::SystemTime;
 pub const MAX_FILE_BYTES: u64 = 64 * 1024 * 1024;
 /// Files one `POST /logs` may list (newest first).
 pub const MAX_FILES: usize = 100;
+/// The longest file name it takes.
+const MAX_NAME_CHARS: usize = 200;
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -55,6 +57,21 @@ pub fn read_capped(path: &Path, max: u64) -> std::io::Result<(Vec<u8>, bool)> {
     Ok((data.split_off(cut), true))
 }
 
+/// `name` with what the platform refuses in one replaced. The end stays: the
+/// date there tells the files of one launcher apart.
+fn platform_name(name: &str) -> String {
+    let word = |c: char| c.is_ascii_alphanumeric() || "_+-".contains(c);
+    let mut chars: Vec<char> = name
+        .chars()
+        .map(|c| if word(c) || " .".contains(c) { c } else { '_' })
+        .collect();
+    chars.drain(..chars.len().saturating_sub(MAX_NAME_CHARS));
+    if let Some(first) = chars.first_mut().filter(|c| !word(**c)) {
+        *first = '_';
+    }
+    chars.into_iter().collect()
+}
+
 /// The newest `MAX_FILES` of `files`, newest first.
 fn newest_first(files: Vec<PathBuf>) -> Vec<(PathBuf, SystemTime)> {
     let mut dated: Vec<(PathBuf, SystemTime)> = files
@@ -79,7 +96,7 @@ pub fn upload(
 ) -> Result<usize, ApiError> {
     let mut entries = Vec::new();
     for (path, modified) in newest_first(files) {
-        let Some(name) = path.file_name().and_then(|n| n.to_str()).map(str::to_owned) else {
+        let Some(name) = path.file_name().and_then(|n| n.to_str()).map(platform_name) else {
             continue;
         };
         let (data, truncated) = match read_capped(&path, MAX_FILE_BYTES) {

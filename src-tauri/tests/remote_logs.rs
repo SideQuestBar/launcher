@@ -27,6 +27,16 @@ fn sha(data: &[u8]) -> String {
         .collect()
 }
 
+/// The platform's rule: `^[\w+-][\w .+-]{0,195}\.log$`.
+fn is_log_name(name: &str) -> bool {
+    let word = |c: char| c.is_ascii_alphanumeric() || "_+-".contains(c);
+    name.strip_suffix(".log").is_some_and(|stem| {
+        stem.starts_with(word)
+            && stem.len() <= 196
+            && stem.chars().all(|c| word(c) || " .".contains(c))
+    })
+}
+
 fn handle(stream: &mut TcpStream, st: &Arc<Mutex<Platform>>) {
     let mut reader = BufReader::new(stream.try_clone().unwrap());
     let mut line = String::new();
@@ -76,8 +86,17 @@ fn handle(stream: &mut TcpStream, st: &Arc<Mutex<Platform>>) {
                     "201 Created"
                 }
                 ("POST", "logs") => {
-                    p.reports.push(serde_json::from_slice(&body).unwrap());
-                    "200 OK"
+                    let report: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                    let files = report["files"].as_array().unwrap();
+                    if !files
+                        .iter()
+                        .all(|f| is_log_name(f["name"].as_str().unwrap()))
+                    {
+                        "400 Bad Request"
+                    } else {
+                        p.reports.push(report);
+                        "200 OK"
+                    }
                 }
                 _ => "404 Not Found",
             }
@@ -181,4 +200,45 @@ fn a_refused_upload_lists_nothing() {
     std::fs::write(&file, "x\n").unwrap();
     assert!(logs::upload(&wrong_token, vec![file], None).is_err());
     assert!(platform.lock().unwrap().reports.is_empty());
+}
+
+// `logging.file` can be any path.
+#[test]
+fn files_the_platform_would_refuse_the_name_of_are_sent_under_another() {
+    let (url, platform) = start_platform();
+    let dir = tempfile::tempdir().unwrap();
+    for stem in [
+        "Spielhölle (links)".to_string(),
+        ".hidden".into(),
+        "x".repeat(230),
+    ] {
+        let files = ["-20261219-090000", "-20261220-101500", ""].map(|date| {
+            let file = dir.path().join(format!("{stem}{date}.log"));
+            std::fs::write(&file, "x\n").unwrap();
+            file
+        });
+        logs::upload(&client(&url), files.to_vec(), None).unwrap();
+    }
+    let reports = std::mem::take(&mut platform.lock().unwrap().reports);
+    let names: Vec<Vec<&str>> = reports
+        .iter()
+        .map(|r| {
+            let files = r["files"].as_array().unwrap();
+            let mut names: Vec<&str> = files.iter().map(|f| f["name"].as_str().unwrap()).collect();
+            names.sort();
+            names
+        })
+        .collect();
+    assert_eq!(
+        names[0],
+        [
+            "Spielh_lle _links_-20261219-090000.log",
+            "Spielh_lle _links_-20261220-101500.log",
+            "Spielh_lle _links_.log",
+        ]
+    );
+    assert_eq!(names[1][2], "_hidden.log");
+    assert!(names[2][0].ends_with("x-20261219-090000.log"), "{names:?}");
+    assert!(names[2][1].ends_with("x-20261220-101500.log"), "{names:?}");
+    assert_eq!(names[2][2], format!("{}.log", "x".repeat(196)));
 }
