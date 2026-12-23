@@ -14,6 +14,7 @@
 //! incident carries more than its message. Code on that path must not log at
 //! error level itself.
 
+use super::model::truncate_chars;
 use super::outbox::{JsonlOutbox, OutboxRecord};
 use crate::util::lock_or_recover;
 use serde::{Deserialize, Serialize};
@@ -91,10 +92,6 @@ impl OutboxRecord for IncidentRecord {
 }
 
 pub type Outbox = JsonlOutbox<IncidentRecord>;
-
-fn truncate_chars(s: &str, max: usize) -> String {
-    s.chars().take(max).collect()
-}
 
 /// The last lines a running game wrote, shared by its stdout and stderr
 /// readers. Bounded: [`MAX_OUTPUT_LINES`] lines of [`MAX_LINE_CHARS`].

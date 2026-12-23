@@ -51,7 +51,7 @@ use crate::system_updates::SystemUpdates;
 use crate::util::lock_or_recover;
 use client::{ApiError, StationClient};
 use incidents::{GameExit, IncidentKind, IncidentRecord, Incidents};
-use model::{read_json, AppliedDeployment, RemotePaths, StagedDeployment};
+use model::{read_json, truncate_chars, AppliedDeployment, RemotePaths, StagedDeployment};
 use player::{PlayerEvent, Players};
 use serde::Serialize;
 use sessions::{Outbox, SessionRecord, SessionTracker, MAX_BATCH};
@@ -309,10 +309,6 @@ pub struct StatusReport {
     /// When the report was sent, by the station's clock: the platform compares
     /// it with its own to show clock drift.
     pub sent_at: Option<String>,
-}
-
-fn truncate_chars(s: &str, max: usize) -> String {
-    s.chars().take(max).collect()
 }
 
 /// The per-package part of the status report.

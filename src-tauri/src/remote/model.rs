@@ -537,6 +537,18 @@ pub fn file_mode(mode: u32) -> u32 {
     mode & 0o777
 }
 
+/// The start of a text the platform takes at most `max` characters of. It
+/// counts UTF-16 units: two for an emoji.
+pub fn truncate_chars(s: &str, max: usize) -> String {
+    let mut units = 0;
+    s.chars()
+        .take_while(|c| {
+            units += c.len_utf16();
+            units <= max
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -565,6 +577,19 @@ mod tests {
             previews: vec![],
             preview_ids: vec![],
         }
+    }
+
+    #[test]
+    fn texts_are_cut_the_way_the_platform_counts_them() {
+        let units = |s: &str| s.encode_utf16().count();
+        // 300 characters, 301 UTF-16 units: a game's last line with this was
+        // refused, and the crash never got there.
+        let line = format!("{}\u{1f3ae}\u{1f3ae}", "x".repeat(299));
+        assert_eq!(truncate_chars(&line, 300), "x".repeat(299));
+        assert_eq!(truncate_chars(&line, 301), line[..line.len() - 4]);
+        assert_eq!(units(&truncate_chars(&"\u{1f3ae}".repeat(300), 300)), 300);
+        assert_eq!(truncate_chars("Pokémon", 7), "Pokémon");
+        assert_eq!(truncate_chars("Pokémon", 4), "Poké");
     }
 
     // REMOTE-01: deployment paths can never leave the package folder.
