@@ -328,29 +328,59 @@ fn launcher_logs_in(dir: &Path, base_stem: &str) -> Vec<PathBuf> {
 /// (or `tauri.conf.json`'s `productName` if `None`). We split the resolved
 /// `log_path` accordingly so a `logging.file` config override still picks
 /// the path the user specified.
+///
+/// A file that can't be written is replaced by the default one, or by none
+/// when that can't be written either. The second value says so: something to
+/// log as soon as there is a logger.
 pub fn build_plugin(
     cli: &CliOptions,
     config_level: &str,
     config_file: Option<&str>,
     retention_days: Option<u32>,
     app_data_dir: &Path,
-) -> tauri_plugin_log::Builder {
+) -> (tauri_plugin_log::Builder, Option<String>) {
     let level = resolve_level(cli, config_level);
-    let log_path = resolve_log_file(cli, config_file, app_data_dir);
-    let (log_dir, timestamped_stem, base_stem) = timestamp_log_target(&log_path, app_data_dir);
-    let _ = std::fs::create_dir_all(&log_dir);
-    let _ = LOG_LOCATION.set((log_dir.clone(), base_stem.clone()));
+    let wanted = resolve_log_file(cli, config_file, app_data_dir);
+    let default = app_data_dir.join(format!("{DEFAULT_LOG_FILENAME}.log"));
+    let mut problem = None;
+    let target = [wanted, default].iter().find_map(|path| {
+        let (dir, stem, base_stem) = timestamp_log_target(path, app_data_dir);
+        let file = format!("{stem}.log");
+        match check_writable(&dir, &file) {
+            Ok(()) => Some((dir, stem, base_stem)),
+            Err(e) => {
+                let file = dir.join(file);
+                problem.get_or_insert(format!("cannot write the log {}: {e}", file.display()));
+                None
+            }
+        }
+    });
 
-    // Prune BEFORE the plugin opens the new log file so the file we're
-    // about to write isn't a candidate for deletion (same-second launches
-    // are still safe - the new file's mtime is "now", the cutoff is past).
-    prune_old_logs(
-        &log_dir,
-        &base_stem,
-        retention_days.unwrap_or(DEFAULT_RETENTION_DAYS),
-    );
+    let mut targets = vec![
+        Target::new(TargetKind::Stderr),
+        Target::new(TargetKind::Dispatch(crate::remote::incidents::log_target())),
+    ];
+    if let Some((log_dir, stem, base_stem)) = target {
+        if let Some(problem) = &mut problem {
+            problem.push_str(&format!(" - logging to {} instead", log_dir.display()));
+        }
+        let _ = LOG_LOCATION.set((log_dir.clone(), base_stem.clone()));
 
-    tauri_plugin_log::Builder::new()
+        // Prune BEFORE the plugin opens the new log file so the file we're
+        // about to write isn't a candidate for deletion (same-second launches
+        // are still safe - the new file's mtime is "now", the cutoff is past).
+        prune_old_logs(
+            &log_dir,
+            &base_stem,
+            retention_days.unwrap_or(DEFAULT_RETENTION_DAYS),
+        );
+        targets.push(Target::new(TargetKind::Folder {
+            path: log_dir,
+            file_name: Some(stem),
+        }));
+    }
+
+    let builder = tauri_plugin_log::Builder::new()
         .level(level)
         .timezone_strategy(TimezoneStrategy::UseLocal)
         .format(|out, message, record| {
@@ -367,14 +397,18 @@ pub fn build_plugin(
         // sends of one file; a game that prints without end can't fill the
         // disk.
         .max_file_size(u128::from(crate::remote::logs::MAX_FILE_BYTES))
-        .targets([
-            Target::new(TargetKind::Stderr),
-            Target::new(TargetKind::Folder {
-                path: log_dir,
-                file_name: Some(timestamped_stem),
-            }),
-            Target::new(TargetKind::Dispatch(crate::remote::incidents::log_target())),
-        ])
+        .targets(targets);
+    (builder, problem)
+}
+
+/// Whether the plugin will be able to open `dir`/`file`: when it can't, the
+/// launcher doesn't start. Tried with a file of its own, since a launch that
+/// only wakes up the running launcher must not leave an empty log.
+fn check_writable(dir: &Path, file: &str) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    let probe = dir.join(format!("{file}.{}", std::process::id()));
+    std::fs::File::create(&probe)?;
+    std::fs::remove_file(&probe)
 }
 
 #[cfg(test)]
@@ -620,10 +654,11 @@ mod tests {
 
     // ── the log plugin as the launcher sets it up ───────────────────────────
 
-    /// A launcher with this `logging.file` logs these lines.
-    fn log_lines(app_data: &Path, config_file: Option<&str>, lines: &[&str]) {
+    /// A launcher with this `logging.file` logs these lines. Returns what it
+    /// had to say about the file.
+    fn log_lines(app_data: &Path, config_file: Option<&str>, lines: &[&str]) -> Option<String> {
         let cli = CliOptions::default();
-        let builder = build_plugin(&cli, "info", config_file, None, app_data);
+        let (builder, problem) = build_plugin(&cli, "info", config_file, None, app_data);
         let app = tauri::test::mock_app();
         let (_plugin, _level, logger) = builder.split(app.handle()).expect("the launcher starts");
         for line in lines {
@@ -635,6 +670,7 @@ mod tests {
                     .build(),
             );
         }
+        problem
     }
 
     /// The one log file in `dir`: its name without the timestamp, its text.
@@ -659,11 +695,57 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         // Blank, because the lines go to the test's stderr as well.
         let long = " ".repeat(15_000);
-        log_lines(dir.path(), None, &["the start", &long, &long, &long]);
+        let problem = log_lines(dir.path(), None, &["the start", &long, &long, &long]);
+        assert_eq!(problem, None);
         let (stem, text) = only_log(dir.path());
         assert_eq!(stem, "sidequest-launcher");
         assert!(text.len() > 45_000);
         assert!(text.contains("test: the start"));
+    }
+
+    // Regression: the plugin's error for a file it can't open ends the
+    // launcher before it has a window, at every start.
+    #[test]
+    fn a_log_file_that_cannot_be_written_moves_to_the_app_data_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let app_data = dir.path().join("data");
+        let file = dir.path().join("file");
+        std::fs::write(&file, "").unwrap();
+        let too_long = dir.path().join("x".repeat(240));
+        for wanted in [file.join("x.log"), too_long] {
+            let problem = log_lines(&app_data, wanted.to_str(), &["x"]).unwrap();
+            assert!(
+                problem.starts_with(&format!(
+                    "cannot write the log {}-",
+                    wanted.with_extension("").display()
+                )),
+                "{problem}"
+            );
+            assert!(
+                problem.ends_with(&format!(" - logging to {} instead", app_data.display())),
+                "{problem}"
+            );
+            assert_eq!(only_log(&app_data).0, "sidequest-launcher");
+            std::fs::remove_dir_all(&app_data).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_disk_that_cannot_be_written_leaves_the_launcher_without_a_log_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let app_data = dir.path().join("file");
+        std::fs::write(&app_data, "").unwrap();
+        let problem = log_lines(&app_data, None, &["x"]).unwrap();
+        assert!(problem.starts_with("cannot write the log "), "{problem}");
+        assert!(!problem.contains("instead"), "{problem}");
+    }
+
+    // A second launch builds the plugin, finds the running launcher and ends.
+    #[test]
+    fn a_launch_that_never_logs_leaves_no_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let _ = build_plugin(&CliOptions::default(), "info", None, None, dir.path());
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
     }
 
     // ── prune_old_logs ──────────────────────────────────────────────────────

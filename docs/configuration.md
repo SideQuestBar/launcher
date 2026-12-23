@@ -87,10 +87,11 @@ next source in the list wins, so an explicit `logging.level` in
 
 The log file path can be overridden with `--log-file <PATH>` (CLI) or the
 `logging.file` config field. The directory is created automatically if it
-doesn't exist; if the file can't be opened the launcher falls back to
-stderr-only and prints the underlying error. Both `--log-level` and
-`--log-file` require a value - `--log-level --log-file /tmp/x.log` warns and
-ignores the level rather than eating the next flag.
+doesn't exist. If the file can't be written there, the launcher uses the default
+location below instead and logs the reason as an error; if that can't be written
+either, it logs to stderr only. Both `--log-level` and `--log-file` require a
+value - `--log-level --log-file /tmp/x.log` warns and ignores the level rather
+than eating the next flag.
 
 The default location on Linux is the app data directory:
 

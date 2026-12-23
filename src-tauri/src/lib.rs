@@ -474,6 +474,13 @@ pub fn run() {
     let pre_log_level = peek.log_level.unwrap_or_else(|| "info".to_string());
     let pre_log_file = peek.log_file;
     let pre_log_retention = peek.log_retention_days;
+    let (log_plugin, log_problem) = logging::build_plugin(
+        &cli_opts,
+        &pre_log_level,
+        pre_log_file.as_deref(),
+        pre_log_retention,
+        &early_app_data_dir,
+    );
     let autostart_args = peek.autostart_args;
     // `tauri_plugin_autostart::init` takes `Option<Vec<&'static str>>` because
     // it stores the args inside the plugin state for the whole process. We
@@ -512,16 +519,7 @@ pub fn run() {
         // frontend `log.info()` calls and writes them to stderr + the
         // configured log file. Level/file values come from the early peek
         // above; the real config load happens inside `setup()`.
-        .plugin(
-            logging::build_plugin(
-                &cli_opts,
-                &pre_log_level,
-                pre_log_file.as_deref(),
-                pre_log_retention,
-                &early_app_data_dir,
-            )
-            .build(),
-        )
+        .plugin(log_plugin.build())
         .register_asynchronous_uri_scheme_protocol("game-asset", |ctx, request, responder| {
             // Resolves under the games directory. Used for per-game
             // assets (covers, logos, screenshots, …). A thumbnail may have
@@ -615,6 +613,10 @@ pub fn run() {
                     app_data_dir.display(),
                     early_app_data_dir.display()
                 );
+            }
+
+            if let Some(problem) = &log_problem {
+                log::error!("{problem}");
             }
 
             let config_path = config::ensure_config(&app_data_dir, config_override.as_deref());
@@ -923,6 +925,8 @@ pub fn run() {
             // that's noisier than the underlying error and isn't useful to
             // cabinet operators reading the log.
             log::error!("Tauri build failed: {}. The launcher cannot start.", e);
+            // The logger may be what failed.
+            eprintln!("The launcher cannot start: {e}");
             std::process::exit(2);
         })
         .run(|app_handle, event| {
