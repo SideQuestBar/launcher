@@ -76,7 +76,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 /// Server-side bound on the files of one save.
 const MAX_FILES: usize = 16;
@@ -641,18 +641,18 @@ impl Saves {
         self.uploads.enqueue_save(player_id, game, save, &entries)
     }
 
-    /// Syncs one slot of `owner` (player id, session id). A download runs
-    /// without the lock; the folder is only replaced when nothing touched
-    /// the slot meanwhile, otherwise the sync starts over.
+    /// Syncs one slot of `owner`. A `download` runs without the lock; the
+    /// folder is only replaced when nothing touched the slot meanwhile,
+    /// otherwise the sync starts over.
     fn sync_one(
         &self,
-        client: &StationClient,
-        token: &str,
-        (player_id, session_id): (&str, &str),
+        owner: &SaveOwner<'_>,
         game: &str,
         slot: u8,
         remote: Option<&RemoteSave>,
+        download: Download<'_>,
     ) -> Result<(), String> {
+        let (player_id, session_id) = (owner.player_id, owner.session_id);
         let kind = *lock_or_recover(&self.personal_games)
             .get(game)
             .ok_or("the game keeps no player saves")?;
@@ -717,9 +717,7 @@ impl Saves {
                     }
                 }
             };
-            let incoming = fetch(&dir, &save.files, &local, kind, &|sha, dest| {
-                client.fetch_player_blob(token, sha, dest)
-            })?;
+            let incoming = fetch(&dir, &save.files, &local, kind, download)?;
             let _guard = lock_or_recover(&self.lock);
             let mut state = self.load_state(player_id);
             let untouched = !self.in_use(player_id, game, slot)
@@ -760,7 +758,8 @@ impl Saves {
     }
 
     /// Makes the station's copy of the slot the player's newest save, asking
-    /// the platform every time.
+    /// the platform every time. A save that isn't here in time
+    /// ([`LaunchLimits`](super::client::LaunchLimits)) is not taken.
     fn ensure_current(
         &self,
         client: &StationClient,
@@ -774,7 +773,8 @@ impl Saves {
                 return Ok(());
             }
         }
-        let state = match client.player(owner.token) {
+        let until = Instant::now() + client.launch.save;
+        let state = match client.player_for_launch(owner.token) {
             Ok(state) => state,
             Err(ApiError::PlayerSessionEnded(_)) => return Err("the player session ended".into()),
             Err(e) if self.is_known(owner.player_id, game, slot) => {
@@ -787,14 +787,9 @@ impl Saves {
             Err(e) => return Err(e.to_string()),
         };
         let remote = find(&state, game, slot);
-        self.sync_one(
-            client,
-            owner.token,
-            (owner.player_id, owner.session_id),
-            game,
-            slot,
-            remote,
-        )
+        self.sync_one(owner, game, slot, remote, &|sha, dest| {
+            client.fetch_player_blob(owner.token, sha, dest, until)
+        })
     }
 
     /// The slot is being played: its copy stays for another

@@ -19,7 +19,7 @@ use crate::config::RemoteConfig;
 use serde::Serialize;
 use std::io::{Read, Write};
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const IO_TIMEOUT: Duration = Duration::from_secs(30);
@@ -28,17 +28,14 @@ const IO_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_JSON_BYTES: u64 = 64 * 1024 * 1024;
 /// Server-side cap of `PUT /uploads/{sha256}` and of a save file.
 pub const MAX_UPLOAD_BYTES: u64 = 64 * 1024 * 1024;
-/// Uploads and save downloads are a few MB; this leaves room for a slow
-/// venue network without letting a stalled transfer hang the queue forever.
+/// Uploads are a few MB; this leaves room for a slow venue network without
+/// letting a stalled transfer hang the queue forever.
 const TRANSFER_TIMEOUT: Duration = Duration::from_secs(300);
 const PLAYER_TOKEN_HEADER: &str = "x-player-token";
 /// A launch waits for its game API token: a dead platform must not hold it up.
 const GAME_TOKEN_TIMEOUT: Duration = Duration::from_secs(3);
 /// The leaderboard next to a launch option; the panel just stays hidden.
 const LEADERBOARD_TIMEOUT: Duration = Duration::from_secs(8);
-/// A launch on a common save asks for its newest version first; a platform
-/// that doesn't answer in time means: start on the station's copy.
-const COMMON_SAVE_TIMEOUT: Duration = Duration::from_secs(8);
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum ApiError {
@@ -92,11 +89,32 @@ pub trait SyncSource {
     ) -> Result<(), ApiError>;
 }
 
+/// How long a launch waits for the save it starts on. After that the platform
+/// counts as unreachable.
+#[derive(Debug, Clone, Copy)]
+pub struct LaunchLimits {
+    /// For the platform to say which save is the newest.
+    pub answer: Duration,
+    /// For all of it, the save's files included. They are only loaded when a
+    /// game starts, so this leaves room for a slow line.
+    pub save: Duration,
+}
+
+impl Default for LaunchLimits {
+    fn default() -> Self {
+        Self {
+            answer: Duration::from_secs(8),
+            save: Duration::from_secs(60),
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct StationClient {
     http: reqwest::blocking::Client,
     base: String,
     token: String,
+    pub launch: LaunchLimits,
 }
 
 /// `https://host/prefix/` → `https://host/prefix/api/station/v1`.
@@ -250,13 +268,17 @@ pub struct CommonSave {
 }
 
 /// Sends `req` and writes the save file it answers into `dest` (truncated
-/// first), refusing more than [`MAX_UPLOAD_BYTES`].
+/// first), refusing more than [`MAX_UPLOAD_BYTES`]. Fails when that isn't done
+/// at `until`: a launch waits for it.
 fn download_save_file(
     req: reqwest::blocking::RequestBuilder,
     sha256: &str,
     dest: &Path,
+    until: Instant,
 ) -> Result<(), ApiError> {
-    let resp = check(req.timeout(TRANSFER_TIMEOUT).send().map_err(network)?)?;
+    // Of the whole answer, unlike the client's own timeout.
+    let left = until.saturating_duration_since(Instant::now());
+    let resp = check(req.timeout(left).send().map_err(network)?)?;
     let io = |e: std::io::Error| ApiError::Network(format!("{}: {e}", dest.display()));
     let mut file = std::fs::File::create(dest).map_err(io)?;
     let copied = std::io::copy(&mut resp.take(MAX_UPLOAD_BYTES + 1), &mut file)
@@ -305,6 +327,7 @@ impl StationClient {
             http,
             base,
             token: cfg.token.trim().to_string(),
+            launch: LaunchLimits::default(),
         })
     }
 
@@ -365,8 +388,18 @@ impl StationClient {
 
     /// `GET /player` - the player's state, and the heartbeat.
     pub fn player(&self, token: &str) -> Result<PlayerState, ApiError> {
+        self.player_within(token, IO_TIMEOUT)
+    }
+
+    /// [`Self::player`] for a launch ([`LaunchLimits::answer`]).
+    pub fn player_for_launch(&self, token: &str) -> Result<PlayerState, ApiError> {
+        self.player_within(token, self.launch.answer)
+    }
+
+    fn player_within(&self, token: &str, timeout: Duration) -> Result<PlayerState, ApiError> {
         let resp = self
             .player_request(reqwest::Method::GET, "player", token)?
+            .timeout(timeout)
             .send()
             .map_err(network)?;
         read_json(check(resp)?)
@@ -456,24 +489,24 @@ impl StationClient {
     }
 
     /// Downloads one file of the player's saves into `dest` (truncated
-    /// first). The caller verifies the hash.
+    /// first), until `until`. The caller verifies the hash.
     pub fn fetch_player_blob(
         &self,
         token: &str,
         sha256: &str,
         dest: &Path,
+        until: Instant,
     ) -> Result<(), ApiError> {
         let req = self.player_request(
             reqwest::Method::GET,
             &format!("player/blobs/{sha256}"),
             token,
         )?;
-        download_save_file(req, sha256, dest)
+        download_save_file(req, sha256, dest, until)
     }
 
     /// `GET /common-saves/{slug}?preset=…`: the current common save of one
-    /// preset of the game. Short timeout: a launch waits for it, and starts
-    /// on the station's copy when the platform doesn't answer.
+    /// preset of the game, for a launch ([`LaunchLimits::answer`]).
     pub fn common_save(&self, game: &str, preset: &str) -> Result<CommonSave, ApiError> {
         let query: String = url::form_urlencoded::byte_serialize(preset.as_bytes()).collect();
         let resp = self
@@ -483,15 +516,21 @@ impl StationClient {
                 path_segment(game)
             )))
             .bearer_auth(&self.token)
-            .timeout(COMMON_SAVE_TIMEOUT)
+            .timeout(self.launch.answer)
             .send()
             .map_err(network)?;
         read_json(check(resp)?)
     }
 
-    /// Downloads one file of the game's common saves into `dest`; the caller
-    /// verifies the hash.
-    pub fn fetch_common_blob(&self, game: &str, sha256: &str, dest: &Path) -> Result<(), ApiError> {
+    /// Downloads one file of the game's common saves into `dest`, until
+    /// `until`; the caller verifies the hash.
+    pub fn fetch_common_blob(
+        &self,
+        game: &str,
+        sha256: &str,
+        dest: &Path,
+        until: Instant,
+    ) -> Result<(), ApiError> {
         let req = self
             .http
             .get(self.url(&format!(
@@ -499,7 +538,7 @@ impl StationClient {
                 path_segment(game)
             )))
             .bearer_auth(&self.token);
-        download_save_file(req, sha256, dest)
+        download_save_file(req, sha256, dest, until)
     }
 
     /// `PUT /common-saves/{slug}`; returns the new version.

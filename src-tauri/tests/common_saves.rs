@@ -5,7 +5,7 @@
 use sha2::{Digest, Sha256};
 use sidequest_launcher_lib::config::{RemoteConfig, RunnersConfig};
 use sidequest_launcher_lib::memory_cards::MemoryCards;
-use sidequest_launcher_lib::remote::client::StationClient;
+use sidequest_launcher_lib::remote::client::{LaunchLimits, StationClient};
 use sidequest_launcher_lib::remote::model::RemotePaths;
 use sidequest_launcher_lib::remote::saves::{encode_preset, FileSource, FileTarget, Saves};
 use sidequest_launcher_lib::remote::uploads::Uploads;
@@ -37,6 +37,8 @@ struct Platform {
     files: Option<Vec<(String, String)>>,
     /// `GET /common-saves` answers 503.
     down: bool,
+    /// Answers to routes that begin like this begin and never end.
+    stalls: Option<&'static str>,
     /// `PUT /common-saves` answers this instead of storing.
     put_fails: Option<&'static str>,
     uploads: HashMap<String, Vec<u8>>,
@@ -94,6 +96,11 @@ fn handle(stream: &mut TcpStream, st: &Arc<Mutex<Platform>>) {
     }
     assert!(!headers.contains_key("x-player-token"), "nobody's save");
     let route = path.trim_start_matches("/api/station/v1/").to_string();
+    if p.stalls.is_some_and(|r| route.starts_with(r)) {
+        drop(p);
+        let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\n{");
+        return std::thread::sleep(Duration::from_secs(40));
+    }
     match (method.as_str(), route.as_str()) {
         ("GET", "common-saves/neon?preset=presets%2Fall") => {
             p.gets += 1;
@@ -234,6 +241,7 @@ struct Station {
     root: PathBuf,
     preset: PathBuf,
     url: Option<String>,
+    limits: LaunchLimits,
 }
 
 const GUEST: &[(&str, &str)] = &[
@@ -255,6 +263,7 @@ impl Station {
             root,
             preset,
             url: url.map(String::from),
+            limits: LaunchLimits::default(),
         }
     }
 
@@ -276,7 +285,8 @@ impl Station {
                 token: TOKEN.into(),
                 ..RemoteConfig::default()
             };
-            let client = StationClient::new(&cfg).unwrap();
+            let mut client = StationClient::new(&cfg).unwrap();
+            client.launch = self.limits;
             uploads.set_versions(saves.clone());
             saves.set_client(client.clone());
             saves.recover();
@@ -412,6 +422,37 @@ fn a_reset_on_the_website_starts_from_the_package_preset_again() {
     a.play(&sa, "chapter 3b");
     wait_for("the upload", || platform.lock().unwrap().version == 3);
     assert_eq!(platform.lock().unwrap().puts[1]["baseVersion"], 2);
+}
+
+#[test]
+fn a_launch_waits_only_so_long_for_a_common_save() {
+    let (url, platform) = start_platform(Platform::default());
+    let limits = LaunchLimits {
+        answer: Duration::from_secs(1),
+        save: Duration::from_secs(2),
+    };
+    let mut a = Station::new(Some(&url));
+    let mut b = Station::new(Some(&url));
+    (a.limits, b.limits) = (limits, limits);
+    let (sa, sb) = (a.start(), b.start());
+    a.play(&sa, "chapter 4");
+    wait_for("the upload", || platform.lock().unwrap().version == 1);
+    {
+        let mut p = platform.lock().unwrap();
+        p.version = 2;
+        p.files = Some(pairs(&[("Saves/slot1.sav", "chapter 5")]));
+    }
+    for route in ["common-saves/neon?", "common-saves/neon/blobs/"] {
+        platform.lock().unwrap().stalls = Some(route);
+        let asked = Instant::now();
+        assert_eq!(a.starts_on(&sa), "chapter 4", "its copy");
+        assert_eq!(b.starts_on(&sb), "chapter 3", "the package's preset");
+        let waited = asked.elapsed();
+        assert!(waited < Duration::from_secs(10), "{route}: {waited:?}");
+    }
+    platform.lock().unwrap().stalls = None;
+    assert_eq!(a.starts_on(&sa), "chapter 5");
+    assert_eq!(b.starts_on(&sb), "chapter 5");
 }
 
 #[test]

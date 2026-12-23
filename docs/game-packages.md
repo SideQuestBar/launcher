@@ -466,8 +466,8 @@ Good to know:
   allowed to reach that folder, e.g. for the PCSX2 Flatpak
   `flatpak override --user --filesystem=~/.local/share/bar.side-quest.launcher net.pcsx2.PCSX2`.
 - Changes are uploaded when the game has ended. If the cabinet can't find out which save a player
-  has (no connection), it doesn't start the game for them rather than risk their progress; after
-  signing out they can play as a guest.
+  has (no connection), or can't load it within a minute, it doesn't start the game for them rather
+  than risk their progress; after signing out they can play as a guest.
 - A new version replaces the whole package folder. What guests saved in there is kept, as far as
   its rules or those of the version before name it; a file that came with the package and never
   changed is replaced by the new version's. Without `saves`, everything a game wrote into its

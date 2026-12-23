@@ -11,8 +11,10 @@ use std::sync::Arc;
 use tauri::{Emitter, Manager};
 
 /// Starts `request`: the game's environment, its saves and memory cards, the
-/// process, and the remote hooks. Blocks, for a few seconds at worst. The
-/// published status is the caller's.
+/// process, and the remote hooks. Blocks, a few seconds as a rule and little
+/// more than a minute at worst, while the newest save is loaded
+/// ([`LaunchLimits`](crate::remote::client::LaunchLimits)). The published
+/// status is the caller's.
 pub fn start(
     app: &tauri::AppHandle,
     game_process: &GameProcessManager,

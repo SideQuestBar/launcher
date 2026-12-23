@@ -5,7 +5,7 @@
 use sha2::{Digest, Sha256};
 use sidequest_launcher_lib::config::{PlayerConfig, RemoteConfig, RunnersConfig};
 use sidequest_launcher_lib::memory_cards::{Emulator, MemoryCards};
-use sidequest_launcher_lib::remote::client::StationClient;
+use sidequest_launcher_lib::remote::client::{LaunchLimits, StationClient};
 use sidequest_launcher_lib::remote::model::RemotePaths;
 use sidequest_launcher_lib::remote::player::{PlayerEvent, Players};
 use sidequest_launcher_lib::remote::saves::{FileSource, FileTarget, SaveKind, Saves};
@@ -38,6 +38,9 @@ struct Platform {
     ended: bool,
     /// `GET /player` answers 503 (the platform is unreachable for it).
     player_down: bool,
+    /// Answers to this route (or, with a `/` at its end, those below it) begin
+    /// and never end.
+    stalls: Option<&'static str>,
     favorites: Vec<String>,
     /// The player's slot 1 of `ico`: (version, card content).
     save: Option<(u64, Vec<u8>)>,
@@ -140,6 +143,13 @@ fn handle(stream: &mut TcpStream, st: &Arc<Mutex<Platform>>) {
                 br#"{"statusCode":401,"data":{"code":"player_session_ended","reason":"replaced"}}"#,
             );
         }
+    }
+    if p.stalls
+        .is_some_and(|r| route == r || (r.ends_with('/') && route.starts_with(r)))
+    {
+        drop(p);
+        let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\n{");
+        return std::thread::sleep(Duration::from_secs(40));
     }
     match (method.as_str(), route.as_str()) {
         ("POST", "player/logins") => {
@@ -280,6 +290,14 @@ fn station(url: &str) -> Station {
 /// A station started on what `before` left in its appdata folder (given the
 /// folder and the memory cards); its PCSX2 starts on `memcards`.
 fn station_after(url: &str, before: impl FnOnce(&Path, &MemoryCards)) -> Station {
+    station_with(url, LaunchLimits::default(), before)
+}
+
+fn station_with(
+    url: &str,
+    limits: LaunchLimits,
+    before: impl FnOnce(&Path, &MemoryCards),
+) -> Station {
     let dir = TempDir::new().unwrap();
     let appdata = dir.path().join("appdata");
     let ini = dir.path().join("PCSX2.ini");
@@ -300,10 +318,12 @@ fn station_after(url: &str, before: impl FnOnce(&Path, &MemoryCards)) -> Station
     before(&appdata, &cards);
     let events = Arc::new(Mutex::new(Vec::new()));
     let sink = Arc::clone(&events);
+    let mut client = StationClient::new(&cfg).unwrap();
+    client.launch = limits;
     let players = Players::new(
         cfg.player.clone(),
         RemotePaths::new(&appdata, &appdata.join("games")),
-        StationClient::new(&cfg).unwrap(),
+        client,
         Arc::clone(&cards),
         HashMap::from([
             ("ico".to_string(), SaveKind::Cards(Emulator::Pcsx2)),
@@ -887,6 +907,44 @@ fn a_first_save_starts_empty_and_an_unchanged_one_is_not_uploaded() {
     let p = platform.lock().unwrap();
     assert_eq!(p.saves_put.len(), 1);
     assert_eq!(p.saves_put[0]["files"][0]["name"], "Saves/new.sav");
+}
+
+// Nobody can call "Launching…" off.
+#[test]
+fn a_launch_gives_up_on_a_platform_that_stopped_in_the_middle_of_an_answer() {
+    let (url, platform) = start_platform(cloud_files());
+    let limits = LaunchLimits {
+        answer: Duration::from_secs(1),
+        save: Duration::from_secs(2),
+    };
+    let s = station_with(&url, limits, |_, _| {});
+    let root = game_folder(&s.appdata.join(".."));
+    sign_in(&s);
+    let launch = || {
+        let asked = Instant::now();
+        let target = neon_target(&s.appdata, &root);
+        let ready = s.players.prepare_files("neon", target, FileSource::Own);
+        let waited = asked.elapsed();
+        assert!(waited < Duration::from_secs(10), "waited {waited:?}");
+        ready
+    };
+    for route in ["player", "player/blobs/"] {
+        platform.lock().unwrap().stalls = Some(route);
+        assert!(launch().is_err(), "{route}");
+        assert_eq!(tree(&root), pairs(GUEST));
+        // Nothing there that would pass for their progress.
+        let copy = s.appdata.join("remote/players/u1/saves/neon/1");
+        assert!(!copy.exists(), "{route}");
+    }
+
+    platform.lock().unwrap().stalls = None;
+    launch().unwrap();
+    assert_eq!(tree(&root)[1], ("Saves/slot1.sav".into(), "ada 1".into()));
+    s.players.session_ended("neon");
+    // The save checked during this sign-in is still good for a launch.
+    platform.lock().unwrap().stalls = Some("player");
+    launch().unwrap();
+    assert_eq!(tree(&root)[1], ("Saves/slot1.sav".into(), "ada 1".into()));
 }
 
 #[test]

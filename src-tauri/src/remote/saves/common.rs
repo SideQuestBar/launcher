@@ -34,6 +34,7 @@ use crate::util::lock_or_recover;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 /// The copy's folder inside the preset's folder.
 const COPY_DIR: &str = "save";
@@ -196,6 +197,7 @@ impl Saves {
                 return Ok(());
             }
         }
+        let until = Instant::now() + client.launch.save;
         let remote = client.common_save(game, key).map_err(|e| e.to_string())?;
         if let Some(files) = &remote.files {
             if files.len() > MAX_TREE_FILES {
@@ -251,7 +253,7 @@ impl Saves {
             let files: &[SaveFile] = remote.files.as_deref().unwrap_or_default();
             let have = local.clone().unwrap_or_default();
             let incoming = fetch(&dir, files, &have, SaveKind::Files, &|sha, dest| {
-                client.fetch_common_blob(game, sha, dest)
+                client.fetch_common_blob(game, sha, dest, until)
             })?;
             let _guard = lock_or_recover(&self.lock);
             let untouched = !self.common_pending(game, key)
