@@ -363,7 +363,7 @@ export function LauncherStoreProvider(props: { children: JSX.Element }) {
 
   /**
    * Rebuilds `s.categories` from the loaded ones, the favourites and the
-   * previews, keeping the selection where it still exists.
+   * previews, keeping the selected tab where it still exists.
    */
   const applyFavorites = (s: LauncherState) => {
     s.categories = withPreviews(
@@ -376,23 +376,35 @@ export function LauncherStoreProvider(props: { children: JSX.Element }) {
       s.player.info ? s.player.previews : [],
       t('categories.preview'),
     );
-    const selected = s.categories.find((c) => c.id === s.selectedCategoryId);
-    if (!selected) {
-      if (s.categories.length > 0 && s.selectedCategoryId !== '') {
-        s.selectedCategoryId = s.categories[0].id;
-        s.selectedGameIndex = 0;
-        resetLaunchPicker(s);
-      }
-      return;
+    const selected = s.categories.some((c) => c.id === s.selectedCategoryId);
+    if (!selected && s.categories.length > 0 && s.selectedCategoryId !== '') {
+      s.selectedCategoryId = s.categories[0].id;
+      s.selectedGameIndex = 0;
+      resetLaunchPicker(s);
     }
-    const last = Math.max(0, selected.gameIds.length - 1);
-    if (s.selectedGameIndex > last) s.selectedGameIndex = last;
   };
 
   /** Any change of the selected game invalidates the picker. */
   const resetLaunchPicker = (s: LauncherState) => {
     s.launchPickerOpen = false;
     s.selectedLaunchOptionIndex = 0;
+  };
+
+  /**
+   * Selects `gameId` where the changed lists have it now. If they don't, what
+   * was open for it closes, and the game that took its place is selected.
+   */
+  const reselectGame = (s: LauncherState, gameId: string | undefined) => {
+    // Solid recomputes stale memos on read even mid-`produce`.
+    const games = filteredGames();
+    const idx = games.findIndex((g) => g.id === gameId);
+    if (idx >= 0) {
+      s.selectedGameIndex = idx;
+      return;
+    }
+    s.selectedGameIndex = Math.max(0, Math.min(s.selectedGameIndex, games.length - 1));
+    s.selectedScreenshotIndex = 0;
+    resetLaunchPicker(s);
   };
 
   const actions: LauncherActions = {
@@ -462,14 +474,7 @@ export function LauncherStoreProvider(props: { children: JSX.Element }) {
             s.selectedCategoryId = s.categories[0]?.id ?? '';
             s.selectedGameIndex = 0;
           }
-          // Solid recomputes stale memos on read even mid-`produce`.
-          const idx = filteredGames().findIndex((g) => g.id === keptGameId);
-          if (idx < 0) {
-            s.selectedScreenshotIndex = 0;
-            resetLaunchPicker(s);
-            return;
-          }
-          s.selectedGameIndex = idx;
+          reselectGame(s, keptGameId);
           const screenshots = currentGame()?.screenshotUrls.length ?? 0;
           if (s.selectedScreenshotIndex >= screenshots) s.selectedScreenshotIndex = 0;
           if (currentLaunchTiles().length !== keptTiles) resetLaunchPicker(s);
@@ -692,12 +697,16 @@ export function LauncherStoreProvider(props: { children: JSX.Element }) {
       const focusedOption = state.launchPickerOpen
         ? currentLaunchTiles()[state.selectedLaunchOptionIndex]?.optionIndex
         : undefined;
+      const keptGameId = currentGame()?.id;
       setState(
         produce((s) => {
           const playerChanged = 'info' in patch && patch.info?.id !== s.player.info?.id;
           const rebuild = playerChanged || 'favorites' in patch || 'previews' in patch;
           s.player = { ...s.player, ...patch };
-          if (rebuild) applyFavorites(s);
+          if (rebuild) {
+            applyFavorites(s);
+            reselectGame(s, keptGameId);
+          }
         }),
       );
       if (state.launchPickerOpen && focusedOption !== undefined) {

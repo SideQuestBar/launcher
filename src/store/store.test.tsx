@@ -554,6 +554,29 @@ describe('Favourites category', () => {
     expect(state.selectedCategoryId).toBe('all');
   });
 
+  it('keeps the selected game and its open launch picker when the order changes', () => {
+    const [state, actions] = mountStore();
+    const launchOptions = [launchOption(), launchOption()];
+    actions.setData(
+      ['a', 'b', 'c'].map((id) => makeGame({ id, launchOptions })),
+      [],
+    );
+    actions.setPlayer({ info: ada, favorites: ['c', 'b'] });
+    actions.setSelectedCategory(FAVORITES_CATEGORY_ID);
+    actions.openLaunchPicker();
+    actions.navigateLaunchOption('right');
+
+    actions.setPlayer({ favorites: ['a', 'b', 'c'] });
+    expect(actions.currentGame()?.id).toBe('c');
+    expect(state.launchPickerOpen).toBe(true);
+    expect(state.selectedLaunchOptionIndex).toBe(1);
+
+    // No favourite any more: the open picker was about that game.
+    actions.setPlayer({ favorites: ['a', 'b'] });
+    expect(actions.currentGame()?.id).toBe('b');
+    expect(state.launchPickerOpen).toBe(false);
+  });
+
   it('survives a library reload', () => {
     const [state, actions] = mountStore();
     actions.setPlayer({ info: ada, favorites: ['hk'] });
