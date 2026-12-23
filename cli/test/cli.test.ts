@@ -144,6 +144,37 @@ describe('side-launcher-cli', () => {
     expect(fs.readdirSync(path.join(root, 'etc'))).toEqual(['station.yaml']);
   });
 
+  posixOnly('install: leaves nothing behind when the copy fails', async () => {
+    const good = makePackage(root, 'celeste', MINIMAL);
+    touch(good, 'data.bin', new Uint8Array(200_000));
+    const gamesDir = path.join(root, 'games');
+    const res = await runCli(['install', good, '--games-dir', gamesDir], { maxFileKiB: 64 });
+    expect(res.code).toBe(1);
+    expect(fs.readdirSync(gamesDir)).toEqual([]);
+  });
+
+  posixOnly('install: copies the folder a link leads to', async () => {
+    const source = makePackage(root, 'celeste-1.2', MINIMAL);
+    touch(source, 'Thumbs.db');
+    fs.symlinkSync('celeste-1.2', path.join(root, 'celeste'));
+    const gamesDir = path.join(root, 'games');
+    const install = ['install', path.join(root, 'celeste'), '--games-dir', gamesDir];
+    const installed = path.join(gamesDir, 'celeste');
+    expect((await runCli(install)).code).toBe(0);
+    expect(fs.lstatSync(installed).isDirectory()).toBe(true);
+    expect(fs.readdirSync(installed)).toEqual(['manifest.yaml']);
+    // Only the copy goes without the junk.
+    expect(fs.readdirSync(source).sort()).toEqual(['Thumbs.db', 'manifest.yaml']);
+
+    // A link that leads nowhere can be replaced, too.
+    fs.rmSync(installed, { recursive: true });
+    fs.symlinkSync('gone', installed);
+    expect((await runCli(install)).stderr).toContain('already exists');
+    expect((await runCli([...install, '--force'])).code).toBe(0);
+    expect(fs.readdirSync(gamesDir)).toEqual(['celeste']);
+    expect(fs.readdirSync(installed)).toEqual(['manifest.yaml']);
+  });
+
   posixOnly('install: refuses a zip that does not fit on the disk', async () => {
     const dir = makePackage(root, 'celeste', MINIMAL);
     touch(dir, 'zz-last.iso', new Uint8Array(100_000));

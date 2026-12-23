@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Zip round trip: modes, symlinks and the paths that must be refused.
 
-import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createZipArchiveSync, ZipEntry } from 'node:zlib';
+import { cleanup, locate } from '../src/lib/locate';
 import { extractZip, listZip, unsafeZipPaths, writeZip } from '../src/lib/zip';
 import { tempDir, touch } from './helpers';
 
@@ -200,5 +201,29 @@ describe('zip', () => {
       include: (_rel, name) => !['.DS_Store', 'Thumbs.db'].includes(name),
     });
     expect((await listZip(out)).map((e) => e.name).sort()).toEqual(['g/bin/', 'g/manifest.yaml']);
+  });
+});
+
+describe('locate', () => {
+  it.each(['SIGINT', 'SIGTERM'] as const)('leaves no extracted files behind on %s', async (sig) => {
+    const { TMPDIR } = process.env;
+    process.env.TMPDIR = root;
+    let left: string[] = [];
+    const exit = spyOn(process, 'exit').mockImplementation((() => {
+      left = fs.readdirSync(root);
+    }) as unknown as typeof process.exit);
+    try {
+      const extracting = locate(craft(file('g/manifest.yaml')));
+      expect(fs.readdirSync(root)).toHaveLength(2);
+      process.emit(sig, sig);
+      expect(exit).toHaveBeenCalledTimes(1);
+      expect(left).toEqual(['crafted.zip']);
+      cleanup(await extracting);
+      expect(process.listenerCount(sig)).toBe(0);
+    } finally {
+      exit.mockRestore();
+      if (TMPDIR === undefined) delete process.env.TMPDIR;
+      else process.env.TMPDIR = TMPDIR;
+    }
   });
 });

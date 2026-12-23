@@ -23,7 +23,9 @@ Validates a package and copies it to <games-dir>/<id>/.
 /** Copies `root` to `<gamesDir>/<id>` via a temp sibling + rename. */
 export function installPackage(root: string, id: string, gamesDir: string, force: boolean): string {
   const dest = path.join(gamesDir, id);
-  if (fs.existsSync(dest)) {
+  // A link that leads nowhere is in the way, too.
+  const installed = fs.lstatSync(dest, { throwIfNoEntry: false }) !== undefined;
+  if (installed) {
     if (!force) fail(`'${dest}' already exists - pass --force to replace it`);
     warn(`warning: replacing the existing package at ${dest} (its files are deleted)`);
   }
@@ -31,11 +33,16 @@ export function installPackage(root: string, id: string, gamesDir: string, force
   const staging = path.join(gamesDir, `.${id}.install-${process.pid}`);
   const old = path.join(gamesDir, `.${id}.old-${process.pid}`);
   fs.rmSync(staging, { recursive: true, force: true });
-  fs.cpSync(root, staging, { recursive: true, verbatimSymlinks: true });
-  for (const junk of IGNORED_NAMES)
-    fs.rmSync(path.join(staging, junk), { recursive: true, force: true });
-  if (fs.existsSync(dest)) fs.renameSync(dest, old);
-  fs.renameSync(staging, dest);
+  try {
+    // `realpath`, or a link to the package folder would be copied as a link.
+    fs.cpSync(fs.realpathSync(root), staging, { recursive: true, verbatimSymlinks: true });
+    for (const junk of IGNORED_NAMES)
+      fs.rmSync(path.join(staging, junk), { recursive: true, force: true });
+    if (installed) fs.renameSync(dest, old);
+    fs.renameSync(staging, dest);
+  } finally {
+    fs.rmSync(staging, { recursive: true, force: true });
+  }
   fs.rmSync(old, { recursive: true, force: true });
   return dest;
 }

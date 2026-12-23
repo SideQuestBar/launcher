@@ -28,11 +28,25 @@ export async function locate(input: string): Promise<Located> {
   if (zip) {
     temp = fs.mkdtempSync(path.join(os.tmpdir(), 'side-launcher-cli-'));
     base = temp;
+    const remove = () => fs.rmSync(base, { recursive: true, force: true });
+    // Ctrl+C would leave gigabytes there, often in memory.
+    const stop = (signal: NodeJS.Signals) => {
+      try {
+        remove();
+      } finally {
+        process.exit(128 + os.constants.signals[signal]);
+      }
+    };
+    process.on('SIGINT', stop);
+    process.on('SIGTERM', stop);
     try {
       await extractZip(input, temp, { onSkip: warn });
     } catch (err) {
-      fs.rmSync(temp, { recursive: true, force: true });
+      remove();
       fail(`cannot extract '${input}': ${(err as Error).message}`);
+    } finally {
+      process.off('SIGINT', stop);
+      process.off('SIGTERM', stop);
     }
   } else {
     base = path.resolve(input);
