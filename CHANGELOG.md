@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.4] - 2026-12-23
+
+### Added
+
+- **Launch option ids** - an entry of a game's `launchers` can have an `id` (e.g. `alcatraz`). A category's `launchOptions`, the SideQuest platform's deployments and MQTT `launch_game` (`"launchOption": "alcatraz"`) can name the option by it, so reordering a game's options no longer changes what they point at. Numbers keep working.
+- **Memory cards in the setup script** - `scripts/setup-machine.sh` sets up PCSX2's and DuckStation's memory cards the way preset and personal saves need them. Each emulator has to have been run once first; on a machine that is already set up, run the script again.
+
+### Changed
+
+- **Personal saves come first** - a signed-in player's save slots are now in front of the game's other launch options. Guests no longer see them, unless the game has nothing else to start: then they are asked to sign in.
+
 ## [1.1.3] - 2026-12-22
 
 ### Added
@@ -87,7 +98,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Multi-compositor window focus** - Hyprland, Sway, KDE Plasma (Wayland), generic Wayland, and X11.
 - **File logging** - every session writes a timestamped `~/.local/share/bar.side-quest.launcher/sidequest-launcher-<timestamp>.log` (path configurable, old logs pruned after `retentionDays`). Log level is set in `config.yaml`, via the `RUST_LOG` env var, or with the `--log-level <LEVEL>` CLI flag.
 
-[Unreleased]: https://github.com/SideQuestBar/launcher/compare/v1.1.3...HEAD
+[Unreleased]: https://github.com/SideQuestBar/launcher/compare/v1.1.4...HEAD
+[1.1.4]: https://github.com/SideQuestBar/launcher/compare/v1.1.3...v1.1.4
 [1.1.3]: https://github.com/SideQuestBar/launcher/compare/v1.1.2...v1.1.3
 [1.1.2]: https://github.com/SideQuestBar/launcher/compare/v1.1.1...v1.1.2
 [1.1.1]: https://github.com/SideQuestBar/launcher/compare/v1.1.0...v1.1.1
