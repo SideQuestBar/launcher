@@ -48,11 +48,11 @@ export function parseAppId(raw: string): number | undefined {
 export async function fetchAppDetails(appId: number): Promise<SteamAppData> {
   const url = `https://store.steampowered.com/api/appdetails?appids=${appId}&l=english`;
   const res = await fetchOk(url).catch((err: Error) => {
-    throw new Error(`Steam API returned ${err.message}`);
+    throw new Error(`cannot ask the Steam API: ${err.message}`);
   });
-  const payload = (await res.json()) as SteamAppResponse;
-  const envelope = payload[String(appId)];
-  if (!envelope?.success || !envelope.data)
+  const payload = (await res.json().catch(() => null)) as SteamAppResponse | null;
+  const envelope = payload?.[String(appId)];
+  if (!envelope?.success || typeof envelope.data?.name !== 'string')
     throw new Error(
       `Steam API returned no data for app ${appId} - the id may be wrong, region-locked or unreleased`,
     );
@@ -119,6 +119,11 @@ export function inferTags(data: SteamAppData): string[] {
   return [...tags];
 }
 
+/** The character of a numeric reference like `&#33;`; Unicode ends at U+10FFFF. */
+function character(code: number): string {
+  return code <= 0x10ffff ? String.fromCodePoint(code) : '';
+}
+
 export function stripHtml(html: string): string {
   // Line breaks in the source are not line breaks on the page; only tags are.
   return html
@@ -126,8 +131,8 @@ export function stripHtml(html: string): string {
     .replace(/<br\s*\/?>/gi, '\n')
     .replace(/<\/(?:p|h[1-6]|li|div)>|<hr\s*\/?>/gi, '\n\n')
     .replace(/<[^>]+>/g, '')
-    .replace(/&#(\d+);/g, (_, n: string) => String.fromCodePoint(Number(n)))
-    .replace(/&#x([0-9a-f]+);/gi, (_, n: string) => String.fromCodePoint(Number.parseInt(n, 16)))
+    .replace(/&#(\d+);/g, (_, n: string) => character(Number(n)))
+    .replace(/&#x([0-9a-f]+);/gi, (_, n: string) => character(Number.parseInt(n, 16)))
     .replace(/&nbsp;/g, ' ')
     .replace(/&amp;/g, '&')
     .replace(/&lt;/g, '<')

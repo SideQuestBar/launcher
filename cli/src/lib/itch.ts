@@ -122,10 +122,12 @@ export function extractUploads(html: string): ItchUpload[] {
 
 export async function fetchItchGame(page: ItchPage): Promise<ItchGame> {
   const data = (await fetchOk(`${page.url}/data.json`)
-    .then((res) => res.json() as Promise<ItchData>)
-    .catch(() => ({ errors: ['unreachable'] }) as ItchData)) as ItchData;
-  if (data.errors || !data.title)
-    throw new Error(`itch.io has no public game page at ${page.url} (${data.errors?.join(', ')})`);
+    .then((res) => res.json())
+    .catch(() => ({ errors: ['unreachable'] }))) as ItchData | null;
+  if (data?.errors || typeof data?.title !== 'string')
+    throw new Error(
+      `itch.io has no public game page at ${page.url} (${data?.errors?.join(', ') ?? 'no title'})`,
+    );
   const html = await fetchOk(page.url).then((res) => res.text());
   const panel = parseInfoPanel(html);
   return {

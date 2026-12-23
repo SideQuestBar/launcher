@@ -9,7 +9,6 @@ import { ITCH_USAGE, runItch } from './commands/itch';
 import { NEW_USAGE, runNew } from './commands/new';
 import { PACK_USAGE, runPack } from './commands/pack';
 import { runSteam, STEAM_USAGE } from './commands/steam';
-import { InputClosed } from './lib/prompt';
 import { CliError, error, info } from './lib/ui';
 
 const USAGE = `side-launcher-cli ${pkg.version} - SideLauncher game packages
@@ -60,10 +59,6 @@ export async function main(argv: string[]): Promise<number> {
       if (err.exitCode === 2) info(`\n${entry.usage}`);
       return err.exitCode;
     }
-    if (err instanceof InputClosed) {
-      error(err.message);
-      return 1;
-    }
     if (
       err instanceof TypeError &&
       'code' in err &&
@@ -73,7 +68,9 @@ export async function main(argv: string[]): Promise<number> {
       info(`\n${entry.usage}`);
       return 2;
     }
-    throw err;
+    // A store that can't be reached, a full disk, a file that can't be read.
+    error(err instanceof Error ? err.message : String(err));
+    return 1;
   }
 }
 

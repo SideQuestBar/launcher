@@ -22,16 +22,22 @@ let stdout: string;
 let stderr: string;
 /** What Steam's API answers for app 504230. */
 let steam: unknown;
+/** What itch.io answers to `<page>/data.json`. */
+let itch: unknown;
 
 beforeEach(() => {
   root = tempDir();
   stdout = '';
   stderr = '';
   steam = { 504230: { success: true, data: CELESTE } };
-  spyOn(globalThis, 'fetch').mockImplementation((async (url: string) =>
-    url.includes('/api/appdetails')
-      ? new Response(typeof steam === 'string' ? steam : JSON.stringify(steam))
-      : new Response(PNG)) as unknown as typeof fetch);
+  itch = { title: 'Climb' };
+  const answer = (body: unknown) =>
+    new Response(typeof body === 'string' ? body : JSON.stringify(body));
+  spyOn(globalThis, 'fetch').mockImplementation((async (url: string) => {
+    if (url.includes('/api/appdetails')) return answer(steam);
+    if (url.endsWith('/data.json')) return answer(itch);
+    return new Response(PNG);
+  }) as unknown as typeof fetch);
   spyOn(process.stdout, 'write').mockImplementation((text) => {
     stdout += text;
     return true;
@@ -89,4 +95,56 @@ describe('steam', () => {
     expect(stderr).toContain(message);
     expect(fs.readdirSync(root)).toEqual(['celeste']);
   });
+
+  it.each([
+    ['an unknown app', { 504230: { success: false } }],
+    ['nothing', 'null'],
+    ['an error page', '<!DOCTYPE html><title>Sorry!</title>'],
+    ['an app without a name', { 504230: { success: true, data: {} } }],
+  ])('says so when the store answers with %s', async (_, body) => {
+    steam = body;
+    expect(await runSteam()).toBe(1);
+    expect(stderr).toStartWith('Steam API returned no data for app 504230');
+    expect(stderr.trim().split('\n')).toHaveLength(1);
+    expect(fs.readdirSync(root)).toEqual([]);
+  });
+
+  it('leaves out characters that do not exist', async () => {
+    const about_the_game = 'Climb&#9999999999; the &#x110000;mountain&#33;';
+    steam = { 504230: { success: true, data: { ...CELESTE, about_the_game } } };
+    expect(await runSteam()).toBe(0);
+    expect(fs.readFileSync(`${root}/celeste/manifest.yaml`, 'utf8')).toContain(
+      'Climb the mountain!',
+    );
+  });
+});
+
+describe('itch', () => {
+  const runItch = () => main(['itch', 'https://studio.itch.io/climb', '--yes', '--out', root]);
+
+  it('writes a package with every default accepted', async () => {
+    expect(await runItch()).toBe(0);
+    expect(fs.readdirSync(`${root}/climb`)).toContain('manifest.yaml');
+  });
+
+  it.each([
+    ['nothing', 'null'],
+    ['an error page', '<!DOCTYPE html><title>Sorry!</title>'],
+    ['an error', { errors: ['invalid game'] }],
+    ['a page without a title', { title: 5 }],
+  ])('says so when the page answers with %s', async (_, body) => {
+    itch = body;
+    expect(await runItch()).toBe(1);
+    expect(stderr).toStartWith('itch.io has no public game page at https://studio.itch.io/climb');
+    expect(stderr.trim().split('\n')).toHaveLength(1);
+    expect(fs.readdirSync(root)).toEqual([]);
+  });
+});
+
+it('prints the message of a failure nobody expected, without a stack trace', async () => {
+  spyOn(fs, 'existsSync').mockImplementation(() => {
+    throw new Error('EIO: i/o error');
+  });
+  expect(await main(['check', root])).toBe(1);
+  expect(stderr).toBe('EIO: i/o error\n');
 });

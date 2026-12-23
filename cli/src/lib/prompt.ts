@@ -11,12 +11,6 @@ let buffer = '';
 let closed = false;
 let autoAccept = false;
 
-export class InputClosed extends Error {
-  constructor() {
-    super('input closed before all questions were answered');
-  }
-}
-
 /** With `--yes`, every question is answered with its default (blank when it has none). */
 export function acceptDefaults(enabled: boolean): void {
   autoAccept = enabled;
@@ -54,7 +48,7 @@ export async function ask(label: string, defaultValue?: string): Promise<string>
   const line = await readLine();
   if (line === null) {
     process.stdout.write('\n');
-    throw new InputClosed();
+    throw new CliError('input closed before all questions were answered');
   }
   const value = line.trim();
   return value === '' && defaultValue !== undefined ? defaultValue : value;

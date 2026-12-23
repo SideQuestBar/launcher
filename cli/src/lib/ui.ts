@@ -27,7 +27,7 @@ export function error(message: string): void {
   console.error(paint(message, 'red'));
 }
 
-/** Thrown for user-facing failures; `main` prints the message without a stack. */
+/** A failure with its own exit code: 2 also has `main` print the command's usage. */
 export class CliError extends Error {
   constructor(
     message: string,
