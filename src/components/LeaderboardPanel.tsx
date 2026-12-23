@@ -33,9 +33,11 @@ export const CACHE_MS = 30_000;
 export const RETRY_MS = 30_000;
 
 const cache = new Map<string, { at: number; page: LeaderboardPage }>();
-const cacheKey = (id: string, period: LeaderboardPeriod | null) => `${id}|${period ?? ''}`;
+/** By player, too: a page shows where they stand, and may arrive after they left. */
+const cacheKey = (player: string | undefined, id: string, period: LeaderboardPeriod | null) =>
+  `${player ?? ''}|${id}|${period ?? ''}`;
 
-/** Forget every fetched page (a player signed in or out, a game ended). */
+/** Forget every fetched page (a game ended). */
 export function clearLeaderboardCache(): void {
   cache.clear();
 }
@@ -80,6 +82,7 @@ export default function LeaderboardPanel() {
         )
       : null,
   );
+  const playerId = createMemo(() => state.player.info?.id);
   // null: the leaderboard's first enabled period, as the platform picks it.
   const [period, setPeriod] = createSignal<LeaderboardPeriod | null>(null);
   const [page, setPage] = createSignal<LeaderboardPage | null>(null);
@@ -90,16 +93,6 @@ export default function LeaderboardPanel() {
   onMount(clearLeaderboardCache);
 
   createEffect(on(id, () => setPeriod(null), { defer: true }));
-  createEffect(
-    on(
-      () => state.player.info?.id ?? null,
-      () => {
-        clearLeaderboardCache();
-        setReload((n) => n + 1);
-      },
-      { defer: true },
-    ),
-  );
 
   let timer: ReturnType<typeof setTimeout> | undefined;
   let seq = 0;
@@ -107,6 +100,7 @@ export default function LeaderboardPanel() {
   createEffect(() => {
     const board = id();
     const wanted = period();
+    const player = playerId();
     reload();
     clearTimeout(timer);
     const request = ++seq;
@@ -115,7 +109,7 @@ export default function LeaderboardPanel() {
       setPage(null);
       return;
     }
-    const hit = cache.get(cacheKey(board, wanted));
+    const hit = cache.get(cacheKey(player, board, wanted));
     if (hit && Date.now() - hit.at < CACHE_MS) {
       setPage(hit.page);
       return;
@@ -130,8 +124,8 @@ export default function LeaderboardPanel() {
           period: wanted,
         });
         const at = Date.now();
-        cache.set(cacheKey(board, wanted), { at, page: fetched });
-        cache.set(cacheKey(board, fetched.period), { at, page: fetched });
+        cache.set(cacheKey(player, board, wanted), { at, page: fetched });
+        cache.set(cacheKey(player, board, fetched.period), { at, page: fetched });
         if (request !== seq) return;
         fetching = false;
         setPage(fetched);

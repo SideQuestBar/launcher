@@ -34,13 +34,18 @@ export function signOutPlayer(state: LauncherState, reason: 'user' | 'idle') {
   invoke('player_sign_out', { reason }).catch((err) => logError('player_sign_out failed', err));
 }
 
-export async function toggleFavorite(actions: LauncherActions, gameId: string) {
+/** The new list comes with `player_changed`, the answer may be too late for its player. */
+export async function toggleFavorite(
+  state: LauncherState,
+  actions: LauncherActions,
+  gameId: string,
+) {
+  const player = state.player.info?.id;
   try {
-    const favorites = await invoke<string[]>('player_toggle_favorite', { gameId });
-    actions.setPlayer({ favorites });
+    await invoke('player_toggle_favorite', { gameId });
   } catch (err) {
     logError('player_toggle_favorite failed', err);
-    showPlayerNotice(actions, t('player.favoriteFailed'));
+    if (state.player.info?.id === player) showPlayerNotice(actions, t('player.favoriteFailed'));
   }
 }
 

@@ -273,6 +273,28 @@ describe('LeaderboardPanel', () => {
     expect(you).toHaveTextContent('100 pts');
   });
 
+  it("never shows a visitor the previous player's page that came too late", async () => {
+    const answers: Array<(page: LeaderboardPage) => void> = [];
+    invokeMock.mockImplementation(() => new Promise((resolve) => answers.push(resolve)));
+    const { actions } = mount();
+    actions.setPlayer({ info: { id: 'ada', name: 'Ada', image: null } });
+    await vi.advanceTimersByTimeAsync(FETCH_DEBOUNCE_MS);
+    actions.setPlayer({ info: null });
+    await vi.advanceTimersByTimeAsync(FETCH_DEBOUNCE_MS);
+    expect(answers).toHaveLength(2);
+    answers[1](page('lb-trial', 'day', { me: null }));
+    answers[0](page('lb-trial', 'day', { me: { rank: 17, score: 61_234 } }));
+
+    // To another leaderboard and back.
+    actions.openLaunchPicker();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(screen.queryByTestId('leaderboard')).toBeNull();
+    actions.navigateLaunchOption('right');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(screen.getByText('Best lap')).toBeInTheDocument();
+    expect(screen.queryByTestId('leaderboard-you')).toBeNull();
+  });
+
   it('says when nobody has a score yet, and hides when the platform is unreachable', async () => {
     let reachable = true;
     platform((id, period) =>

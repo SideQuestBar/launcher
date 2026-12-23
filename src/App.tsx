@@ -484,7 +484,7 @@ function LauncherApp() {
         handlePlayingMenuItem,
         advanceKonami,
         openSettingsAt: setSettingsInitialSubView,
-        toggleFavorite: (game) => void toggleFavorite(actions, game.id),
+        toggleFavorite: (game) => void toggleFavorite(state, actions, game.id),
         signOutPlayer: () => signOutPlayer(state, 'user'),
       };
 
