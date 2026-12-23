@@ -887,7 +887,7 @@ pub fn run() {
                         // A page opened with `cmd/open_url` stays in front
                         // of the launcher until it is closed.
                         if let Some(browser) = crate::browser::pid() {
-                            crate::window_utils::focus_process(browser);
+                            crate::window_utils::focus_process(browser, &[]);
                         } else if !game_active {
                             crate::window_utils::focus_launcher(&fg_handle);
                         }

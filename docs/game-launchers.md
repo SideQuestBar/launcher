@@ -80,7 +80,7 @@ Launches any binary directly.
 
 ### How it works
 
-The process is spawned directly into its own process group. stdout and stderr are captured and written to the shared log pipeline (visible in the terminal during dev). The launcher monitors the process and emits `game_stopped` when it exits. `SIGSTOP`/`SIGCONT` are sent to the whole process group for in-game menu pause/resume, so wrapper-script launches freeze the actual game rather than just the wrapper.
+The process is spawned directly into its own process group. stdout and stderr are captured and written to the shared log pipeline (visible in the terminal during dev). The launcher monitors the process and emits `game_stopped` when it exits. `SIGSTOP`/`SIGCONT` are sent to the whole process group and to everything that carries the launch's tag (see [Process lifecycle](#executable--proton)) for in-game menu pause/resume, so wrapper-script and Proton launches freeze the actual game rather than just the wrapper.
 
 The program gets the paths of the station's emulators as `SIDELAUNCHER_PCSX2`, `SIDELAUNCHER_PCSX2_INI`, `SIDELAUNCHER_DUCKSTATION` and `SIDELAUNCHER_DUCKSTATION_INI` (`runners.*.appImage` / `settingsIni`, `~` expanded), next to the `SIDEQUEST_*` variables: a script can so run an emulator on its own terms, with its own data folder, and report a score through the game API.
 
@@ -247,7 +247,7 @@ launch()
 
 After the direct child exits, the watcher keeps polling the game's process group for up to **60 seconds** before emitting `game_stopped` - wrapper scripts and launchers that re-fork (Wine helpers, mono bootstrappers) would otherwise flip the launcher back to the menu while the actual game is still running. Survivors past the 60 s cap are killed.
 
-Every executable / Proton launch carries a unique `SIDELAUNCHER_GAME=<launcher pid>-<nanos>` environment variable, inherited by everything the game starts. Wine `setsid()`s and double-forks wineserver and the Windows game itself, so they leave both the process group and the process tree; `stop()` (and the 60 s cap) therefore also find processes by that variable in `/proc/<pid>/environ`, send them `SIGTERM` - wineserver writes the prefix's registry on it - and `SIGKILL` whatever still carries it 3 seconds later, from a background thread.
+Every executable / Proton launch carries a unique `SIDELAUNCHER_GAME=<launcher pid>-<nanos>` environment variable, inherited by everything the game starts. Wine `setsid()`s and double-forks wineserver and the Windows game itself, so they leave both the process group and the process tree; `stop()` (and the 60 s cap) therefore also find processes by that variable in `/proc/<pid>/environ`, send them `SIGTERM` - wineserver writes the prefix's registry on it - and `SIGKILL` whatever still carries it 3 seconds later, from a background thread. Pausing and resuming reach them the same way, and *Resume* looks for the game's window among them.
 
 ### `pcsx2` / `duckstation`
 
@@ -291,8 +291,8 @@ stop()  // Steam-specific path
 
 When the user presses the Guide/Home button while a game is running:
 
-1. `SIGSTOP` is sent to the game's process group (executable/Proton launches), or to the Steam reaper / emulator process for the other launcher types.
+1. `SIGSTOP` is sent to the game's process group and to every process with the launch's tag (executable/Proton launches), or to the Steam reaper / emulator process for the other launcher types.
 2. The launcher window is raised to the foreground.
 3. The in-game menu overlay appears.
 4. User chooses **Resume**: `SIGCONT` is sent, then the game window is re-focused after a brief delay.
-5. User chooses **Quit**: the process (or process tree) is killed with `SIGKILL`.
+5. User chooses **Exit game**: the game is stopped as described above for its launch type; a frozen process gets `SIGCONT` with its `SIGTERM`, so that it can act on it.

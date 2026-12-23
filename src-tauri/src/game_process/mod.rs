@@ -353,9 +353,9 @@ impl GameProcessManager {
 
     /// Sends SIGSTOP to freeze the running game. Signals the whole process
     /// group when we own one (executable/Proton launches) so wrapper-script
-    /// games freeze the actual game, not just the wrapper. For Steam games,
-    /// stops the reaper (best-effort; the reaper may not propagate to child
-    /// games).
+    /// games freeze the actual game, not just the wrapper, and what Wine moved
+    /// out of that group. For Steam games, stops the reaper (best-effort; the
+    /// reaper may not propagate to child games).
     pub fn pause(&self) -> Result<(), LauncherError> {
         if let Some(pgid) = *self
             .process_group
@@ -365,7 +365,9 @@ impl GameProcessManager {
             // Only flip `game_paused` if the signal actually landed -
             // otherwise the menu thinks the game is paused while it keeps
             // running underneath it, which desyncs resume() too.
-            if signal_group_succeeded(pgid, libc::SIGSTOP) {
+            let group = signal_group_succeeded(pgid, libc::SIGSTOP);
+            let tagged = lock_or_recover(&self.game_tag).clone();
+            if tagged.is_some_and(|tag| freeze_tagged_processes(&tag)) || group {
                 *self
                     .game_paused
                     .lock()
@@ -405,11 +407,20 @@ impl GameProcessManager {
         Ok(())
     }
 
-    /// Sends SIGCONT to resume the game and raises its window. Mirrors
-    /// [`Self::pause`]: whole process group when we own one, single PID
-    /// otherwise. Deliberately flips `game_paused` first (the user's intent
-    /// is to be unpaused) regardless of whether the signal lands.
+    /// Sends SIGCONT to resume the game and raises its window.
     pub fn resume(&self) -> Result<(), LauncherError> {
+        if let Some(pid) = self.unfreeze()? {
+            focus_after_resume(pid, lock_or_recover(&self.game_tag).clone());
+        }
+        Ok(())
+    }
+
+    /// The signals of [`Self::resume`], mirroring [`Self::pause`]: whole
+    /// process group when we own one, single PID otherwise. Returns the
+    /// process to look for the game's window from. Deliberately flips
+    /// `game_paused` first (the user's intent is to be unpaused) regardless of
+    /// whether the signal lands.
+    fn unfreeze(&self) -> Result<Option<u32>, LauncherError> {
         *self
             .game_paused
             .lock()
@@ -422,10 +433,14 @@ impl GameProcessManager {
         {
             log::info!("resume: sending SIGCONT to process group {pgid}");
             let _ = crate::util::signal_pgid(pgid, libc::SIGCONT);
+            if let Some(tag) = lock_or_recover(&self.game_tag).as_deref() {
+                for pid in tagged_processes(tag) {
+                    let _ = crate::util::signal_pid(pid, libc::SIGCONT);
+                }
+            }
             // The group leader is the direct child (`process_group(0)`), so
             // its PID doubles as the window-focus target.
-            focus_after_resume(pgid);
-            return Ok(());
+            return Ok(Some(pgid));
         }
 
         let lock = self
@@ -436,31 +451,32 @@ impl GameProcessManager {
             let game_pid = child.id();
             log::info!("resume: sending SIGCONT to direct process pid={}", game_pid);
             let _ = crate::util::signal_pid(game_pid, libc::SIGCONT);
-            focus_after_resume(game_pid);
-            return Ok(());
+            return Ok(Some(game_pid));
         }
         drop(lock);
 
-        if let Some(pid) = *self
+        let watched = *self
             .watched_pid
             .lock()
-            .map_err(|_| LauncherError::LockPoisoned)?
-        {
+            .map_err(|_| LauncherError::LockPoisoned)?;
+        if let Some(pid) = watched {
             log::info!("resume: sending SIGCONT to watched pid={}", pid);
             let _ = crate::util::signal_pid(pid, libc::SIGCONT);
-            focus_after_resume(pid);
         }
-        Ok(())
+        Ok(watched)
     }
 }
 
 /// Re-focus the game window shortly after SIGCONT. The 150 ms delay gives
 /// the compositor a beat to map the window again before we ask for focus.
-fn focus_after_resume(pid: u32) {
+/// `tag`: the launch tag, as the window of a Windows game belongs to a process
+/// that left the tree of `pid`.
+fn focus_after_resume(pid: u32, tag: Option<String>) {
     std::thread::spawn(move || {
         std::thread::sleep(std::time::Duration::from_millis(150));
         log::info!("resume: calling focus_process({})", pid);
-        crate::window_utils::focus_process(pid);
+        let tagged = tag.map(|tag| tagged_processes(&tag)).unwrap_or_default();
+        crate::window_utils::focus_process(pid, &tagged);
     });
 }
 
@@ -528,27 +544,49 @@ pub(super) fn game_tag_entry() -> String {
     format!("{GAME_TAG_VAR}={}-{nanos}", std::process::id())
 }
 
+/// Every process started with the environment entry `tag`.
+fn tagged_processes(tag: &str) -> Vec<u32> {
+    crate::proc::find_processes_by_environ(&crate::proc::LinuxProcSource, tag)
+}
+
+/// SIGSTOPs every process started with the environment entry `tag`; whether
+/// there was one.
+fn freeze_tagged_processes(tag: &str) -> bool {
+    let mut frozen = Vec::new();
+    // A few rounds: a process can fork between a scan and its SIGSTOP.
+    for _ in 0..5 {
+        let mut new = tagged_processes(tag);
+        new.retain(|pid| !frozen.contains(pid) && signal_succeeded(*pid, libc::SIGSTOP));
+        if new.is_empty() {
+            break;
+        }
+        frozen.extend(new);
+    }
+    !frozen.is_empty()
+}
+
 /// SIGTERMs every process started with the environment entry `tag`, then,
 /// after [`STOP_GRACE`] on a spawned thread, SIGKILLs whatever still carries
 /// it. Processes are found by a fresh `/proc` scan each time, so nothing a
 /// recycled PID points at is signalled. Returns without waiting, like
 /// [`kill_steam_app`].
 pub(super) fn kill_tagged_processes(tag: &str) {
-    let src = crate::proc::LinuxProcSource;
-    let pids = crate::proc::find_processes_by_environ(&src, tag);
+    let pids = tagged_processes(tag);
     if pids.is_empty() {
         return;
     }
     log::info!("Stopping {} process(es) of the game: {pids:?}", pids.len());
     for pid in &pids {
         let _ = crate::util::signal_pid(*pid, libc::SIGTERM);
+        // A game closed from the menu is frozen: it couldn't act on it.
+        let _ = crate::util::signal_pid(*pid, libc::SIGCONT);
     }
     let tag = tag.to_string();
     std::thread::spawn(move || {
         std::thread::sleep(STOP_GRACE);
         // A few rounds: a process can fork between a scan and its SIGKILL.
         for _ in 0..5 {
-            let left = crate::proc::find_processes_by_environ(&src, &tag);
+            let left = tagged_processes(&tag);
             if left.is_empty() {
                 return;
             }
@@ -815,6 +853,117 @@ mod tests {
         let gone = !crate::proc::process_exists(&src, escaped);
         let _ = crate::util::signal_pid(escaped, libc::SIGKILL);
         assert!(gone, "escaped pid={escaped} survived the stop");
+    }
+
+    /// Starts `script` with the launch tag `tag` in a session of its own, the
+    /// way Wine starts the Windows game, and returns the PID it writes to
+    /// `$PIDFILE` (whatever is left of it is killed with the test).
+    struct Escaped {
+        pid: u32,
+        _dir: tempfile::TempDir,
+    }
+
+    impl Escaped {
+        fn spawn(tag: &str, script: &str) -> Self {
+            let dir = tempfile::TempDir::new().unwrap();
+            let pidfile = dir.path().join("pid");
+            let (name, value) = tag.split_once('=').unwrap();
+            let mut wrapper = std::process::Command::new("setsid")
+                .args(["sh", "-c", script])
+                .env(name, value)
+                .env("PIDFILE", &pidfile)
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .expect("spawn setsid sh");
+            let _ = wrapper.wait();
+            let deadline = Instant::now() + std::time::Duration::from_secs(3);
+            loop {
+                if let Some(pid) = std::fs::read_to_string(&pidfile)
+                    .ok()
+                    .and_then(|s| s.trim().parse::<u32>().ok())
+                {
+                    return Self { pid, _dir: dir };
+                }
+                assert!(Instant::now() < deadline, "no pid written");
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        }
+
+        /// `T` while it is frozen.
+        fn state(&self) -> Option<char> {
+            crate::proc::read_state(&crate::proc::LinuxProcSource, self.pid)
+        }
+    }
+
+    impl Drop for Escaped {
+        fn drop(&mut self) {
+            let _ = crate::util::signal_pid(self.pid, libc::SIGKILL);
+        }
+    }
+
+    fn becomes(condition: impl Fn() -> bool) -> bool {
+        let deadline = Instant::now() + std::time::Duration::from_secs(3);
+        while Instant::now() < deadline {
+            if condition() {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        false
+    }
+
+    // The menu, the idle prompt and a lock left a Proton game running behind
+    // the launcher: only the process group was frozen, and Wine moves the game
+    // out of it.
+    #[test]
+    fn pausing_freezes_what_left_the_process_group() {
+        use std::os::unix::process::CommandExt;
+        let m = dummy_manager();
+        let tag = game_tag_entry();
+        let game = Escaped::spawn(&tag, "(sleep 30 & echo $! > $PIDFILE); exit 0");
+        let mut starter = std::process::Command::new("sleep")
+            .arg("30")
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        *m.game_tag.lock().unwrap() = Some(tag);
+        *m.process_group.lock().unwrap() = Some(starter.id());
+
+        m.pause().unwrap();
+        let (paused, frozen) = (m.is_paused(), becomes(|| game.state() == Some('T')));
+        let window_owner = m.unfreeze().unwrap();
+        let running = becomes(|| game.state() == Some('S'));
+
+        // Also once nothing is left in the group.
+        let _ = starter.kill();
+        let _ = starter.wait();
+        m.pause().unwrap();
+        let paused_alone = m.is_paused() && becomes(|| game.state() == Some('T'));
+
+        assert!(paused);
+        assert!(frozen, "the game kept running behind the menu");
+        assert_eq!(window_owner, Some(starter.id()));
+        assert!(running && paused_alone);
+    }
+
+    #[test]
+    fn a_paused_game_can_still_save_when_it_is_closed() {
+        let tag = game_tag_entry();
+        let dir = tempfile::TempDir::new().unwrap();
+        let saved = dir.path().join("saved");
+        let game = Escaped::spawn(
+            &tag,
+            &format!(
+                "(sh -c 'trap \"echo yes > {}; exit\" TERM; echo $$ > $PIDFILE; \
+                 while :; do sleep 0.05; done' &); exit 0",
+                saved.display()
+            ),
+        );
+        crate::util::signal_pid(game.pid, libc::SIGSTOP).unwrap();
+        assert!(becomes(|| game.state() == Some('T')));
+        kill_tagged_processes(&tag);
+        assert!(becomes(|| saved.exists()));
     }
 
     #[test]

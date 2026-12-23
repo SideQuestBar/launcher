@@ -238,9 +238,15 @@ pub(crate) fn focus_launcher(app_handle: &tauri::AppHandle) {
 ///
 /// The supplied `root_pid` may belong to a process that has no visible window
 /// (e.g. a Steam reaper whose actual game lives several levels deep in its tree).
-/// We scan the full descendant tree so we try every candidate.
-pub(crate) fn focus_process(root_pid: u32) {
-    let candidates = crate::proc::all_descendants(&crate::proc::LinuxProcSource, root_pid);
+/// We scan the full descendant tree so we try every candidate, and `others`:
+/// processes of the game that left the tree.
+pub(crate) fn focus_process(root_pid: u32, others: &[u32]) {
+    let mut candidates = crate::proc::all_descendants(&crate::proc::LinuxProcSource, root_pid);
+    for pid in others {
+        if !candidates.contains(pid) {
+            candidates.push(*pid);
+        }
+    }
     log::info!(
         "focus_process: root={} candidates={:?} compositor={}",
         root_pid,

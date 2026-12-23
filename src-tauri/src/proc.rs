@@ -231,6 +231,13 @@ pub fn read_pgid<S: ProcSource + ?Sized>(src: &S, pid: u32) -> Option<u32> {
     pgrp.parse().ok()
 }
 
+/// The state letter in `/proc/<pid>/stat`: `T` while stopped, `Z` for a zombie.
+pub fn read_state<S: ProcSource + ?Sized>(src: &S, pid: u32) -> Option<char> {
+    let stat = src.read_stat(pid)?;
+    let (_, after_comm) = stat.rsplit_once(')')?;
+    after_comm.trim_start().chars().next()
+}
+
 /// Returns true if any process currently in `/proc` belongs to the given
 /// process group. Used to tell whether a game spawned in its own pgrp is
 /// still alive after the direct child (a wrapper, shell, or launcher) has
@@ -452,6 +459,16 @@ mod tests {
             environs: std::collections::HashMap::new(),
         };
         assert_eq!(read_pgid(&src, 101), Some(222));
+    }
+
+    #[test]
+    fn read_state_finds_the_letter_behind_any_name() {
+        let mut src = FakeProc::new().with_stat_pgrp(100, 99);
+        src.stats
+            .insert(101, "101 (a) T (b) Z 1 222 0 0".to_string());
+        assert_eq!(read_state(&src, 100), Some('S'));
+        assert_eq!(read_state(&src, 101), Some('Z'));
+        assert_eq!(read_state(&src, 200), None);
     }
 
     #[test]
