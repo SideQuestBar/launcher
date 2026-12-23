@@ -120,8 +120,10 @@ download_arch() {
   "${pacman[@]}" -Suw
 }
 
+# Counted with `wc`: `grep -c` also fails when there is nothing to count, and
+# ignoring that hides a package manager that can't reach its mirrors.
 download_fedora() {
-  PACKAGES=$(dnf -q repoquery --refresh --upgrades --queryformat '%{name}.%{arch}\n' | sort -u | grep -c .) || true
+  PACKAGES=$(dnf -q repoquery --refresh --upgrades --queryformat '%{name}.%{arch}\n' | sort -u | sed '/^$/d' | wc -l)
   (( PACKAGES )) || return 0
   dnf -y upgrade --downloadonly
 }
@@ -131,7 +133,7 @@ APT=(apt-get -y -o DPkg::Lock::Timeout=600 -o Dpkg::Options::=--force-confdef -o
 
 download_debian() {
   "${APT[@]}" update
-  PACKAGES=$("${APT[@]}" -s upgrade --with-new-pkgs | grep -c '^Inst ') || true
+  PACKAGES=$("${APT[@]}" -s upgrade --with-new-pkgs | sed -n '/^Inst /p' | wc -l)
   (( PACKAGES )) || return 0
   "${APT[@]}" --download-only upgrade --with-new-pkgs
 }
