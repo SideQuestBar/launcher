@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use crate::types::LauncherStatus;
+use crate::util::lock_or_recover;
 use chrono::{DateTime, Utc};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -32,6 +33,8 @@ pub struct SharedLauncherState {
     pub last_input: Mutex<DateTime<Utc>>,
     /// Whether the UI is locked (dark overlay, inputs ignored).
     pub locked: Mutex<bool>,
+    /// When it was locked last, see [`Self::locked_after`].
+    locked_at: Mutex<Option<Instant>>,
     /// When Some(id), the carousel is restricted to that game only.
     pub only_game_id: Mutex<Option<String>>,
     /// When Some(id), the carousel is restricted to games in that category
@@ -64,6 +67,7 @@ impl SharedLauncherState {
             current_game_id: Mutex::new(None),
             last_input: Mutex::new(Utc::now()),
             locked: Mutex::new(false),
+            locked_at: Mutex::new(None),
             only_game_id: Mutex::new(None),
             locked_category_id: Mutex::new(None),
             last_launch_request: Mutex::new(None),
@@ -78,6 +82,21 @@ impl SharedLauncherState {
     /// Signal the MQTT thread to publish the latest state snapshot.
     pub fn trigger_publish(&self) {
         let _ = self.publish_tx.send(());
+    }
+
+    /// Locks or unlocks the screen. The caller tells the page and publishes.
+    pub fn set_locked(&self, locked: bool) {
+        let mut current = lock_or_recover(&self.locked);
+        *current = locked;
+        if locked {
+            *lock_or_recover(&self.locked_at) = Some(Instant::now());
+        }
+    }
+
+    /// Whether the screen is locked, and was after `moment`.
+    pub fn locked_after(&self, moment: Instant) -> bool {
+        let locked = lock_or_recover(&self.locked);
+        *locked && lock_or_recover(&self.locked_at).is_some_and(|at| at > moment)
     }
 
     /// Record a controller input timestamp and trigger a (throttled) MQTT

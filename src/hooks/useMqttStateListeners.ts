@@ -45,6 +45,11 @@ export async function useMqttStateListeners(args: UseMqttStateListenersArgs): Pr
     invoke('apply_lock', { locked: payload.locked }).catch((err) =>
       logError('apply_lock failed', err),
     );
+    // A countdown would go on underneath the lock screen and start its game.
+    if (payload.locked && state.launchingGame !== null) {
+      actions.setLaunchingGame(null);
+      invoke('cancel_pre_launching').catch((err) => logError('cancel_pre_launching failed', err));
+    }
   });
 
   const unlistenOnlyGame = await listen<OnlyGameChangedPayload>(

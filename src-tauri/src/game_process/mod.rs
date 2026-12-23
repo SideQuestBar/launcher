@@ -39,6 +39,7 @@ pub struct LaunchRequest {
     pub launch_option: LaunchOption,
     /// The signed-in player's memory card of a personal-save option.
     pub slot: Option<u8>,
+    pub asked_at: Instant,
 }
 
 /// The launch of the running game.
@@ -372,10 +373,38 @@ impl GameProcessManager {
             || self.is_restarting()
     }
 
+    /// When the running game was asked for.
+    pub fn asked_at(&self) -> Option<Instant> {
+        lock_or_recover(&self.session_launch)
+            .as_ref()
+            .map(|l| l.request.asked_at)
+    }
+
+    /// A game Steam was told to start: it has no process yet.
     #[cfg(test)]
-    pub fn pretend_running(&self, game_id: &str) {
+    pub fn pretend_launched(&self, game_id: &str, asked_at: Instant) {
+        let launcher = crate::types::Launcher::Steam {
+            app_id: 1,
+            args: vec![],
+        };
+        let mut game = crate::types::sample_game(game_id, vec![launcher]);
         *lock_or_recover(&self.game_running) = true;
         *lock_or_recover(&self.current_game_id) = Some(game_id.into());
+        *lock_or_recover(&self.session_launch) = Some(SessionLaunch {
+            request: LaunchRequest {
+                game_id: game_id.into(),
+                option: None,
+                launch_option: game.launch_options.remove(0),
+                slot: None,
+                asked_at,
+            },
+            restart: false,
+        });
+    }
+
+    #[cfg(test)]
+    pub fn pretend_process(&self, pgid: u32) {
+        *lock_or_recover(&self.process_group) = Some(pgid);
     }
 
     /// Whether a game is up and taking input, not frozen behind the launcher.
@@ -1119,6 +1148,7 @@ mod tests {
                 option: Some(0),
                 launch_option,
                 slot: Some(2),
+                asked_at: Instant::now(),
             },
             restart: false,
         });

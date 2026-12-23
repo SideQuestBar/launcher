@@ -11,6 +11,8 @@ use crate::AppState;
 use serde_json::json;
 use std::collections::HashMap;
 use std::sync::atomic::Ordering;
+use std::sync::Mutex;
+use std::time::Instant;
 use tauri::{Emitter, State};
 
 const DEFAULT_HELP_MD: &str = include_str!("../help.md");
@@ -93,6 +95,16 @@ fn roll_back_status(state: &AppState) {
     }
 }
 
+/// The moment of a launch from the launcher's screen, which starts nothing while
+/// it is locked. A lock that comes after it freezes the game.
+fn launch_moment(shared: &SharedLauncherState) -> Result<Instant, LauncherError> {
+    let now = Instant::now();
+    if *lock_or_recover(&shared.locked) {
+        return Err(LauncherError::Cancelled);
+    }
+    Ok(now)
+}
+
 /// Launches game `id` with its launch option at `option` (0-based; the
 /// first option when omitted). `slot` (1-3) picks the signed-in player's
 /// memory card for a personal-save option.
@@ -104,6 +116,8 @@ pub async fn launch_game(
     app_handle: tauri::AppHandle,
     state: State<'_, AppState>,
 ) -> Result<(), LauncherError> {
+    // The page's countdown has set a status of its own.
+    let asked_at = launch_moment(&state.shared).inspect_err(|_| roll_back_status(&state))?;
     let launch_option = find_option(&state.library.snapshot().games, &id, option)?.clone();
     if crate::remote::is_preview(&state, &id)
         && !crate::remote::players(&app_handle).is_some_and(|p| p.may_preview(&id))
@@ -123,6 +137,7 @@ pub async fn launch_game(
             option,
             launch_option,
             slot,
+            asked_at,
         };
         blocking(move || {
             crate::launch::start(&app_handle, &game_process, &shared, &runners, &request)
@@ -478,6 +493,8 @@ pub async fn close_ingame_menu(
 }
 
 fn resume_game(state: &AppState, caller: &str) -> Result<(), LauncherError> {
+    // Not between the check and the pause of `freeze_started_game`.
+    let _game = lock_or_recover(&state.paused_by_lock);
     state.shared.set_status(LauncherStatus::Playing);
     state.game_process.resume().inspect_err(|e| {
         log::warn!("{caller}: resuming the game failed: {e}");
@@ -634,6 +651,67 @@ fn lock_effect(locked: bool, game_paused: bool, paused_by_lock: bool) -> LockEff
     }
 }
 
+/// [`apply_lock`] up to the point where windows are raised. A game that Steam
+/// or an emulator is still starting counts as paused from here on, and is
+/// frozen by [`freeze_started_game`].
+fn lock_game(
+    locked: bool,
+    shared: &SharedLauncherState,
+    game_process: &GameProcessManager,
+    paused_by_lock: &Mutex<bool>,
+) -> Result<LockEffect, LauncherError> {
+    let mut paused_by_lock = lock_or_recover(paused_by_lock);
+    let asked_at = game_process
+        .asked_at()
+        .filter(|_| game_process.is_running());
+    let Some(asked_at) = asked_at else {
+        // No game to pause. The frontend's LockOverlay still covers the
+        // screen; nothing else to do.
+        *paused_by_lock = false;
+        return Ok(LockEffect::Nothing);
+    };
+    // A game that was started on a locked station, over MQTT, is to be played.
+    if locked && !shared.locked_after(asked_at) {
+        return Ok(LockEffect::Nothing);
+    }
+    let paused = game_process.is_paused() || shared.status_snapshot() == LauncherStatus::Overlay;
+    let effect = lock_effect(locked, paused, *paused_by_lock);
+    if effect == LockEffect::Pause {
+        *paused_by_lock = true;
+        shared.set_status(LauncherStatus::Overlay);
+        game_process.pause()?;
+    } else if !locked {
+        *paused_by_lock = false;
+    }
+    Ok(effect)
+}
+
+/// The game being started has a process now. A lock given meanwhile, or the
+/// in-game menu opened meanwhile, had nothing to freeze yet. Whether that was
+/// the case: the launcher then belongs in front of it.
+pub fn freeze_started_game(
+    shared: &SharedLauncherState,
+    game_process: &GameProcessManager,
+    paused_by_lock: &Mutex<bool>,
+) -> bool {
+    let mut paused_by_lock = lock_or_recover(paused_by_lock);
+    if !game_process.in_play() {
+        return false;
+    }
+    if shared.status_snapshot() != LauncherStatus::Overlay {
+        let asked_at = game_process.asked_at();
+        if !asked_at.is_some_and(|asked_at| shared.locked_after(asked_at)) {
+            return false;
+        }
+        *paused_by_lock = true;
+        shared.set_status(LauncherStatus::Overlay);
+    }
+    if let Err(e) = game_process.pause() {
+        log::warn!("freezing the game that just started failed: {e}");
+    }
+    true
+}
+
 /// Apply lock-state side effects on the backend.
 ///
 /// On `locked = true`: if a game is running, send SIGSTOP to freeze it,
@@ -653,33 +731,15 @@ pub async fn apply_lock(
     app_handle: tauri::AppHandle,
     state: State<'_, AppState>,
 ) -> Result<(), LauncherError> {
-    if !state.game_process.is_running() {
-        // No game to pause. The frontend's LockOverlay still covers the
-        // screen; nothing else to do.
-        state.paused_by_lock.store(false, Ordering::Relaxed);
-        return Ok(());
-    }
-
-    let paused_by_lock = state.paused_by_lock.load(Ordering::Relaxed);
-    match lock_effect(locked, state.game_process.is_paused(), paused_by_lock) {
-        LockEffect::Pause => {
-            state.game_process.pause()?;
-            state
-                .paused_by_lock
-                .store(state.game_process.is_paused(), Ordering::Relaxed);
-        }
-        LockEffect::Resume => {
-            state.paused_by_lock.store(false, Ordering::Relaxed);
-            resume_game(&state, "apply_lock")?;
-        }
-        LockEffect::Nothing => {
-            if !locked {
-                state.paused_by_lock.store(false, Ordering::Relaxed);
-            }
-        }
-    }
-    if locked {
-        state.shared.set_status(LauncherStatus::Overlay);
+    let effect = lock_game(
+        locked,
+        &state.shared,
+        &state.game_process,
+        &state.paused_by_lock,
+    )?;
+    if effect == LockEffect::Resume {
+        resume_game(&state, "apply_lock")?;
+    } else if locked && state.shared.status_snapshot() == LauncherStatus::Overlay {
         crate::window_utils::focus_launcher(&app_handle);
     }
     Ok(())
@@ -817,7 +877,7 @@ pub async fn _test_inspect_state(
 mod tests {
     use super::*;
     use crate::types::{sample_game, Launcher};
-    use std::sync::{Arc, Mutex};
+    use std::sync::Arc;
 
     // A lock sent while the page was still loading was acknowledged, but the
     // station stayed playable.
@@ -840,7 +900,7 @@ mod tests {
         *shared.locked.lock().unwrap() = true;
         *shared.only_game_id.lock().unwrap() = Some("tetris".into());
         *shared.locked_category_id.lock().unwrap() = Some("arcade".into());
-        game_process.pretend_running("tetris");
+        game_process.pretend_launched("tetris", Instant::now());
         assert_eq!(
             missed(),
             [
@@ -957,6 +1017,135 @@ mod tests {
         assert_eq!(lock_effect(false, true, false), LockEffect::Nothing);
         assert_eq!(lock_effect(false, false, true), LockEffect::Nothing);
         assert_eq!(lock_effect(false, false, false), LockEffect::Nothing);
+    }
+
+    /// A station, and a game that takes its time to start.
+    struct Station {
+        shared: Arc<SharedLauncherState>,
+        game_process: GameProcessManager,
+        paused_by_lock: Mutex<bool>,
+    }
+
+    impl Station {
+        fn new() -> Self {
+            let (tx, _rx) = std::sync::mpsc::channel();
+            let nowhere = std::env::temp_dir().join("sidelauncher-no-such-playtime.json");
+            let playtime = Arc::new(crate::playtime::PlaytimeStore::load(nowhere));
+            Self {
+                shared: SharedLauncherState::new(tx),
+                game_process: GameProcessManager::new(playtime),
+                paused_by_lock: Mutex::new(false),
+            }
+        }
+
+        fn lock(&self, locked: bool) {
+            self.shared.set_locked(locked);
+            self.page_hears_of_the_lock(locked);
+        }
+
+        fn page_hears_of_the_lock(&self, locked: bool) {
+            let effect = lock_game(
+                locked,
+                &self.shared,
+                &self.game_process,
+                &self.paused_by_lock,
+            );
+            // Not `resume_game`: it also looks for the game's window.
+            if effect.unwrap() == LockEffect::Resume {
+                self.shared.set_status(LauncherStatus::Playing);
+            }
+        }
+
+        /// The game has its process now. Whether it is frozen.
+        fn game_comes_up(&self) -> bool {
+            use std::os::unix::process::CommandExt;
+            let mut game = std::process::Command::new("sleep")
+                .arg("30")
+                .process_group(0)
+                .spawn()
+                .unwrap();
+            self.game_process.pretend_process(game.id());
+            let raise = freeze_started_game(&self.shared, &self.game_process, &self.paused_by_lock);
+            let proc_src = crate::proc::LinuxProcSource;
+            let frozen = crate::util::wait_until(
+                || crate::proc::read_state(&proc_src, game.id()) == Some('T'),
+                std::time::Duration::from_millis(500),
+            );
+            let _ = game.kill();
+            let _ = game.wait();
+            assert_eq!((raise, self.game_process.is_paused()), (frozen, frozen));
+            frozen
+        }
+    }
+
+    // The game came up over the lock screen and could be played, while the
+    // state topic said `locked: true`.
+    #[test]
+    fn a_lock_given_while_a_launch_is_prepared_freezes_the_game_once_it_is_up() {
+        let s = Station::new();
+        let asked_at = launch_moment(&s.shared).unwrap();
+        s.lock(true);
+        s.game_process.pretend_launched("tetris", asked_at);
+        s.shared.set_status(LauncherStatus::Playing);
+        assert!(s.game_comes_up());
+        assert_eq!(s.shared.status_snapshot(), LauncherStatus::Overlay);
+        assert!(*s.paused_by_lock.lock().unwrap(), "unlocking resumes it");
+    }
+
+    #[test]
+    fn a_lock_given_while_steam_starts_a_game_freezes_it_once_it_is_up() {
+        let s = Station::new();
+        s.game_process.pretend_launched("tetris", Instant::now());
+        s.shared.set_status(LauncherStatus::Playing);
+        s.lock(true);
+        assert!(s.game_comes_up());
+        assert!(*s.paused_by_lock.lock().unwrap(), "unlocking resumes it");
+    }
+
+    #[test]
+    fn a_lock_lifted_before_the_game_is_up_leaves_it_alone() {
+        let s = Station::new();
+        s.game_process.pretend_launched("tetris", Instant::now());
+        s.shared.set_status(LauncherStatus::Playing);
+        s.lock(true);
+        s.lock(false);
+        assert!(!s.game_comes_up());
+        assert_eq!(s.shared.status_snapshot(), LauncherStatus::Playing);
+    }
+
+    // Only the launcher's own screen is locked: over MQTT a game can be started
+    // for the guest, who then plays it.
+    #[test]
+    fn a_game_started_on_a_locked_station_is_played() {
+        let s = Station::new();
+        s.lock(true);
+        s.game_process.pretend_launched("tetris", Instant::now());
+        s.shared.set_status(LauncherStatus::Playing);
+        s.page_hears_of_the_lock(true);
+        assert!(!s.game_comes_up());
+        assert_eq!(s.shared.status_snapshot(), LauncherStatus::Playing);
+    }
+
+    // The page believes that the game waits behind its menu: the next press of
+    // Guide closed the menu instead of opening it.
+    #[test]
+    fn a_game_that_comes_up_behind_the_open_menu_is_frozen() {
+        let s = Station::new();
+        s.game_process.pretend_launched("tetris", Instant::now());
+        s.shared.set_status(LauncherStatus::Overlay);
+        assert!(s.game_comes_up());
+        assert!(!*s.paused_by_lock.lock().unwrap());
+    }
+
+    #[test]
+    fn a_locked_screen_starts_no_game() {
+        let s = Station::new();
+        assert!(launch_moment(&s.shared).is_ok());
+        s.lock(true);
+        assert!(matches!(
+            launch_moment(&s.shared),
+            Err(LauncherError::Cancelled)
+        ));
     }
 
     // UNIT-R-14b: normalise_locale must reject anything that could be a path.

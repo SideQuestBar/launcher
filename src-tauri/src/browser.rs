@@ -79,7 +79,7 @@ pub fn extract_url(payload: &[u8], parsed: &Option<serde_json::Value>) -> Option
 }
 
 fn set_lock(app: &tauri::AppHandle, shared: &SharedLauncherState, locked: bool) {
-    *lock_or_recover(&shared.locked) = locked;
+    shared.set_locked(locked);
     let _ = app.emit("lock_changed", LockChangedPayload { locked });
 }
 

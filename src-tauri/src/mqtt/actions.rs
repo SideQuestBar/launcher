@@ -291,11 +291,8 @@ pub(super) fn dispatch_action(
             publish_result(ok, &message);
         }
         "lock" | "lock_toggle" => {
-            let new_locked = {
-                let mut lock = lock_or_recover(&shared.locked);
-                *lock = !*lock;
-                *lock
-            };
+            let new_locked = !*lock_or_recover(&shared.locked);
+            shared.set_locked(new_locked);
             shared.trigger_publish();
             let _ = app_handle.emit("lock_changed", LockChangedPayload { locked: new_locked });
             publish_result(true, if new_locked { "locked" } else { "unlocked" });
@@ -314,10 +311,7 @@ pub(super) fn dispatch_action(
                 });
             match want {
                 Some(target) => {
-                    {
-                        let mut lock = lock_or_recover(&shared.locked);
-                        *lock = target;
-                    }
+                    shared.set_locked(target);
                     shared.trigger_publish();
                     let _ = app_handle.emit("lock_changed", LockChangedPayload { locked: target });
                     publish_result(true, if target { "locked" } else { "unlocked" });
@@ -411,6 +405,7 @@ pub(super) fn dispatch_action(
                         option,
                         launch_option: launch_option.clone(),
                         slot: None,
+                        asked_at: std::time::Instant::now(),
                     };
                     let launched = launch_with_status_rollback(shared, || {
                         crate::launch::start(app_handle, game_process, shared, runners, &request)

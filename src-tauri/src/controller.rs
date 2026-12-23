@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use crate::mqtt_state::SharedLauncherState;
 use crate::types::{ControllerConnectionPayload, ControllerInputPayload, LauncherStatus};
+use crate::util::lock_or_recover;
 use crate::AppState;
 use gilrs::ff::{BaseEffect, BaseEffectType, Effect, EffectBuilder, Repeat, Replay, Ticks};
 use gilrs::{Axis, Button, EventType, GamepadId, Gilrs, MappingSource};
@@ -443,7 +444,8 @@ pub fn spawn_controller_thread(
                             .try_state::<AppState>()
                             .is_some_and(|s| s.game_process.in_play());
                         let has_guide = gilrs.gamepad(event.id).button_code(Button::Mode).is_some();
-                        let (raise, action) = press(btn, has_guide, in_play);
+                        let locked = *lock_or_recover(&shared.locked);
+                        let (raise, action) = press(btn, has_guide, in_play, locked);
 
                         // Guide/Home button: always raise the launcher window directly in
                         // Rust so this path is independent of WebKit's background-tab
@@ -461,8 +463,10 @@ pub fn spawn_controller_thread(
                                         "{btn:?} pressed - running={running} paused={paused}"
                                     );
                                     if running && !paused {
-                                        let _ = s.game_process.pause();
+                                        // First, for a game that gets its process
+                                        // just now (`freeze_started_game`).
                                         shared.set_status(LauncherStatus::Overlay);
+                                        let _ = s.game_process.pause();
                                     }
                                     paused
                                 })
@@ -681,8 +685,15 @@ fn map_button(btn: Button) -> Option<&'static str> {
 /// Most games use Start, so during play it is the game's own. Only on a pad
 /// that has no Guide button is it the way to the in-game menu. The page still
 /// hears of it: somebody is playing.
-fn press(btn: Button, pad_has_guide: bool, in_play: bool) -> (bool, Option<&'static str>) {
+fn press(
+    btn: Button,
+    pad_has_guide: bool,
+    in_play: bool,
+    locked: bool,
+) -> (bool, Option<&'static str>) {
     match btn {
+        // The page ignores its input: nobody could resume the game.
+        _ if locked => (false, map_button(btn)),
         Button::Start if in_play && pad_has_guide => (false, Some("start")),
         Button::Start if in_play => (true, Some("home")),
         _ => (btn == Button::Mode, map_button(btn)),
@@ -789,20 +800,35 @@ mod tests {
     // behind the game, and the next press resumed a game nobody had paused.
     #[test]
     fn start_belongs_to_the_game_during_play() {
-        assert_eq!(press(Button::Start, true, true), (false, Some("start")));
-        assert_eq!(press(Button::Mode, true, true), (true, Some("home")));
+        assert_eq!(
+            press(Button::Start, true, true, false),
+            (false, Some("start"))
+        );
+        assert_eq!(press(Button::Mode, true, true, false), (true, Some("home")));
     }
 
     #[test]
     fn start_is_the_way_out_of_a_game_on_a_pad_without_a_guide_button() {
-        assert_eq!(press(Button::Start, false, true), (true, Some("home")));
+        assert_eq!(
+            press(Button::Start, false, true, false),
+            (true, Some("home"))
+        );
+    }
+
+    // The page ignores every press while it is locked: a game frozen by one
+    // could not be resumed on the station.
+    #[test]
+    fn guide_does_nothing_while_the_station_is_locked() {
+        assert!(!press(Button::Mode, true, true, true).0);
+        assert!(!press(Button::Start, false, true, true).0);
+        assert!(!press(Button::Mode, true, false, true).0);
     }
 
     #[test]
     fn start_opens_and_closes_the_menus_of_the_launcher() {
         for pad_has_guide in [true, false] {
             assert_eq!(
-                press(Button::Start, pad_has_guide, false),
+                press(Button::Start, pad_has_guide, false, false),
                 (false, Some("home"))
             );
         }

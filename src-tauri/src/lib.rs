@@ -58,7 +58,7 @@ use game_process::GameProcessManager;
 use playtime::PlaytimeStore;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use tauri::Manager;
 
 /// Which directory an asset scheme serves from.
@@ -407,8 +407,9 @@ pub struct AppState {
     pub shutdown: Arc<AtomicBool>,
     /// Set while the game is frozen *because of* the MQTT lock, as opposed
     /// to the in-game menu or idle prompt having paused it first. Unlocking
-    /// only resumes a pause the lock itself caused.
-    pub paused_by_lock: AtomicBool,
+    /// only resumes a pause the lock itself caused. Held while the game is
+    /// frozen or resumed for the lock or the menu.
+    pub paused_by_lock: Mutex<bool>,
     /// Destructive system actions (launcher restart, reboot, poweroff)
     /// behind the [`effects::ActionEffects`] trait - the single
     /// implementation shared by the MQTT dispatcher and the Settings-menu
@@ -779,7 +780,7 @@ pub fn run() {
                 vibration_enabled: Arc::clone(&vibration_enabled),
                 vibration_suppressed: Arc::clone(&vibration_suppressed),
                 shutdown: Arc::clone(&shutdown),
-                paused_by_lock: AtomicBool::new(false),
+                paused_by_lock: Mutex::new(false),
                 effects: Arc::clone(&effects),
                 remote,
                 system_updates,

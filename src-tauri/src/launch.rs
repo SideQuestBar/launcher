@@ -62,9 +62,13 @@ fn run(
     };
     let option = ready.get().map_or(request.option, |(now, _)| now.option);
     match &launched {
-        // Still the session of the first launch.
-        Ok(()) if again => {}
-        Ok(()) => crate::remote::on_launch(app, game_id, option),
+        Ok(()) => {
+            // `again`: still the session of the first launch.
+            if !again {
+                crate::remote::on_launch(app, game_id, option);
+            }
+            on_game_up(app);
+        }
         Err(e) => {
             crate::remote::on_launch_failed(app, game_id, option, e);
             if again {
@@ -96,6 +100,22 @@ fn up_to_date(request: &LaunchRequest, games: &[Game]) -> Result<LaunchRequest, 
         launch_option: launch_option.clone(),
         ..request.clone()
     })
+}
+
+/// To be called once the game's process is known, right after the launch or when
+/// Steam or an emulator has brought it up.
+pub fn on_game_up(app: &tauri::AppHandle) {
+    let Some(state) = app.try_state::<crate::AppState>() else {
+        return;
+    };
+    if crate::commands::freeze_started_game(
+        &state.shared,
+        &state.game_process,
+        &state.paused_by_lock,
+    ) {
+        log::info!("the game came up behind the lock or the in-game menu: frozen");
+        crate::window_utils::focus_launcher(app);
+    }
 }
 
 /// Starts a game again that was closed for it
@@ -151,6 +171,7 @@ mod tests {
             option,
             launch_option: games[0].launch_option(option).unwrap().clone(),
             slot: None,
+            asked_at: std::time::Instant::now(),
         }
     }
 

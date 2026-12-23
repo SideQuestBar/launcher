@@ -365,6 +365,26 @@ describe('App keyboard routing', () => {
   });
 });
 
+// The countdown went on underneath the lock screen and started the game.
+it('calls off the countdown of a launch when the station is locked', async () => {
+  const base = vi.mocked(invoke).getMockImplementation();
+  vi.mocked(invoke).mockImplementation(async (cmd: string, args?: unknown) => {
+    if (cmd === 'get_ui_config') return { ...DEFAULT_UI_CONFIG, launchDelaySecs: 0.3 };
+    return base?.(cmd, args as never);
+  });
+  await boot();
+  await waitFor(() => expect(handlers.has('lock_changed')).toBe(true));
+
+  window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+  expect(appState().launchingGame?.id).toBe('celeste');
+  handlers.get('lock_changed')?.({ payload: { locked: true } });
+  await new Promise((resolve) => setTimeout(resolve, 600));
+
+  expect(appState().launchingGame).toBeNull();
+  expect(invoke).toHaveBeenCalledWith('cancel_pre_launching');
+  expect(invoke).not.toHaveBeenCalledWith('launch_game', expect.anything());
+});
+
 // A Home Assistant automation on "station is online" sends these while the
 // artwork is still loading.
 it('hears of a lock, the restrictions and a running game from before it was listening', async () => {

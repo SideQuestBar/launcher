@@ -765,6 +765,12 @@ impl GameProcessManager {
 
         std::thread::spawn(move || {
             let proc_src = crate::proc::LinuxProcSource;
+            let watch = |pid: Option<u32>| {
+                let before = std::mem::replace(&mut *lock_or_recover(&watched_arc), pid);
+                if before.is_none() && pid.is_some() {
+                    crate::launch::on_game_up(&app_handle);
+                }
+            };
             let manifest_path = crate::steam::find_appmanifest(app_id);
             if manifest_path.is_none() {
                 log::warn!(
@@ -789,9 +795,7 @@ impl GameProcessManager {
                 }
                 let pids = crate::proc::find_processes_by_cmdline(&proc_src, &needle);
                 if !pids.is_empty() {
-                    if let Ok(mut watched) = watched_arc.lock() {
-                        *watched = Some(pids[0]);
-                    }
+                    watch(Some(pids[0]));
                     detected_via = Some("cmdline");
                     log::info!(
                         "Steam game '{}' discovered via cmdline scan: {} pid(s) ({:?})",
@@ -855,9 +859,7 @@ impl GameProcessManager {
                     // Keep `watched_pid` pointing at a live AppId-matching
                     // process so pause/resume (which target a single PID)
                     // continue to work as long as something is alive.
-                    if let Ok(mut watched) = watched_arc.lock() {
-                        *watched = pids.first().copied();
-                    }
+                    watch(pids.first().copied());
 
                     // PID-only exit signal. The ACF `StateAppRunning` bit
                     // is consulted only for *discovery*: relying on it for
@@ -1048,6 +1050,7 @@ impl GameProcessManager {
             if let Some(pid) = emu_pid {
                 log::info!("Emulator process found for '{}': pid={}", gid, pid);
                 *lock_or_recover(&watched_arc) = Some(pid);
+                crate::launch::on_game_up(&app_handle);
                 while crate::proc::process_exists(&proc_src, pid) {
                     std::thread::sleep(std::time::Duration::from_secs(1));
                 }
@@ -1312,6 +1315,7 @@ mod tests {
                 option: Some(3),
                 launch_option: game.launch_options.remove(0),
                 slot: Some(2),
+                asked_at: Instant::now(),
             },
             restart,
         }
