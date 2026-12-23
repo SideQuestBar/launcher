@@ -988,12 +988,15 @@ impl Worker {
         let mut result = None;
         let (library, paths) = (Arc::clone(&self.library), &self.paths);
         (self.packages_idle)(&mut || {
-            let _hold = library.hold();
+            let hold = library.hold();
             let applied = apply::apply_pending(paths);
             if applied.waiting {
                 return;
             }
             library.set_deployment(applied.applied.as_ref().map(deployment));
+            drop(hold);
+            // Before a launch that waits for this looks its game up.
+            library.reload();
             result = Some(applied);
         });
         let Some(result) = result else {
@@ -1016,7 +1019,6 @@ impl Worker {
         self.incidents.set_revision(revision.clone());
         self.report.applied_revision = revision;
         self.applied = result.applied;
-        self.library.reload();
         self.report.games = game_statuses(&self.library.snapshot().report, self.applied.as_ref());
         true
     }
@@ -1419,6 +1421,30 @@ mod tests {
         assert!(worker.report.games[0].managed);
 
         assert!(!worker.apply_staged(), "nothing left to apply");
+    }
+
+    // Such a launch goes on, by the library, as soon as the packages are free.
+    #[test]
+    fn a_launch_that_waited_for_an_update_finds_it_in_the_library() {
+        use sync::tests::{paths, FakeSource};
+        let dir = tempfile::TempDir::new().unwrap();
+        let p = paths(&dir);
+        let manifest: &[u8] = b"title: Celeste\ndeveloper: D\nplayers: 1\nreleaseDate: 2018\n\
+            launchers:\n  - type: steam\n    appId: 504230\n";
+        let src = FakeSource::new("r1", &[("celeste", &[("manifest.yaml", manifest, 0o644)])]);
+        sync::sync(&src, &p, None, &mut |_, _| {}).unwrap();
+
+        let library = LibraryStore::load(&p.games, vec![], None);
+        let mut worker = idle_worker(p, Arc::clone(&library), Arc::default());
+        let games = Arc::new(Mutex::new(None));
+        let then = Arc::clone(&games);
+        worker.packages_idle = Box::new(move |change| {
+            change();
+            *then.lock().unwrap() = Some(library.snapshot().games.len());
+            true
+        });
+        assert!(worker.apply_staged());
+        assert_eq!(*games.lock().unwrap(), Some(1));
     }
 
     #[test]
