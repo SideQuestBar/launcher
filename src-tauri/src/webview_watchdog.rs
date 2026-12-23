@@ -18,10 +18,11 @@
 //! Either one restarts the launcher, the same way MQTT `cmd/restart` does,
 //! and logs an error (reported to the platform as a launcher incident) with
 //! what is known about the page's last minutes (`webview_report.rs`).
-//! Nothing happens while a game is launched or runs, or a `cmd/open_url` page
+//! Nothing happens while a game is launched or played, or a `cmd/open_url` page
 //! is open: the launcher is behind another window then, where WebKit may slow
-//! its timers, and a restart would lose track of the game. A termination seen
-//! meanwhile is acted on as soon as the game is over.
+//! its timers, and a restart closes the game. A termination seen meanwhile is
+//! acted on once the game is over or the launcher is back in front of it: the
+//! in-game menu, the idle prompt and the way out of a lock are all in the page.
 //!
 //! A third restart is preventive and not an error: some NVIDIA drivers leave
 //! a file open in the web process for many of the frames it draws
@@ -35,6 +36,7 @@
 //! files.
 
 use crate::remote::incidents::{self, Details};
+use crate::types::LauncherStatus;
 use crate::util::lock_or_recover;
 use crate::webview_report::{self, Recorder};
 use crate::AppState;
@@ -152,6 +154,13 @@ fn stalled_for(now: Instant, since: Instant, last_beat: Option<Instant>) -> Opti
     (silent > limit).then_some(silent)
 }
 
+/// Whether another window is in front of the launcher. During a game it is the
+/// game's, except while the game is frozen behind the in-game menu, the idle
+/// prompt or a lock: without the page nobody gets out of those.
+fn behind_another_window(game: bool, status: &LauncherStatus, web_page: bool) -> bool {
+    web_page || (game && *status != LauncherStatus::Overlay)
+}
+
 /// Whether to replace a web process that has leaked too many files now.
 fn should_refresh(open_files: Option<u32>, on_screen: Option<&str>) -> bool {
     open_files.is_some_and(|n| n >= TOO_MANY_FILES)
@@ -236,12 +245,15 @@ fn run(app: tauri::AppHandle, health: Arc<WebviewHealth>, shutdown: Arc<AtomicBo
         let held_up = now.duration_since(last_tick) > TICK * 3;
         last_tick = now;
 
-        let behind_another_window = app
-            .try_state::<AppState>()
-            .is_some_and(|s| s.game_process.is_running_or_launching())
-            || crate::browser::pid().is_some();
-        recorder.tick(now, behind_another_window);
-        if held_up || behind_another_window {
+        let behind = app.try_state::<AppState>().is_some_and(|s| {
+            behind_another_window(
+                s.game_process.is_running_or_launching(),
+                &s.shared.status_snapshot(),
+                crate::browser::pid().is_some(),
+            )
+        });
+        recorder.tick(now, behind);
+        if held_up || behind {
             since = now;
             continue;
         }
@@ -320,12 +332,13 @@ fn run(app: tauri::AppHandle, health: Arc<WebviewHealth>, shutdown: Arc<AtomicBo
     }
 }
 
-/// Whether a restart nobody asked for would undo nothing: a launcher that is
-/// locked would come back unlocked, and a new version that is being downloaded
-/// or installed would be cut off.
+/// Whether a restart nobody asked for would undo nothing: a game would be
+/// closed, a launcher that is locked would come back unlocked, and a new
+/// version that is being downloaded or installed would be cut off.
 fn can_restart_unnoticed(app: &tauri::AppHandle) -> bool {
     app.try_state::<AppState>().is_some_and(|s| {
-        !*lock_or_recover(&s.shared.locked)
+        !s.game_process.is_running_or_launching()
+            && !*lock_or_recover(&s.shared.locked)
             && s.launcher_updates.report().activity == crate::updater::Activity::Idle
     })
 }
@@ -400,6 +413,19 @@ mod tests {
             stalled_for(now, since, Some(now - secs(1800))),
             Some(secs(91))
         );
+    }
+
+    // A page that had died during the game was left alone until its end, which
+    // never came: Guide froze the game behind a dead picture.
+    #[test]
+    fn the_page_has_to_respond_while_a_game_waits_behind_it() {
+        use LauncherStatus::{Exiting, Launching, Menu, Overlay, Playing};
+        for status in [Launching, Playing, Exiting] {
+            assert!(behind_another_window(true, &status, false), "{status:?}");
+        }
+        assert!(!behind_another_window(true, &Overlay, false));
+        assert!(!behind_another_window(false, &Menu, false));
+        assert!(behind_another_window(false, &Menu, true));
     }
 
     #[test]
