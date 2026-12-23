@@ -535,10 +535,14 @@ function validateLaunchOption(
       );
   }
 
+  const restartable = opt.restartable;
+  if (restartable !== undefined && restartable !== null && typeof restartable !== 'boolean')
+    warnings.push(`${where}.restartable must be true or false - ignored`);
+
   if (type === PERSONAL_SAVE_TYPE) {
+    const used = ['type', 'id', 'label', 'description', 'leaderboard', 'signIn', 'restartable'];
     for (const key of Object.keys(opt)) {
-      if (!['type', 'id', 'label', 'description', 'leaderboard', 'signIn'].includes(key))
-        warnings.push(`${where}: '${key}' is not used by type '${type}'`);
+      if (!used.includes(key)) warnings.push(`${where}: '${key}' is not used by type '${type}'`);
     }
     return;
   }
@@ -559,6 +563,7 @@ function validateLaunchOption(
     'keepProgress',
     'leaderboard',
     'signIn',
+    'restartable',
     ...spec.required,
     ...spec.optional,
   ]);

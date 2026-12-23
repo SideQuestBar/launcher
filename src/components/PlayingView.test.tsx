@@ -34,6 +34,7 @@ const game: Game = {
 };
 
 const allVisible: PlayingMenuVisibility = {
+  showRestart: false,
   showSettings: true,
   showHelp: true,
   showAboutGame: true,
@@ -74,10 +75,18 @@ describe('buildMenuItems', () => {
 
   it('drops the config-gated entries when flags are off', () => {
     expect(
-      buildMenuItems({ showSettings: false, showHelp: false, showAboutGame: false }).map(
-        (i) => i.id,
-      ),
+      buildMenuItems({
+        showRestart: false,
+        showSettings: false,
+        showHelp: false,
+        showAboutGame: false,
+      }).map((i) => i.id),
     ).toEqual(['resume', 'exit']);
+  });
+
+  it('offers a restart right after Resume for a restartable launch option', () => {
+    const ids = buildMenuItems({ ...allVisible, showRestart: true }).map((i) => i.id);
+    expect(ids).toEqual(['resume', 'restart', 'settings', 'help', 'about', 'exit']);
   });
 });
 

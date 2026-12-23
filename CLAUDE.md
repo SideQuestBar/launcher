@@ -114,6 +114,7 @@ The two automated layers are Rust (`cargo test`) and the Vitest frontend suite (
 | `types.rs` | Rust structs and Tauri event payload types |
 | `game_process/mod.rs` | `GameProcessManager`: start/stop/pause/resume + signal helpers |
 | `game_process/launchers.rs` | Per-variant launch routines (Steam, Executable, Proton, PCSX2, DuckStation) |
+| `launch.rs` | Starting a game: `start`, shared by `launch_game` and MQTT, and `restart` for a `restartable` launch option (in-game menu → `restart_game`). `GameProcessManager` remembers the running game's `LaunchRequest`; `restart()` closes the game and the thread that watched it launches it again (`after_session`) once its saves are put away and none of its processes is left. `restarting` keeps other launches and package changes out in between; `stop()` calls a restart off. `game_stopped` says `restarting`, then `game_started` or `game_restart_failed` follows |
 | `proc.rs` | `/proc` scanning (PID lookup by cmdline, process tree walks) |
 | `steam.rs` | Steam appmanifest discovery |
 | `playtime.rs` | Per-game lifetime totals, persisted JSON, atomic + fsynced writes |

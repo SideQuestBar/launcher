@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 /**
- * Game-session lifecycle: `game_started` and `game_stopped` Tauri listeners.
+ * Game-session lifecycle: `game_started`, `game_stopped` and
+ * `game_restart_failed` Tauri listeners.
  *
  * On `game_started` this hook just records the timestamp (used by the idle
  * prompt's post-launch grace) and flips the store's `gameRunning` /
@@ -12,6 +13,9 @@
  * was auto-closed by the idle prompt) or bumps `lastInputAt` so the
  * screensaver doesn't pounce on the user's next keypress.
  *
+ * A game closed to be started again (`restarting`) goes from the closing
+ * screen to the launching one instead of back to the carousel.
+ *
  * The cleanup invariants are spread across many signals so the hook
  * accepts them all as setters; that's intentional. Centralising the
  * clear-everything-on-stop behaviour here makes it easier to reason about
@@ -20,7 +24,13 @@
 import { listen } from '@tauri-apps/api/event';
 import { log } from '../lib/log';
 import { canShowSlideshow, type LauncherActions, type LauncherState } from '../store';
-import type { GameStartedPayload, GameStoppedPayload, PlayingSubView } from '../types';
+import type {
+  GameRestartFailedPayload,
+  GameStartedPayload,
+  GameStoppedPayload,
+  LauncherError,
+  PlayingSubView,
+} from '../types';
 
 export interface UseGameLifecycleArgs {
   state: LauncherState;
@@ -29,6 +39,8 @@ export interface UseGameLifecycleArgs {
   // ---- session-scoped signal setters cleared on stop ----
   /** Records the monotonic (`performance.now()`) launch instant. */
   setGameStartedAt: (t: number) => void;
+  /** Whether the in-game menu offers to restart the running game. */
+  setRestartable: (v: boolean) => void;
   setPlayingSubView: (v: PlayingSubView) => void;
   setCloseConfirmActive: (v: boolean) => void;
   setInGameIdlePromptActive: (v: boolean) => void;
@@ -62,17 +74,19 @@ export interface UseGameLifecycleArgs {
    * actually stopped.
    */
   clearCloseTimeout: () => void;
+  /** Leave the launching screen: the game that was being restarted didn't start. */
+  onLaunchFailed: (error: LauncherError) => void;
 }
 
 /**
- * Registers both `game_started` and `game_stopped` listeners and returns a
- * cleanup that unregisters them.
+ * Registers the listeners and returns a cleanup that unregisters them.
  */
 export async function useGameLifecycle(args: UseGameLifecycleArgs): Promise<() => void> {
   const {
     state,
     actions,
     setGameStartedAt,
+    setRestartable,
     setPlayingSubView,
     setCloseConfirmActive,
     setInGameIdlePromptActive,
@@ -84,11 +98,13 @@ export async function useGameLifecycle(args: UseGameLifecycleArgs): Promise<() =
     bumpLastInput,
     refetchPlaytimes,
     clearCloseTimeout,
+    onLaunchFailed,
   } = args;
 
   const unlistenStarted = await listen<GameStartedPayload>('game_started', ({ payload }) => {
     actions.setLaunching(false);
     actions.setGameRunning(true, payload.gameId);
+    setRestartable(payload.restartable);
     // Start the post-launch grace clock - the in-game idle prompt is
     // suppressed until `postLaunchGraceSecs` have elapsed. Monotonic
     // (`performance.now()`), like every other elapsed-time measurement in
@@ -98,7 +114,12 @@ export async function useGameLifecycle(args: UseGameLifecycleArgs): Promise<() =
   });
 
   const unlistenStopped = await listen<GameStoppedPayload>('game_stopped', ({ payload }) => {
-    actions.setGameRunning(false);
+    // Before anything else goes: without a game running, launching or closing
+    // the carousel would show for a moment. The game's id stays, for its name
+    // on the launching screen.
+    if (payload.restarting) actions.setLaunching(true);
+    actions.setGameRunning(false, payload.restarting ? payload.gameId : null);
+    setRestartable(false);
     actions.setIngameMenuActive(false);
     setPlayingSubView(null);
     setCloseConfirmActive(false);
@@ -111,7 +132,7 @@ export async function useGameLifecycle(args: UseGameLifecycleArgs): Promise<() =
     // forward into a subsequent session before `game_started` re-arms it.
     setGameStartedAt(0);
     // Switch back to the main carousel so the user can pick the next one.
-    if (state.view === 'playing') actions.setView('main');
+    if (state.view === 'playing' && !payload.restarting) actions.setView('main');
 
     const wasClosedByIdle = closedByIdle();
     setClosedByIdle(false);
@@ -136,8 +157,17 @@ export async function useGameLifecycle(args: UseGameLifecycleArgs): Promise<() =
     }
   });
 
+  const unlistenRestartFailed = await listen<GameRestartFailedPayload>(
+    'game_restart_failed',
+    ({ payload }) => {
+      actions.setGameRunning(false);
+      onLaunchFailed(payload.error);
+    },
+  );
+
   return () => {
     unlistenStarted();
     unlistenStopped();
+    unlistenRestartFailed();
   };
 }

@@ -223,6 +223,7 @@ Every entry has these common fields plus the fields of its `type`:
 | `keepProgress` | `true` or `false` | no | With `preset`: keeps the progress as the game's **common save** of that preset, for the next player on every cabinet. Default `false`. See [New game, shared game, presets](#new-game-shared-game-presets). |
 | `leaderboard` | text (id) | no | A SideQuest leaderboard shown next to this option. See [Leaderboards](#leaderboards). |
 | `signIn` | `required`, `suggested` or `optional` | no | Whether a guest is asked to sign in before playing. Defaults to `suggested` with a `leaderboard`, `optional` otherwise. See [Asking players to sign in](#asking-players-to-sign-in). |
+| `restartable` | `true` or `false` | no | The in-game menu has a **Restart game** entry. Default `false`. See [Restarting](#restarting). |
 
 The *n*-th entry (counting from 1) uses `launch/<n>.jpg` as its picture.
 
@@ -255,6 +256,32 @@ starts the option:
 The game starts on its own as soon as the player has signed in. A signed-in player is never asked,
 and on a cabinet without player sign-in the key is ignored: everyone plays. A launch requested over
 MQTT doesn't ask either. A value the launcher doesn't know is ignored with a warning.
+
+### Restarting
+
+For a challenge or a short run, where a player who messed up wants to try again right away:
+
+```yaml
+launchers:
+  - type: executable
+    path: run-challenge.sh
+    args: ["alcatraz"]
+    label: Alcatraz
+    restartable: true
+```
+
+While a game started with such an option runs, the in-game menu (**Guide** button) has a **Restart
+game** entry right below *Resume game*. It closes the game and starts it again exactly the way it
+was started: the same option and, for a `personal-save` option, the same memory card. There is no
+confirmation.
+
+- The game is closed like with *Exit game*: what it hasn't saved is lost. It starts again once
+  nothing of it is running any more, usually within a few seconds.
+- Progress goes through the same steps as when a player closes the game and picks the option again:
+  a `preset`, `memoryCards` or `save: new` start is fresh again, a player's own save continues from
+  what the game last saved.
+- Every try is a session of its own in the statistics of the SideQuest platform.
+- Any value but `true` or `false` is ignored with a warning.
 
 ### `type: executable` - a native Linux binary or script
 
@@ -301,7 +328,7 @@ Steam must be installed and logged in on the cabinet; the game must be installed
 
 ### `type: personal-save` - the player's own memory cards
 
-Only `label`, `description` and `leaderboard` (the first option's when unset). Starts the game exactly like its **first** `pcsx2` /
+Only the common fields `id`, `label`, `description`, `leaderboard` (the first option's when unset), `signIn` and `restartable`. Starts the game exactly like its **first** `pcsx2` /
 `duckstation` option (same disc and arguments, never that option's preset), but on one of
 the signed-in player's own memory cards. See [Memory cards](#memory-cards).
 

@@ -157,6 +157,10 @@ struct LaunchOptionManifest {
     /// `required`, `suggested` or `optional`; anything else only costs the choice.
     #[serde(default, rename = "signIn")]
     sign_in: Option<serde_norway::Value>,
+    /// The player can restart it from the in-game menu. Any YAML value, so a
+    /// malformed one only costs the choice.
+    #[serde(default)]
+    restartable: Option<serde_norway::Value>,
     #[serde(flatten)]
     launcher: serde_norway::Mapping,
 }
@@ -297,6 +301,7 @@ pub fn load_game(dir: &Path) -> Result<LoadedGame, String> {
         let option_id = launch_option_id(opt.id.take(), n, &mut option_ids, &mut warnings);
         let leaderboard = leaderboard_id(opt.leaderboard.take(), n, &mut warnings);
         let sign_in = sign_in_choice(opt.sign_in.take(), n, &mut warnings);
+        let restartable = flag(opt.restartable.take(), "restartable", n, &mut warnings);
         let image_url = launch_images
             .get(&(n as u32))
             .map(|name| asset_url(dir, &id, &format!("launch/{name}")));
@@ -319,6 +324,7 @@ pub fn load_game(dir: &Path) -> Result<LoadedGame, String> {
                 leaderboard,
                 // Set once the leaderboard it may borrow is known.
                 sign_in: SignIn::Optional,
+                restartable,
                 // Placeholder until the emulator option is known.
                 launcher: Launcher::Steam {
                     app_id: 0,
@@ -327,7 +333,7 @@ pub fn load_game(dir: &Path) -> Result<LoadedGame, String> {
             });
             continue;
         }
-        let keep_progress = keep_progress(opt.keep_progress, n, &mut warnings);
+        let keep_progress = flag(opt.keep_progress, "keepProgress", n, &mut warnings);
         let save = save_start(opt.save, opt.preset, keep_progress, dir, n, &mut warnings)
             .map_err(|e| format!("'{id}': launchers[{n}]: {e}"))?;
         let launcher = Launcher::deserialize(serde_norway::Value::Mapping(opt.launcher))
@@ -342,6 +348,7 @@ pub fn load_game(dir: &Path) -> Result<LoadedGame, String> {
             save,
             sign_in: resolve_sign_in(sign_in, leaderboard.is_some(), n, &mut warnings),
             leaderboard,
+            restartable,
             launcher: resolve_launcher_paths(launcher, dir)
                 .map_err(|e| format!("'{id}': launchers[{n}]: {e}"))?,
         });
@@ -478,14 +485,14 @@ pub fn load_game(dir: &Path) -> Result<LoadedGame, String> {
     Ok(LoadedGame { game, warnings })
 }
 
-/// `keepProgress`: `true` or `false`; anything else is ignored.
-fn keep_progress(raw: Option<serde_norway::Value>, n: usize, warnings: &mut Vec<String>) -> bool {
+/// A launch option's `true` or `false` field `key`; anything else is ignored.
+fn flag(raw: Option<serde_norway::Value>, key: &str, n: usize, warnings: &mut Vec<String>) -> bool {
     match raw {
         None | Some(serde_norway::Value::Null) => false,
         Some(serde_norway::Value::Bool(keep)) => keep,
         Some(_) => {
             warnings.push(format!(
-                "launchers[{n}]: `keepProgress` must be true or false - ignored"
+                "launchers[{n}]: `{key}` must be true or false - ignored"
             ));
             false
         }
@@ -1944,6 +1951,29 @@ launchers:
         assert!(text.contains("launchers[3]: `leaderboard`"), "{text}");
         let v = serde_json::to_value(&opts[0]).unwrap();
         assert_eq!(v["leaderboard"], "3f2b8c1e-0d4a-4b7e-9f00-123456789abc");
+    }
+
+    #[test]
+    fn only_options_that_say_so_can_be_restarted() {
+        let root = TempDir::new().unwrap();
+        let yaml = format!(
+            "{PS2}  - type: pcsx2\n    isoPath: ico.iso\n    restartable: true\n\
+             \x20 - type: pcsx2\n    isoPath: ico.iso\n    restartable: often\n\
+             \x20 - type: personal-save\n    restartable: true\n"
+        );
+        let loaded = load_game(&package(&root, "ico", &yaml)).unwrap();
+        let restartable: Vec<bool> = loaded
+            .game
+            .launch_options
+            .iter()
+            .map(|o| o.restartable)
+            .collect();
+        assert_eq!(restartable, [true, false, true]);
+        let text = loaded.warnings.join("\n");
+        assert!(
+            text.contains("launchers[2]: `restartable` must be true or false"),
+            "{text}"
+        );
     }
 
     #[test]

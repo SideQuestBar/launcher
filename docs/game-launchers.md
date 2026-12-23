@@ -240,7 +240,7 @@ launch()
   ↓ emit game_started
   ↓ monitor process via child.wait()
   ↓ process exits
-  ↓ emit game_stopped { exitCode }
+  ↓ emit game_stopped { exitCode, restarting }
   ↓ 200ms delay
   ↓ focus_launcher()
 ```

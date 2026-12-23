@@ -30,7 +30,11 @@ import LockOverlay from './components/LockOverlay';
 import MediaOverlay from './components/MediaOverlay';
 import PlayerBadge from './components/PlayerBadge';
 import PlayerNotice from './components/PlayerNotice';
-import PlayingView, { buildMenuItems, type PlayingMenuItem } from './components/PlayingView';
+import PlayingView, {
+  buildMenuItems,
+  type PlayingMenuItem,
+  type PlayingMenuVisibility,
+} from './components/PlayingView';
 import SettingsMenu from './components/SettingsMenu';
 import TopNotch from './components/TopNotch';
 import { useControllerCount } from './hooks/useControllerCount';
@@ -188,6 +192,8 @@ function LauncherApp() {
   // `postLaunchGraceSecs` after this so loading screens don't trip the
   // auto-close; `usePlaytime` measures the live session from it.
   const [gameStartedAt, setGameStartedAt] = createSignal(0);
+  // The running game was started with a `restartable` launch option.
+  const [restartable, setRestartable] = createSignal(false);
   // In-game menu state (lives inside the `playing` view). Whether the menu
   // is up is `state.ingameMenuActive` - the single source of truth, in the
   // store, shared with the dispatcher and the backend-driven lifecycle.
@@ -218,12 +224,15 @@ function LauncherApp() {
     return 'launching';
   });
 
+  const playingMenuVisibility = createMemo<PlayingMenuVisibility>(() => ({
+    showRestart: restartable(),
+    showSettings: state.uiConfig.inGameMenu.showSettings,
+    showHelp: state.uiConfig.inGameMenu.showHelp,
+    showAboutGame: state.uiConfig.inGameMenu.showAboutGame,
+  }));
+
   const playingMenuItems = createMemo<PlayingMenuItem[]>(() =>
-    buildMenuItems({
-      showSettings: state.uiConfig.inGameMenu.showSettings,
-      showHelp: state.uiConfig.inGameMenu.showHelp,
-      showAboutGame: state.uiConfig.inGameMenu.showAboutGame,
-    }),
+    buildMenuItems(playingMenuVisibility()),
   );
 
   const { sessionPlaytimeSecs, totalPlaytimeSecs } = usePlaytime({
@@ -671,6 +680,7 @@ function LauncherApp() {
           state,
           actions,
           setGameStartedAt,
+          setRestartable,
           setPlayingSubView,
           setCloseConfirmActive,
           setInGameIdlePromptActive,
@@ -681,12 +691,8 @@ function LauncherApp() {
           setClosedByIdle,
           bumpLastInput: () => setLastInputAt(performance.now()),
           refetchPlaytimes,
-          clearCloseTimeout: () => {
-            if (closeTimeout !== null) {
-              clearTimeout(closeTimeout);
-              closeTimeout = null;
-            }
-          },
+          clearCloseTimeout,
+          onLaunchFailed: launchFailed,
         }),
       );
 
@@ -758,25 +764,48 @@ function LauncherApp() {
     setIdlePromptOpenedOverMenu(false);
   }
 
-  function doCloseGame() {
+  function clearCloseTimeout() {
+    if (closeTimeout === null) return;
+    clearTimeout(closeTimeout);
+    closeTimeout = null;
+  }
+
+  /** Shows the closing screen until `game_stopped`, with `stop_game` as the way out. */
+  function showClosing() {
     actions.setIngameMenuActive(false);
     setPlayingSubView(null);
     setClosingGame(true);
     // A timer left over from an earlier call would fire `stop_game` up to
     // 30 s later, by which time it could be killing the *next* game.
-    if (closeTimeout !== null) clearTimeout(closeTimeout);
+    clearCloseTimeout();
     closeTimeout = setTimeout(() => {
       closeTimeout = null;
       invoke('stop_game').catch((err) => logError('stop_game (force close) failed', err));
     }, FORCE_CLOSE_TIMEOUT_MS);
+  }
+
+  function doCloseGame() {
+    showClosing();
     invoke('close_ingame_menu', { leaveGame: true }).catch((err) =>
       logError('close_ingame_menu (leave game) failed', err),
     );
   }
 
+  /** Close the running game and start it again the way it was started. */
+  function restartGame() {
+    showClosing();
+    invoke('restart_game').catch((err) => {
+      logError('restart_game failed', err);
+      // The game is still there, paused: back to its menu.
+      clearCloseTimeout();
+      setClosingGame(false);
+      if (state.gameRunning) actions.setIngameMenuActive(true);
+    });
+  }
+
   /**
    * Handle a selection from the consolidated in-game menu. Items: Resume
-   * game, Settings, Help, About game (each individually toggle-able via
+   * game, Restart game (a `restartable` launch option), Settings, Help, About game (each individually toggle-able via
    * config), Exit game. Launcher-wide concerns (Restart launcher, Restart
    * PC, Shutdown PC) are intentionally NOT exposed here - they live in the
    * main Settings menu instead.
@@ -788,6 +817,9 @@ function LauncherApp() {
         // `returnToGame` clears `ingameMenuActive` (the single source of
         // truth for "the in-game menu is up").
         returnToGame();
+        break;
+      case 'restart':
+        restartGame();
         break;
       case 'settings':
         // From the in-game menu, "Settings" should land directly on the
@@ -831,13 +863,15 @@ function LauncherApp() {
   }
 
   function doLaunch(gameId: string, option: number, slot: number | null) {
-    invoke('launch_game', { id: gameId, option, slot }).catch((err: LauncherError) => {
-      logError('launch_game failed', err);
-      // No game_started will come: leave the launching screen.
-      actions.setLaunching(false);
-      actions.setView('main');
-      if (err?.kind === 'savesUnavailable') showPlayerNotice(actions, t('player.savesUnavailable'));
-    });
+    invoke('launch_game', { id: gameId, option, slot }).catch(launchFailed);
+  }
+
+  /** No game_started will come: leave the launching screen. */
+  function launchFailed(err: LauncherError) {
+    logError('launching the game failed', err);
+    actions.setLaunching(false);
+    actions.setView('main');
+    if (err?.kind === 'savesUnavailable') showPlayerNotice(actions, t('player.savesUnavailable'));
   }
 
   /** Label of the option a multi-option game is launching with, else null. */
@@ -960,11 +994,7 @@ function LauncherApp() {
           subView={playingSubView()}
           helpHtml={perGameHelpHtml()}
           generalHelpHtml={generalHelpHtml()}
-          menuVisibility={{
-            showSettings: state.uiConfig.inGameMenu.showSettings,
-            showHelp: state.uiConfig.inGameMenu.showHelp,
-            showAboutGame: state.uiConfig.inGameMenu.showAboutGame,
-          }}
+          menuVisibility={playingMenuVisibility()}
           onMenuItemClicked={handlePlayingMenuItem}
           onBackFromSubView={() => setPlayingSubView(null)}
         />

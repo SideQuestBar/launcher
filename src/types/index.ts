@@ -44,6 +44,8 @@ export type LaunchOption = Launcher & {
   leaderboard?: string | null;
   /** Whether a guest is asked to sign in first (`signIn`); absent = `optional`. */
   signIn?: SignInChoice;
+  /** The in-game menu offers to restart it (`restartable`). */
+  restartable?: boolean;
 };
 
 /** `SignIn` in `src-tauri/src/types.rs`. */
@@ -270,11 +272,20 @@ export interface ControllerConnectionPayload {
 
 export interface GameStartedPayload {
   gameId: string;
+  /** `restartable` of the launch option it was started with. */
+  restartable: boolean;
 }
 
 export interface GameStoppedPayload {
   gameId: string;
   exitCode: number | null;
+  /** Closed to be started again: `game_started` or `game_restart_failed` follows. */
+  restarting: boolean;
+}
+
+export interface GameRestartFailedPayload {
+  gameId: string;
+  error: LauncherError;
 }
 
 export type LauncherView =

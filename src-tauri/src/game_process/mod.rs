@@ -16,7 +16,7 @@
 mod launchers;
 
 use crate::playtime::PlaytimeStore;
-use crate::types::LauncherError;
+use crate::types::{LaunchOption, LauncherError};
 use crate::util::lock_or_recover;
 use std::{
     process::Child,
@@ -26,6 +26,30 @@ use std::{
     },
     time::Instant,
 };
+
+/// Everything a launch was asked with, enough to start the game again the
+/// same way ([`GameProcessManager::restart`]).
+#[derive(Debug, Clone)]
+pub struct LaunchRequest {
+    pub game_id: String,
+    /// 0-based; the first option when `None`.
+    pub option: Option<usize>,
+    /// The option itself, not looked up again for a restart: the library may
+    /// have been reloaded while the game was running.
+    pub launch_option: LaunchOption,
+    /// The signed-in player's memory card of a personal-save option.
+    pub slot: Option<u8>,
+}
+
+/// The launch of the running game.
+#[derive(Debug)]
+pub(super) struct SessionLaunch {
+    pub(super) request: LaunchRequest,
+    /// Closed to be started again. Under the same lock as the launch, which
+    /// the end of the session takes: a restart asked for just as the game
+    /// quits by itself can't be left behind for the next game.
+    pub(super) restart: bool,
+}
 
 pub struct GameProcessManager {
     pub(super) current_process: Arc<Mutex<Option<Child>>>,
@@ -67,6 +91,12 @@ pub struct GameProcessManager {
     pub(super) session_credited_secs: Arc<Mutex<u64>>,
     /// Persistent per-game playtime totals.
     pub(super) playtime: Arc<PlaytimeStore>,
+    /// How the running game was started. `None` when no game is running.
+    pub(super) session_launch: Arc<Mutex<Option<SessionLaunch>>>,
+    /// Set from the end of a session that is being restarted until the game
+    /// is up again (or failed to start): no other launch and no package
+    /// change gets in between.
+    pub(super) restarting: Arc<AtomicBool>,
     /// Held for a whole launch, see [`Self::launch_exclusive`].
     launch_lock: Mutex<()>,
     /// Held while game packages change on disk ([`Self::while_idle`]); a
@@ -89,6 +119,8 @@ impl GameProcessManager {
             game_started_at: Arc::new(Mutex::new(None)),
             session_credited_secs: Arc::new(Mutex::new(0)),
             playtime,
+            session_launch: Arc::new(Mutex::new(None)),
+            restarting: Arc::new(AtomicBool::new(false)),
             launch_lock: Mutex::new(()),
             packages_lock: Mutex::new(()),
         }
@@ -103,7 +135,7 @@ impl GameProcessManager {
             Ok(_) | Err(std::sync::TryLockError::Poisoned(_)) => {}
             Err(std::sync::TryLockError::WouldBlock) => return None,
         }
-        if self.is_running() {
+        if self.is_running() || self.is_restarting() {
             return None;
         }
         Some(f())
@@ -116,6 +148,31 @@ impl GameProcessManager {
     /// than interleaved: it would re-point the card folder under this one,
     /// and its cleanup would tear down this launch's cards.
     pub fn launch_exclusive(
+        &self,
+        prepare: impl FnOnce() -> Result<(), LauncherError>,
+        launch: impl FnOnce() -> Result<(), LauncherError>,
+        failed: impl FnOnce(),
+    ) -> Result<(), LauncherError> {
+        if self.is_restarting() {
+            return Err(LauncherError::AlreadyRunning);
+        }
+        self.launch_locked(prepare, launch, failed)
+    }
+
+    /// [`Self::launch_exclusive`] for the game being restarted, the one
+    /// launch let through meanwhile. The restart is over when it returns.
+    pub fn relaunch_exclusive(
+        &self,
+        prepare: impl FnOnce() -> Result<(), LauncherError>,
+        launch: impl FnOnce() -> Result<(), LauncherError>,
+        failed: impl FnOnce(),
+    ) -> Result<(), LauncherError> {
+        let result = self.launch_locked(prepare, launch, failed);
+        self.restarting.store(false, Ordering::SeqCst);
+        result
+    }
+
+    fn launch_locked(
         &self,
         prepare: impl FnOnce() -> Result<(), LauncherError>,
         launch: impl FnOnce() -> Result<(), LauncherError>,
@@ -137,7 +194,36 @@ impl GameProcessManager {
         result
     }
 
+    /// Closes the running game to start it again the way it was started: the
+    /// thread watching it does that once the session has ended, its saves and
+    /// memory cards included. An error for a game whose launch option isn't
+    /// `restartable`.
+    pub fn restart(&self) -> Result<(), LauncherError> {
+        match lock_or_recover(&self.session_launch).as_mut() {
+            Some(l) if l.request.launch_option.restartable => l.restart = true,
+            _ => {
+                return Err(LauncherError::Other(
+                    "the running game can't be restarted".into(),
+                ))
+            }
+        }
+        self.kill_game().inspect_err(|_| self.cancel_restart())
+    }
+
+    fn cancel_restart(&self) {
+        if let Some(l) = lock_or_recover(&self.session_launch).as_mut() {
+            l.restart = false;
+        }
+    }
+
+    /// Closes the running game for good, also when it was being closed for a
+    /// restart.
     pub fn stop(&self) -> Result<(), LauncherError> {
+        self.cancel_restart();
+        self.kill_game()
+    }
+
+    fn kill_game(&self) -> Result<(), LauncherError> {
         // Tell watcher threads to abort early: the Steam watcher polls this
         // every ~500 ms during discovery, and the executable/Proton
         // watcher's pgrp-drain loop checks it each second. Cleared again at
@@ -226,6 +312,11 @@ impl GameProcessManager {
         self.game_running.lock().map(|g| *g).unwrap_or(false)
     }
 
+    /// Between the two sessions of a restarted game.
+    pub fn is_restarting(&self) -> bool {
+        self.restarting.load(Ordering::SeqCst)
+    }
+
     /// A game is running or a launch is under way (its saves and memory
     /// cards are being prepared, the process is being started).
     pub fn is_running_or_launching(&self) -> bool {
@@ -233,6 +324,7 @@ impl GameProcessManager {
             self.launch_lock.try_lock(),
             Err(std::sync::TryLockError::WouldBlock)
         ) || self.is_running()
+            || self.is_restarting()
     }
 
     pub fn is_paused(&self) -> bool {
@@ -755,6 +847,75 @@ mod tests {
         assert!(!cleaned_up.get(), "a refused launch undoes nothing");
         release_tx.send(()).unwrap();
         first.join().unwrap().unwrap();
+    }
+
+    fn running(m: &GameProcessManager, restartable: bool) {
+        let mut game = crate::types::sample_game(
+            "celeste",
+            vec![crate::types::Launcher::Steam {
+                app_id: 1,
+                args: vec![],
+            }],
+        );
+        let mut launch_option = game.launch_options.remove(0);
+        launch_option.restartable = restartable;
+        *m.game_running.lock().unwrap() = true;
+        *m.session_launch.lock().unwrap() = Some(SessionLaunch {
+            request: LaunchRequest {
+                game_id: "celeste".into(),
+                option: Some(0),
+                launch_option,
+                slot: Some(2),
+            },
+            restart: false,
+        });
+    }
+
+    fn restart_wanted(m: &GameProcessManager) -> bool {
+        m.session_launch.lock().unwrap().as_ref().unwrap().restart
+    }
+
+    #[test]
+    fn only_a_restartable_game_is_closed_for_a_restart() {
+        let m = dummy_manager();
+        assert!(m.restart().is_err(), "nothing is running");
+
+        running(&m, false);
+        assert!(m.restart().is_err());
+        assert!(!restart_wanted(&m));
+        assert!(
+            !m.stop_requested.load(Ordering::SeqCst),
+            "a refused restart must leave the game alone"
+        );
+
+        running(&m, true);
+        m.restart().unwrap();
+        assert!(restart_wanted(&m));
+        assert!(m.stop_requested.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn closing_a_game_calls_off_its_restart() {
+        let m = dummy_manager();
+        running(&m, true);
+        m.restart().unwrap();
+        m.stop().unwrap();
+        assert!(!restart_wanted(&m));
+    }
+
+    #[test]
+    fn nothing_gets_between_the_two_sessions_of_a_restart() {
+        let m = dummy_manager();
+        m.restarting.store(true, Ordering::SeqCst);
+        assert!(m.is_running_or_launching());
+        assert_eq!(m.while_idle(|| panic!("restarting")), None::<()>);
+        let other = m.launch_exclusive(|| panic!("restarting"), || Ok(()), || {});
+        assert!(matches!(other, Err(LauncherError::AlreadyRunning)));
+
+        let r = m.relaunch_exclusive(|| Ok(()), || Err(LauncherError::Other("no".into())), || {});
+        assert!(r.is_err());
+        assert!(!m.is_restarting(), "a failed restart is over too");
+        assert_eq!(m.while_idle(|| 7), Some(7));
     }
 
     #[test]

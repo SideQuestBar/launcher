@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use crate::config::UiConfig;
+use crate::game_process::LaunchRequest;
 use crate::types::{Category, Game, LauncherError, LauncherStatus};
 use crate::AppState;
 use std::collections::HashMap;
@@ -108,37 +109,25 @@ pub async fn launch_game(
     state.shared.set_status(LauncherStatus::Launching);
 
     let launched = {
-        let (app, id) = (app_handle.clone(), id.clone());
         let game_process = std::sync::Arc::clone(&state.game_process);
         let shared = state.shared.clone();
         let runners = state.runners.clone();
+        let request = LaunchRequest {
+            game_id: id.clone(),
+            option,
+            launch_option,
+            slot,
+        };
         blocking(move || {
-            let env = crate::remote::launch_env(&app, &id, option, &launch_option);
-            game_process.launch_exclusive(
-                || crate::memory_cards::prepare_launch(&app, &id, &launch_option, slot),
-                || {
-                    game_process.launch(
-                        &launch_option.launcher,
-                        &id,
-                        app.clone(),
-                        shared,
-                        &runners,
-                        &env,
-                    )
-                },
-                || crate::memory_cards::launch_failed(&app),
-            )
+            crate::launch::start(&app_handle, &game_process, &shared, &runners, &request)
         })
         .await
     };
 
-    launched
-        .inspect(|()| crate::remote::on_launch(&app_handle, &id, option))
-        .inspect_err(|e| {
-            log::warn!("launch_game '{id}' failed: {e}");
-            crate::remote::on_launch_failed(&app_handle, &id, option, e);
-            roll_back_status(&state);
-        })
+    launched.inspect_err(|e| {
+        log::warn!("launch_game '{id}' failed: {e}");
+        roll_back_status(&state);
+    })
 }
 
 /// The player features as the frontend sees them.
@@ -303,6 +292,20 @@ fn stop_running_game(state: &AppState, caller: &str) -> Result<(), LauncherError
 #[tauri::command]
 pub async fn stop_game(state: State<'_, AppState>) -> Result<(), LauncherError> {
     stop_running_game(&state, "stop_game")
+}
+
+/// Closes the running game and starts it again the way it was started: same
+/// launch option, same memory card. `game_stopped` (`restarting`) follows,
+/// then `game_started` or `game_restart_failed`. An error, with the game left
+/// alone, when its launch option isn't `restartable`.
+#[tauri::command]
+pub async fn restart_game(state: State<'_, AppState>) -> Result<(), LauncherError> {
+    state.shared.set_in_game_idle_prompt_active(false);
+    crate::mqtt::close_game_with_status(&state.shared, state.game_process.is_running(), || {
+        state.game_process.restart()
+    })
+    .map(|_| ())
+    .inspect_err(|e| log::warn!("restart_game: {e}"))
 }
 
 /// Called reactively from the frontend whenever the selected game changes.

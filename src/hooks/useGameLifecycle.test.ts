@@ -116,6 +116,7 @@ interface Bag {
   unlisten: ReturnType<typeof vi.fn>;
   spies: {
     setGameStartedAt: ReturnType<typeof vi.fn>;
+    setRestartable: ReturnType<typeof vi.fn>;
     setPlayingSubView: ReturnType<typeof vi.fn>;
     setCloseConfirmActive: ReturnType<typeof vi.fn>;
     setInGameIdlePromptActive: ReturnType<typeof vi.fn>;
@@ -126,6 +127,7 @@ interface Bag {
     bumpLastInput: ReturnType<typeof vi.fn>;
     refetchPlaytimes: ReturnType<typeof vi.fn>;
     clearCloseTimeout: ReturnType<typeof vi.fn>;
+    onLaunchFailed: ReturnType<typeof vi.fn>;
   };
 }
 
@@ -139,6 +141,7 @@ function makeBag(opts: { state?: Partial<LauncherState>; closedByIdle?: boolean 
   });
   const spies = {
     setGameStartedAt: vi.fn(),
+    setRestartable: vi.fn(),
     setPlayingSubView: vi.fn(),
     setCloseConfirmActive: vi.fn(),
     setInGameIdlePromptActive: vi.fn(),
@@ -149,6 +152,7 @@ function makeBag(opts: { state?: Partial<LauncherState>; closedByIdle?: boolean 
     bumpLastInput: vi.fn(),
     refetchPlaytimes: vi.fn(),
     clearCloseTimeout: vi.fn(),
+    onLaunchFailed: vi.fn(),
   };
   const args: UseGameLifecycleArgs = {
     state: makeState(opts.state),
@@ -176,20 +180,22 @@ describe('useGameLifecycle', () => {
     vi.clearAllMocks();
   });
 
-  it('registers both lifecycle listeners', async () => {
+  it('registers the lifecycle listeners', async () => {
     const bag = makeBag();
     await useGameLifecycle(bag.args);
     expect(bag.handlers.has('game_started')).toBe(true);
     expect(bag.handlers.has('game_stopped')).toBe(true);
+    expect(bag.handlers.has('game_restart_failed')).toBe(true);
   });
 
   it('game_started flips running flags and records the monotonic launch instant', async () => {
     const bag = makeBag();
     await useGameLifecycle(bag.args);
 
-    bag.handlers.get('game_started')?.({ payload: { gameId: 'celeste' } });
+    bag.handlers.get('game_started')?.({ payload: { gameId: 'celeste', restartable: true } });
 
     expect(bag.actions.setLaunching).toHaveBeenCalledWith(false);
+    expect(bag.spies.setRestartable).toHaveBeenCalledWith(true);
     expect(bag.actions.setGameRunning).toHaveBeenCalledWith(true, 'celeste');
     expect(bag.spies.setGameStartedAt).toHaveBeenCalledWith(1_000_000);
   });
@@ -200,7 +206,8 @@ describe('useGameLifecycle', () => {
 
     bag.handlers.get('game_stopped')?.({ payload: { gameId: 'celeste', exitCode: 0 } });
 
-    expect(bag.actions.setGameRunning).toHaveBeenCalledWith(false);
+    expect(bag.actions.setGameRunning).toHaveBeenCalledWith(false, null);
+    expect(bag.spies.setRestartable).toHaveBeenCalledWith(false);
     expect(bag.actions.setIngameMenuActive).toHaveBeenCalledWith(false);
     expect(bag.spies.setPlayingSubView).toHaveBeenCalledWith(null);
     expect(bag.spies.setCloseConfirmActive).toHaveBeenCalledWith(false);
@@ -211,6 +218,36 @@ describe('useGameLifecycle', () => {
     expect(bag.spies.setClosingGame).toHaveBeenCalledWith(false);
     expect(bag.spies.setGameStartedAt).toHaveBeenCalledWith(0);
     expect(bag.spies.refetchPlaytimes).toHaveBeenCalled();
+  });
+
+  it('a game closed for a restart goes to the launching screen, not the carousel', async () => {
+    const bag = makeBag({ state: { view: 'playing' } });
+    await useGameLifecycle(bag.args);
+
+    bag.handlers.get('game_stopped')?.({
+      payload: { gameId: 'celeste', exitCode: null, restarting: true },
+    });
+
+    expect(bag.actions.setLaunching).toHaveBeenCalledWith(true);
+    expect(bag.actions.setGameRunning).toHaveBeenCalledWith(false, 'celeste');
+    expect(bag.actions.setView).not.toHaveBeenCalled();
+    expect(bag.spies.setClosingGame).toHaveBeenCalledWith(false);
+    expect(bag.spies.clearCloseTimeout).toHaveBeenCalled();
+    // Launching first: the carousel shows when neither flag is set.
+    const [launching] = vi.mocked(bag.actions.setLaunching).mock.invocationCallOrder;
+    const [stopped] = vi.mocked(bag.actions.setGameRunning).mock.invocationCallOrder;
+    expect(launching).toBeLessThan(stopped);
+  });
+
+  it('a restart that fails is handled like a failed launch', async () => {
+    const bag = makeBag();
+    await useGameLifecycle(bag.args);
+
+    const error = { kind: 'savesUnavailable', message: 'offline' };
+    bag.handlers.get('game_restart_failed')?.({ payload: { gameId: 'celeste', error } });
+
+    expect(bag.actions.setGameRunning).toHaveBeenCalledWith(false);
+    expect(bag.spies.onLaunchFailed).toHaveBeenCalledWith(error);
   });
 
   it('game_stopped returns to the carousel when stopping from the playing view', async () => {
@@ -324,10 +361,10 @@ describe('useGameLifecycle', () => {
     expect(log.warn).not.toHaveBeenCalled();
   });
 
-  it('cleanup unregisters both listeners', async () => {
+  it('cleanup unregisters every listener', async () => {
     const bag = makeBag();
     const cleanup = await useGameLifecycle(bag.args);
     cleanup();
-    expect(bag.unlisten).toHaveBeenCalledTimes(2);
+    expect(bag.unlisten).toHaveBeenCalledTimes(3);
   });
 });

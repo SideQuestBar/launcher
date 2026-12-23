@@ -11,6 +11,7 @@
   "playing": {
     "playingTitle": "Joue à {{ title }}",
     "resumeGame": "Reprendre le jeu",
+    "restartGame": "Recommencer le jeu",
     "returnToMenu": "Retour au menu",
     "aboutGame": "À propos du jeu",
     "exitTitle": "Quitter le jeu ?",

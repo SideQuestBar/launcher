@@ -414,3 +414,55 @@ describe('per-game help', () => {
     expect(getByAltText('Other')).not.toHaveAttribute('src');
   });
 });
+
+describe('restarting a game from the in-game menu', () => {
+  const start = async (restartable: boolean) => {
+    const app = await boot();
+    vi.stubEnv('DEV', false);
+    await waitFor(() => expect(handlers.has('game_restart_failed')).toBe(true));
+    handlers.get('game_started')?.({ payload: { gameId: 'celeste', restartable } });
+    await waitFor(() => expect(appState().view).toBe('playing'));
+    pad('home');
+    await waitFor(() => expect(appState().ingameMenuActive).toBe(true));
+    return app;
+  };
+
+  it('closes the game, stays on the launching screen and comes back to the game', async () => {
+    const { getByText } = await start(true);
+    pad('nav_down');
+    pad('a');
+    await waitFor(() => expect(vi.mocked(invoke)).toHaveBeenCalledWith('restart_game'));
+    expect(getByText(t('game.closing', { title: 'Celeste' }))).toBeInTheDocument();
+
+    handlers.get('game_stopped')?.({
+      payload: { gameId: 'celeste', exitCode: null, restarting: true },
+    });
+    expect(getByText(t('game.launching', { title: 'Celeste' }))).toBeInTheDocument();
+    expect(appState().view).toBe('playing');
+
+    handlers.get('game_started')?.({ payload: { gameId: 'celeste', restartable: true } });
+    expect(appState().gameRunning).toBe(true);
+    expect(appState().launching).toBe(false);
+    expect(appState().ingameMenuActive).toBe(false);
+  });
+
+  it('returns to the carousel when the game does not start again', async () => {
+    await start(true);
+    pad('nav_down');
+    pad('a');
+    handlers.get('game_stopped')?.({
+      payload: { gameId: 'celeste', exitCode: null, restarting: true },
+    });
+    handlers.get('game_restart_failed')?.({
+      payload: { gameId: 'celeste', error: { kind: 'savesUnavailable', message: 'offline' } },
+    });
+    expect(appState().view).toBe('main');
+    expect(appState().launching).toBe(false);
+    expect(appState().runningGameId).toBeNull();
+  });
+
+  it('is not offered for any other launch option', async () => {
+    const { queryByRole } = await start(false);
+    expect(queryByRole('button', { name: t('playing.restartGame') })).toBeNull();
+  });
+});

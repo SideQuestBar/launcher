@@ -242,6 +242,9 @@ pub struct LaunchOption {
     /// `signIn`: `suggested` by default for an option with a leaderboard
     /// (which can't be `optional`), `optional` otherwise.
     pub sign_in: SignIn,
+    /// `restartable`: the in-game menu can close the game and start it again
+    /// the way it was started.
+    pub restartable: bool,
     #[serde(flatten)]
     pub launcher: Launcher,
 }
@@ -332,6 +335,8 @@ pub struct ControllerConnectionPayload {
 #[serde(rename_all = "camelCase")]
 pub struct GameStartedPayload {
     pub game_id: String,
+    /// [`LaunchOption::restartable`] of the option it was started with.
+    pub restartable: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -339,6 +344,16 @@ pub struct GameStartedPayload {
 pub struct GameStoppedPayload {
     pub game_id: String,
     pub exit_code: Option<i32>,
+    /// The game was closed to be started again: `game_started` or
+    /// `game_restart_failed` follows.
+    pub restarting: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GameRestartFailedPayload {
+    pub game_id: String,
+    pub error: LauncherError,
 }
 
 /// Minimal [`Game`] for unit tests elsewhere in the crate.
@@ -373,6 +388,7 @@ pub(crate) fn sample_game(id: &str, launchers: Vec<Launcher>) -> Game {
                 save: None,
                 leaderboard: None,
                 sign_in: SignIn::Optional,
+                restartable: false,
                 launcher,
             })
             .collect(),
@@ -411,6 +427,7 @@ mod tests {
                 "save": null,
                 "leaderboard": null,
                 "signIn": "optional",
+                "restartable": false,
                 "type": "steam",
                 "appId": 42
             })

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { HelpCircle, Info, LogOut, Play, Settings as SettingsIcon } from 'lucide-solid';
+import { HelpCircle, Info, LogOut, Play, RotateCcw, Settings as SettingsIcon } from 'lucide-solid';
 import { type Component, createMemo, For, type JSX, onCleanup, onMount, Show } from 'solid-js';
 import imgGuide from '@/assets/xbox_guide_outline.png';
 import { t } from '../i18n';
@@ -17,7 +17,7 @@ import s from './PlayingView.module.css';
 const SUBVIEW_SCROLL_STEP_PX = 64;
 
 export interface PlayingMenuItem {
-  id: 'resume' | 'settings' | 'help' | 'about' | 'exit';
+  id: 'resume' | 'restart' | 'settings' | 'help' | 'about' | 'exit';
   label: string;
   icon: () => JSX.Element;
   danger?: boolean;
@@ -29,6 +29,8 @@ export interface PlayingMenuItem {
  * and forwards them here so the menu list mirrors the user's config.
  */
 export interface PlayingMenuVisibility {
+  /** The running game's launch option is `restartable`; not a config flag. */
+  showRestart: boolean;
   showSettings: boolean;
   showHelp: boolean;
   showAboutGame: boolean;
@@ -74,7 +76,8 @@ interface Props {
 
 /**
  * Build the in-game menu list. Resume is always the first item so the user
- * can dismiss the menu with A from the default focus. The optional Settings,
+ * can dismiss the menu with A from the default focus. Restart game follows it
+ * when the launch option allows it. The optional Settings,
  * Help, and About-game entries can be toggled off via config. Exit game is
  * always last and always visible. System Restart, system Shutdown and
  * "Restart launcher" are intentionally not exposed here - they are
@@ -88,6 +91,13 @@ export function buildMenuItems(visibility: PlayingMenuVisibility): PlayingMenuIt
       icon: () => <Play />,
     },
   ];
+  if (visibility.showRestart) {
+    items.push({
+      id: 'restart',
+      label: t('playing.restartGame'),
+      icon: () => <RotateCcw />,
+    });
+  }
   if (visibility.showSettings) {
     items.push({
       id: 'settings',

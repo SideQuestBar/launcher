@@ -16,7 +16,7 @@ use super::parse_qos;
 use super::topics::Topics;
 use crate::config::{MqttConfig, RunnersConfig};
 use crate::effects::ActionEffects;
-use crate::game_process::GameProcessManager;
+use crate::game_process::{GameProcessManager, LaunchRequest};
 use crate::mqtt_state::SharedLauncherState;
 use crate::types::{
     Category, Game, LauncherError, LauncherStatus, LockChangedPayload,
@@ -421,39 +421,19 @@ pub(super) fn dispatch_action(
                         reset_launch_request();
                         return;
                     }
-                    let env =
-                        crate::remote::launch_env(app_handle, &game_id, option, launch_option);
+                    let request = LaunchRequest {
+                        game_id: game_id.clone(),
+                        option,
+                        launch_option: launch_option.clone(),
+                        slot: None,
+                    };
                     let launched = launch_with_status_rollback(shared, || {
-                        game_process.launch_exclusive(
-                            || {
-                                crate::memory_cards::prepare_launch(
-                                    app_handle,
-                                    &game_id,
-                                    launch_option,
-                                    None,
-                                )
-                            },
-                            || {
-                                game_process.launch(
-                                    &launch_option.launcher,
-                                    &game_id,
-                                    app_handle.clone(),
-                                    Arc::clone(shared),
-                                    runners,
-                                    &env,
-                                )
-                            },
-                            || crate::memory_cards::launch_failed(app_handle),
-                        )
+                        crate::launch::start(app_handle, game_process, shared, runners, &request)
                     });
                     match launched {
-                        Ok(()) => {
-                            crate::remote::on_launch(app_handle, &game_id, option);
-                            publish_result(true, &format!("launching {}", game_id))
-                        }
+                        Ok(()) => publish_result(true, &format!("launching {}", game_id)),
                         Err(e) => {
                             log::warn!("MQTT launch_game failed: {}", e);
-                            crate::remote::on_launch_failed(app_handle, &game_id, option, &e);
                             publish_result(false, &e.to_string());
                         }
                     }

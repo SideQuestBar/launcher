@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Restart game** - a launch option with `restartable: true` in the manifest can be restarted from the in-game menu, for challenges where a player wants to try again right away. The game closes and starts again exactly the way it was started: same launch option, same memory card.
+
 ## [1.1.4] - 2026-12-23
 
 ### Added

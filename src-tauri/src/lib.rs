@@ -27,6 +27,7 @@ mod controller;
 mod effects;
 pub mod game_process;
 pub mod games;
+mod launch;
 pub mod library;
 mod library_watch;
 mod logging;
@@ -561,6 +562,7 @@ pub fn run() {
             commands::get_controller_count,
             commands::launch_game,
             commands::stop_game,
+            commands::restart_game,
             commands::notify_selected_game,
             commands::get_ui_config,
             commands::get_help_content,

@@ -13,7 +13,7 @@
 //! game_running, game_started_at, watched_pid, …), and an abstraction over
 //! them would be more noise than the handful of direct call sites save.
 
-use super::GameProcessManager;
+use super::{GameProcessManager, LaunchRequest, SessionLaunch};
 use crate::config::{expand_tilde, RunnersConfig};
 use crate::mqtt_state::SharedLauncherState;
 use crate::remote::incidents::{GameExit, OutputTail};
@@ -24,8 +24,11 @@ use std::{
     io::{BufRead, BufReader},
     os::unix::process::CommandExt,
     process::{Child, Command, Stdio},
-    sync::{Arc, Mutex},
-    time::Instant,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
+    time::{Duration, Instant},
 };
 use tauri::Emitter;
 
@@ -53,6 +56,8 @@ struct SessionHandles {
     game_tag: Arc<Mutex<Option<String>>>,
     credited: Arc<Mutex<u64>>,
     playtime: Arc<crate::playtime::PlaytimeStore>,
+    launch: Arc<Mutex<Option<SessionLaunch>>>,
+    restarting: Arc<AtomicBool>,
 }
 
 impl SessionHandles {
@@ -67,6 +72,8 @@ impl SessionHandles {
             game_tag: Arc::clone(&m.game_tag),
             credited: Arc::clone(&m.session_credited_secs),
             playtime: Arc::clone(&m.playtime),
+            launch: Arc::clone(&m.session_launch),
+            restarting: Arc::clone(&m.restarting),
         }
     }
 
@@ -107,11 +114,14 @@ impl SessionHandles {
 /// first checkpoint means a session shorter than one interval never writes and
 /// is recorded in one go by [`end_session_state`].
 fn spawn_playtime_checkpointer(handles: SessionHandles) {
+    // A restarted game is running again long before the next tick: the
+    // thread belongs to one session, not to whatever runs by then.
+    let session = *lock_or_recover(&handles.started);
     std::thread::spawn(move || loop {
         std::thread::sleep(std::time::Duration::from_secs(
             PLAYTIME_CHECKPOINT_INTERVAL_SECS,
         ));
-        if !*lock_or_recover(&handles.running) {
+        if *lock_or_recover(&handles.started) != session {
             return;
         }
         handles.checkpoint_playtime();
@@ -152,10 +162,63 @@ fn end_session_state(handles: &SessionHandles) -> (String, u64) {
     (gid, elapsed_secs)
 }
 
+/// Takes the launch of the session that is ending; returns it when the game
+/// was closed to be started again, holding off other launches from here on.
+/// Call before [`end_session_state`]: once the game no longer counts as
+/// running, only `restarting` keeps them out.
+fn take_restart(handles: &SessionHandles) -> Option<LaunchRequest> {
+    let mut launch = lock_or_recover(&handles.launch);
+    let launch = launch.take().filter(|l| l.restart)?;
+    handles.restarting.store(true, Ordering::SeqCst);
+    Some(launch.request)
+}
+
+/// How long a restart waits for what is left of the closed game. Longer than
+/// the SIGTERM grace period, after which the rest is killed.
+const RESTART_WAIT: Duration = Duration::from_secs(10);
+
+/// Polls `gone` until it holds or `timeout` is over; whether it did.
+fn wait_until(gone: impl Fn() -> bool, timeout: Duration) -> bool {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if gone() {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// The very end of a session: back to the launcher, or, for `restart`, the
+/// game once more. `gone` tells that no process of the ended session is left:
+/// a second instance would share its save files, sockets and Wine prefix, and
+/// the Steam and emulator scans would take the old process for the new one.
+fn after_session(
+    app_handle: &tauri::AppHandle,
+    shared: &Arc<SharedLauncherState>,
+    restart: Option<LaunchRequest>,
+    gone: impl Fn() -> bool,
+) {
+    let Some(request) = restart else {
+        refocus_launcher_after_exit(app_handle);
+        return;
+    };
+    if !wait_until(gone, RESTART_WAIT) {
+        log::warn!(
+            "restarting '{}' although processes of the closed game are still there",
+            request.game_id
+        );
+    }
+    crate::launch::restart(app_handle, shared, &request);
+}
+
 /// Shared cleanup tail for every watcher thread: resets the session state (see
 /// [`end_session_state`]), flips the launcher back to Menu, and emits
 /// `game_stopped`. Returns the game id and elapsed seconds so each watcher can
-/// add its own context to the exit log line. The three watcher tails had
+/// add its own context to the exit log line, and the launch to repeat when the
+/// game is being restarted (for [`after_session`]). The three watcher tails had
 /// already drifted apart once (a stale `stop_requested` reset was missing from
 /// one of them) - keep all common steps in here.
 ///
@@ -168,7 +231,8 @@ fn finish_session(
     handles: &SessionHandles,
     exit: GameExit,
     output: &OutputTail,
-) -> (String, u64) {
+) -> (String, u64, Option<LaunchRequest>) {
+    let restart = take_restart(handles);
     let (gid, elapsed_secs) = end_session_state(handles);
     let exit = GameExit {
         duration_secs: elapsed_secs,
@@ -186,15 +250,19 @@ fn finish_session(
     // After the remote hook, which reads a player's cards for upload.
     crate::memory_cards::on_session_end(app_handle, &gid);
 
-    shared.set_status_and_game(LauncherStatus::Menu, None);
+    match &restart {
+        Some(_) => shared.set_status_and_game(LauncherStatus::Launching, Some(gid.clone())),
+        None => shared.set_status_and_game(LauncherStatus::Menu, None),
+    }
     let _ = app_handle.emit(
         "game_stopped",
         GameStoppedPayload {
             game_id: gid.clone(),
             exit_code: exit.exit_code,
+            restarting: restart.is_some(),
         },
     );
-    (gid, elapsed_secs)
+    (gid, elapsed_secs, restart)
 }
 
 /// Streams `reader` line by line into `on_line`, decoding with
@@ -375,18 +443,18 @@ fn steam_command(app_id: u64, args: &[String]) -> (&'static str, Vec<String>) {
 }
 
 impl GameProcessManager {
-    /// Starts `launcher`. `sidequest_env` (the game API variables, see
+    /// Starts the launch option of `request`. `sidequest_env` (the game API variables, see
     /// [`crate::remote::launch_env`]) is set on every process the launcher
     /// spawns itself; a Steam game is started by Steam and never sees it.
     pub fn launch(
         &self,
-        launcher: &Launcher,
-        game_id: &str,
+        request: &LaunchRequest,
         app_handle: tauri::AppHandle,
         shared: Arc<SharedLauncherState>,
         runners: &RunnersConfig,
         sidequest_env: &[(String, String)],
     ) -> Result<(), LauncherError> {
+        let game_id = request.game_id.as_str();
         let mut running = self
             .game_running
             .lock()
@@ -395,8 +463,13 @@ impl GameProcessManager {
             return Err(LauncherError::AlreadyRunning);
         }
         self.clear_stale_stop_request();
+        // Before the spawn: the watcher thread takes it when the game ends.
+        *lock_or_recover(&self.session_launch) = Some(SessionLaunch {
+            request: request.clone(),
+            restart: false,
+        });
 
-        match launcher {
+        let launched = match &request.launch_option.launcher {
             Launcher::Steam { app_id, args } => {
                 self.launch_steam(*app_id, args, game_id, app_handle, &mut running, shared)
             }
@@ -474,6 +547,19 @@ impl GameProcessManager {
                 &mut running,
                 shared,
             ),
+        };
+        if launched.is_err() {
+            *lock_or_recover(&self.session_launch) = None;
+        }
+        launched
+    }
+
+    fn started_payload(&self, game_id: &str) -> GameStartedPayload {
+        GameStartedPayload {
+            game_id: game_id.to_string(),
+            restartable: lock_or_recover(&self.session_launch)
+                .as_ref()
+                .is_some_and(|l| l.request.launch_option.restartable),
         }
     }
 
@@ -584,12 +670,7 @@ impl GameProcessManager {
 
         log::info!("Steam game '{game_id}' opened via {program} {argv:?}");
 
-        let _ = app_handle.emit(
-            "game_started",
-            GameStartedPayload {
-                game_id: game_id.to_string(),
-            },
-        );
+        let _ = app_handle.emit("game_started", self.started_payload(game_id));
 
         let handles = SessionHandles::from_manager(self);
         let watched_arc = Arc::clone(&handles.watched);
@@ -735,7 +816,7 @@ impl GameProcessManager {
                 None,
                 stop_requested_arc.load(std::sync::atomic::Ordering::SeqCst),
             );
-            let (gid_final, elapsed_secs) = finish_session(
+            let (gid_final, elapsed_secs, restart) = finish_session(
                 &app_handle,
                 &shared_arc,
                 &handles,
@@ -743,7 +824,13 @@ impl GameProcessManager {
                 &OutputTail::default(),
             );
             log::info!("Steam game '{gid_final}' stopped after {elapsed_secs}s");
-            refocus_launcher_after_exit(&app_handle);
+            after_session(&app_handle, &shared_arc, restart, || {
+                // Steam won't start a game it still believes to be running.
+                crate::proc::find_processes_by_cmdline(&proc_src, &needle).is_empty()
+                    && manifest_path
+                        .as_ref()
+                        .is_none_or(|path| crate::steam::read_app_running(path) != Some(true))
+            });
         });
 
         Ok(())
@@ -824,12 +911,7 @@ impl GameProcessManager {
             .lock()
             .map_err(|_| LauncherError::LockPoisoned)? = Some(Instant::now());
 
-        let _ = app_handle.emit(
-            "game_started",
-            GameStartedPayload {
-                game_id: game_id.to_string(),
-            },
-        );
+        let _ = app_handle.emit("game_started", self.started_payload(game_id));
 
         let handles = SessionHandles::from_manager(self);
         spawn_playtime_checkpointer(handles.clone());
@@ -897,10 +979,12 @@ impl GameProcessManager {
                 None,
                 stop_requested_arc.load(std::sync::atomic::Ordering::SeqCst),
             );
-            let (gid_final, elapsed_secs) =
+            let (gid_final, elapsed_secs, restart) =
                 finish_session(&app_handle, &shared_arc, &handles, exit, &tail);
             log::info!("Game '{}' stopped after {}s", gid_final, elapsed_secs);
-            refocus_launcher_after_exit(&app_handle);
+            after_session(&app_handle, &shared_arc, restart, || {
+                crate::proc::find_processes_by_cmdline(&proc_src, &needle).is_empty()
+            });
         });
 
         Ok(())
@@ -1022,12 +1106,7 @@ impl GameProcessManager {
             .lock()
             .map_err(|_| LauncherError::LockPoisoned)? = Some(Instant::now());
 
-        let _ = app_handle.emit(
-            "game_started",
-            GameStartedPayload {
-                game_id: game_id.to_string(),
-            },
-        );
+        let _ = app_handle.emit("game_started", self.started_payload(game_id));
         log::info!("Game '{}' started: {}", game_id, label);
 
         let tail = OutputTail::default();
@@ -1121,7 +1200,7 @@ impl GameProcessManager {
                 status,
                 stop_requested_arc.load(std::sync::atomic::Ordering::SeqCst),
             );
-            let (gid, elapsed_secs) =
+            let (gid, elapsed_secs, restart) =
                 finish_session(&app_handle, &shared_arc, &handles, exit, &tail);
             log::info!(
                 "Game '{}' exited with code {:?} after {}s (extra pgrp wait {}s)",
@@ -1130,7 +1209,9 @@ impl GameProcessManager {
                 elapsed_secs,
                 waited_extra_secs,
             );
-            refocus_launcher_after_exit(&app_handle);
+            after_session(&app_handle, &shared_arc, restart, || {
+                crate::proc::find_processes_by_environ(&proc_src, &tag).is_empty()
+            });
         });
 
         Ok(())
@@ -1156,7 +1237,65 @@ mod tests {
             playtime: Arc::new(crate::playtime::PlaytimeStore::load(
                 dir.path().join("playtime.json"),
             )),
+            launch: Arc::new(Mutex::new(None)),
+            restarting: Arc::new(AtomicBool::new(false)),
         }
+    }
+
+    fn session_launch(restart: bool) -> SessionLaunch {
+        let mut game = crate::types::sample_game(
+            "celeste",
+            vec![Launcher::Steam {
+                app_id: 1,
+                args: vec![],
+            }],
+        );
+        SessionLaunch {
+            request: LaunchRequest {
+                game_id: "celeste".into(),
+                option: Some(3),
+                launch_option: game.launch_options.remove(0),
+                slot: Some(2),
+            },
+            restart,
+        }
+    }
+
+    #[test]
+    fn a_session_closed_for_a_restart_hands_over_its_launch_once() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let handles = test_handles(&dir);
+        *lock_or_recover(&handles.launch) = Some(session_launch(true));
+
+        let request = take_restart(&handles).expect("a restart was asked for");
+        assert_eq!((request.option, request.slot), (Some(3), Some(2)));
+        assert!(handles.restarting.load(Ordering::SeqCst));
+        assert!(take_restart(&handles).is_none(), "not for the next session");
+    }
+
+    #[test]
+    fn a_session_that_just_ends_is_not_restarted() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let handles = test_handles(&dir);
+        *lock_or_recover(&handles.launch) = Some(session_launch(false));
+
+        assert!(take_restart(&handles).is_none());
+        assert!(!handles.restarting.load(Ordering::SeqCst));
+        assert!(
+            lock_or_recover(&handles.launch).is_none(),
+            "a restart asked for too late must find nothing"
+        );
+    }
+
+    #[test]
+    fn a_restart_waits_for_the_closed_game_but_not_forever() {
+        let polls = std::cell::Cell::new(0);
+        let third_time = || {
+            polls.set(polls.get() + 1);
+            polls.get() == 3
+        };
+        assert!(wait_until(third_time, Duration::from_secs(5)));
+        assert!(!wait_until(|| false, Duration::from_millis(150)));
     }
 
     // A game that prints a non-UTF-8 line used to kill the reader thread,

@@ -137,6 +137,32 @@ game_process/launchers.rs     spawn process, monitor stdout/stderr
 "game_stopped"                App.tsx setGameRunning(false)
 ```
 
+### Restarting a game
+
+Only for a launch option with `restartable: true` (`game_started` says so).
+
+```
+In-game menu → Restart game
+  ↓
+App.tsx                       invoke("restart_game") → closing screen
+  ↓
+game_process/mod.rs           restart(): marks the session's LaunchRequest, kills the game
+  ↓
+game_process/launchers.rs     the watcher thread ends the session as usual (playtime,
+  ↓                             saves, memory cards, session log)
+  ↓ emit
+"game_stopped" {restarting}   App.tsx → launching screen instead of the carousel
+  ↓                           after_session(): waits (10 s at most) until no process of
+  ↓                             the closed game is left
+launch.rs                     restart(): the same LaunchRequest through
+  ↓ emit                        game_process.relaunch_exclusive
+"game_started"                or "game_restart_failed" → back to the carousel
+```
+
+From the end of the first session to the end of the second launch `restarting` is set: other
+launches are refused and packages don't change on disk. Closing the game for good (`stop()`, e.g.
+MQTT `close_game`) before it has ended calls the restart off.
+
 ### Controller input
 
 ```

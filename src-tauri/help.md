@@ -30,6 +30,7 @@ Press **Start** from the launcher to open the menu. Depending on your `ui.*` con
 Press **Guide** (or **Start** if Guide isn't reported) while a game is running. Items shown depend on `ui.inGameMenu.*`:
 
 - **Resume game** - Dismiss the menu and unfreeze the game.
+- **Restart game** - Close the game and start it again the same way. Only for challenges and other launch options that allow it.
 - **Settings** - Same Settings as above, available without quitting.
 - **Help** - Per-game help if the game ships one, otherwise this file.
 - **About game** - Title, players, year, playtime, full description.

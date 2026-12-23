@@ -112,6 +112,23 @@ describe('validatePackage', () => {
     expect(report.warnings.join('\n')).not.toContain("'id' is not used");
   });
 
+  it('takes restartable on any launch option, warning about a wrong one', () => {
+    const report = check(
+      makePackage(root, 'restartable', {
+        ...MINIMAL,
+        launchers: [
+          { type: 'steam', appId: 1, restartable: true, label: 'A', description: 'a' },
+          { type: 'steam', appId: 2, restartable: 'often', label: 'B', description: 'b' },
+          { type: 'personal-save', restartable: false, label: 'C', description: 'c' },
+        ],
+      }),
+    );
+    expect(report.errors).toEqual([]);
+    expect(report.warnings.filter((w) => w.includes('restartable'))).toEqual([
+      'launchers[2].restartable must be true or false - ignored',
+    ]);
+  });
+
   it('takes signIn on any launch option, warning about a wrong one', () => {
     let n = 0;
     const option = (extra: Record<string, unknown>) =>
