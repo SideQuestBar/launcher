@@ -62,6 +62,35 @@ categories:
     assert!(cfg.controller.vibration);
 }
 
+// All setup-machine.sh writes is the path: DuckStation without `-batch` stays
+// open when its game ends, and the launcher on "Playing".
+#[test]
+fn emulators_with_only_a_path_keep_their_default_arguments() {
+    let dir = TempDir::new().unwrap();
+    let p = write_config(
+        &dir,
+        r#"
+runners:
+  pcsx2:
+    appImage: /home/arcade/.local/bin/PCSX2.AppImage
+  duckstation:
+    appImage: /home/arcade/.local/bin/DuckStation.AppImage
+"#,
+    );
+    let runners = load_config(&p).unwrap().runners;
+    assert!(runners.pcsx2.app_image.ends_with("PCSX2.AppImage"));
+    assert_eq!(runners.pcsx2.default_args, ["-bigpicture", "-fullscreen"]);
+    assert_eq!(runners.duckstation.default_args, ["-batch", "-fullscreen"]);
+
+    let p = write_config(
+        &dir,
+        "runners: { pcsx2: { defaultArgs: [] }, duckstation: { defaultArgs: [-x] } }",
+    );
+    let runners = load_config(&p).unwrap().runners;
+    assert!(runners.pcsx2.default_args.is_empty());
+    assert_eq!(runners.duckstation.default_args, ["-x"]);
+}
+
 #[test]
 fn default_config_written_on_first_run_loads_cleanly() {
     // The bundled template must parse under the current schema, or a fresh

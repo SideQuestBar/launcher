@@ -112,7 +112,7 @@ Restart SideLauncher afterwards.
 
 **Set PCSX2's `defaultArgs` explicitly.** Without them SideLauncher uses `-bigpicture -fullscreen`, and PCSX2 stays open when a game is closed from inside PCSX2: the player lands in its Big Picture menu, with the settings, and SideLauncher believes the game is still running. With `-batch` PCSX2 exits together with the game. (*Exit game* in SideLauncher's own menu works with either.)
 
-`extraArgs` in a game's manifest **replaces** `defaultArgs`, so a game that needs its own arguments has to repeat these two. The setup script writes only the paths; add the arguments yourself.
+`extraArgs` in a game's manifest **replaces** `defaultArgs`, so a game that needs its own arguments has to repeat these two. The setup script writes only the paths: DuckStation's default arguments are the two above, PCSX2's have to be added.
 
 ### The settings files
 

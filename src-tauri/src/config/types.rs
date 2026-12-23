@@ -144,7 +144,7 @@ pub struct Pcsx2Config {
     #[serde(default = "default_pcsx2_app_image")]
     pub app_image: String,
     /// Default arguments passed before the ISO path. Per-game `extraArgs` override this.
-    #[serde(default)]
+    #[serde(default = "default_pcsx2_args")]
     pub default_args: Vec<String>,
     /// PCSX2's settings file; its `[Folders] MemoryCards` is pointed at a
     /// preset's or a player's cards for such launches. `~` is expanded.
@@ -156,6 +156,10 @@ fn default_pcsx2_app_image() -> String {
     "pcsx2-qt".into()
 }
 
+fn default_pcsx2_args() -> Vec<String> {
+    vec!["-bigpicture".into(), "-fullscreen".into()]
+}
+
 fn default_pcsx2_settings_ini() -> String {
     "~/.config/PCSX2/inis/PCSX2.ini".into()
 }
@@ -164,7 +168,7 @@ impl Default for Pcsx2Config {
     fn default() -> Self {
         Self {
             app_image: default_pcsx2_app_image(),
-            default_args: vec!["-bigpicture".into(), "-fullscreen".into()],
+            default_args: default_pcsx2_args(),
             settings_ini: default_pcsx2_settings_ini(),
         }
     }
@@ -178,7 +182,7 @@ pub struct DuckStationConfig {
     #[serde(default = "default_duckstation_app_image")]
     pub app_image: String,
     /// Default arguments passed before the disc path. Per-game `extraArgs` override this.
-    #[serde(default)]
+    #[serde(default = "default_duckstation_args")]
     pub default_args: Vec<String>,
     /// DuckStation's settings file (`[MemoryCards] Directory`). `~` is expanded.
     #[serde(default = "default_duckstation_settings_ini")]
@@ -189,6 +193,10 @@ fn default_duckstation_app_image() -> String {
     "duckstation-qt".into()
 }
 
+fn default_duckstation_args() -> Vec<String> {
+    vec!["-batch".into(), "-fullscreen".into()]
+}
+
 fn default_duckstation_settings_ini() -> String {
     "~/.local/share/duckstation/settings.ini".into()
 }
@@ -197,7 +205,7 @@ impl Default for DuckStationConfig {
     fn default() -> Self {
         Self {
             app_image: default_duckstation_app_image(),
-            default_args: vec!["-batch".into(), "-fullscreen".into()],
+            default_args: default_duckstation_args(),
             settings_ini: default_duckstation_settings_ini(),
         }
     }
