@@ -366,6 +366,8 @@ cmd_uninstall() {
   echo "System updates are removed from this machine."
 }
 
+# ── main ──────────────────────────────────────────────────────────────────────
+
 case "${1:-}" in
   install|uninstall|download|apply|offline)
     [[ $EUID -eq 0 ]] || die "run as root: sudo $0 $*"
