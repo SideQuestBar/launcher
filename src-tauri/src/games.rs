@@ -636,7 +636,8 @@ fn launch_option_id(
         }
         _ => {
             warnings.push(format!(
-                "launchers[{n}]: `id` must be lower-case letters and digits, words joined by                  '-', at most 40 characters - ignored"
+                "launchers[{n}]: `id` must be lower-case letters and digits, words joined by '-', \
+                 at most 40 characters - ignored"
             ));
             None
         }

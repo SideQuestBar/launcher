@@ -495,9 +495,9 @@ When a game is running and no controller input is seen for `idleTimeoutSecs`, th
 - **Close Game** (left, danger-tinted)
 - **Return to Game** (right, pre-selected)
 
-The idle variant additionally shows an `Auto closing in XXX…` countdown that ticks down each second; when it reaches zero the game is auto-closed, exactly as if the user had picked "Close Game". The user can dismiss the prompt with `B` or by selecting "Return to Game", which sends `SIGCONT` to the game and raises the game window back to the foreground. The shared component lives in `src/components/ExitGameDialog.tsx`.
+The idle variant additionally shows an `Auto closing in XXX…` countdown that ticks down each second; when it reaches zero the game is closed. The user can dismiss the prompt with `B` or by selecting "Return to Game", which sends `SIGCONT` to the game and raises the game window back to the foreground. The shared component lives in `src/components/ExitGameDialog.tsx`.
 
-When the prompt closes the game (auto-close *or* user-confirmed "Close Game"), the launcher skips the usual post-game input bump and re-arms the slideshow immediately - so the next thing on screen is the game slideshow rather than the menu, until someone interacts with a controller or keyboard.
+When the countdown closes the game, the launcher skips the usual post-game input bump and re-arms the slideshow immediately - so the next thing on screen is the game slideshow rather than the menu, until someone interacts with a controller or keyboard. After a "Close Game" somebody picked, the menu stays as it does after any other game.
 
 The same `lastInput` timestamp drives both behaviours - `gilrs` reads `/dev/input` system-wide, so any controller activity (including in-game button presses) keeps resetting the timer. Only periods of true inactivity trip the prompt.
 

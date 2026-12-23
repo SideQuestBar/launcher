@@ -319,13 +319,12 @@ fn is_valid_revision(s: &str) -> bool {
             .all(|b| b.is_ascii_graphic() && b != b'"' && b != b'\\')
 }
 
-/// Rejects a deployment the launcher can't safely stage: bad ids, paths that
-/// escape the package, malformed hashes, duplicates.
 /// Checks a deployment before anything is staged. A problem with the
 /// deployment itself (revision, categories) refuses all of it; a problem with
-/// one package only takes that package out - it keeps the version `applied`
-/// has, if any - so one broken game can't hold up every other update of the
-/// station. The packages taken out are listed in `rejected`.
+/// one package (a bad id, a path that escapes it, a malformed hash) only takes
+/// that package out - it keeps the version `applied` has, if any - so one broken
+/// game can't hold up every other update of the station. The packages taken out
+/// are listed in `rejected`.
 pub fn screen_deployment(
     mut dep: Deployment,
     applied: Option<&AppliedDeployment>,
