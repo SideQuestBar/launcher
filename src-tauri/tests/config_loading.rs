@@ -92,6 +92,7 @@ runners:
 }
 
 #[test]
+#[serial]
 fn default_config_written_on_first_run_loads_cleanly() {
     // The bundled template must parse under the current schema, or a fresh
     // install would fail to boot.
@@ -231,6 +232,7 @@ fn explicit_config_is_used_as_is_and_never_created() {
 }
 
 #[test]
+#[serial]
 fn tilde_expansion_handles_proton_paths() {
     // BOOT-04: ~ in `runners.proton.steamRoot` / `prefixRoot` must expand.
     let saved_home = std::env::var("HOME").ok();
