@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { flatten, resolveTemplate, translator } from '@solid-primitives/i18n';
+import { type BaseTemplateArgs, flatten, translator } from '@solid-primitives/i18n';
 import { createMemo, createRoot, createSignal } from 'solid-js';
 import countriesDe from './countries-de';
 import countriesEn from './countries-en';
@@ -44,6 +44,12 @@ export function applyLanguage(code: string): void {
 
 // createMemo inside createRoot so SolidJS doesn't warn about orphaned computations.
 const flatDict = createRoot(() => createMemo(() => flatten(dicts[locale()] as Dictionary)));
+
+/** The library's own reads a `$` in a value, such as a game's title, as a pattern. */
+const resolveTemplate = (template: string, args?: BaseTemplateArgs): string =>
+  template.replace(/{{\s*(\w+)\s*}}/g, (placeholder, key: string) =>
+    String(args?.[key] ?? placeholder),
+  );
 
 export const t = translator(flatDict, resolveTemplate);
 

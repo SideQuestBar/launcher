@@ -33,6 +33,15 @@ describe('i18n', () => {
     expect(v as unknown as string).toContain('Celeste');
   });
 
+  it.each(['Ca$$h Run', 'A $& B', "Win $' now", '{{ publisher }}'])(
+    'leaves a value as it is: %s',
+    (developer) => {
+      const v = tStr('game.developedByPublished', { developer, publisher: 'Team' });
+      expect(v).toContain(developer);
+      expect(v.match(/Team/g)).toHaveLength(1);
+    },
+  );
+
   it('returns undefined for unknown keys via tDynamic', () => {
     setLocale('en');
     expect(tDynamic('countries.AA')).toBeUndefined();
