@@ -13,6 +13,9 @@ use tauri::{Emitter, Manager};
 
 const REPEAT_INITIAL_DELAY_MS: u128 = 400;
 const REPEAT_INTERVAL_MS: u128 = 100;
+/// An input held for longer is a stick that doesn't return to its centre, or a
+/// stuck button, and says nothing about somebody being there.
+const STUCK_AFTER_MS: u128 = 2 * 60 * 1000;
 
 /// Strength of the low-frequency (heavy, "strong") rumble motor
 /// (0..=u16::MAX). Deliberately 0: the heavy motor is overkill for a
@@ -590,11 +593,10 @@ pub fn spawn_controller_thread(
             }
 
             for ((gp_id, action), (first_pressed, last_emitted)) in &mut held_actions {
-                let elapsed_total = now.duration_since(*first_pressed).as_millis();
-                let elapsed_since_last = now.duration_since(*last_emitted).as_millis();
-                if elapsed_total >= REPEAT_INITIAL_DELAY_MS
-                    && elapsed_since_last >= REPEAT_INTERVAL_MS
-                {
+                if repeats(
+                    now.duration_since(*first_pressed).as_millis(),
+                    now.duration_since(*last_emitted).as_millis(),
+                ) {
                     *last_emitted = now;
                     let _ = app_handle.emit(
                         "controller_input",
@@ -610,6 +612,13 @@ pub fn spawn_controller_thread(
             std::thread::sleep(std::time::Duration::from_millis(8));
         }
     })
+}
+
+/// Whether an input held for `held_ms` is due again, `since_last_ms` after it
+/// was last sent.
+fn repeats(held_ms: u128, since_last_ms: u128) -> bool {
+    (REPEAT_INITIAL_DELAY_MS..STUCK_AFTER_MS).contains(&held_ms)
+        && since_last_ms >= REPEAT_INTERVAL_MS
 }
 
 /// An analog trigger that arrives as an axis instead of a button.
@@ -744,6 +753,18 @@ fn map_axis(axis: Axis, value: f32, threshold: f32) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // A stick that no longer returned to the centre counted as somebody at the
+    // cabinet: no slideshow, no "Still there?", no player signed out.
+    #[test]
+    fn a_stuck_input_stops_repeating() {
+        assert!(!repeats(399, 399));
+        assert!(repeats(400, 400));
+        assert!(!repeats(450, 50));
+        assert!(repeats(90_000, 100));
+        assert!(!repeats(120_000, 100));
+        assert!(!repeats(3_600_000, 3_480_000));
+    }
 
     // UNIT-R-09: button-to-action mapping table.
 
