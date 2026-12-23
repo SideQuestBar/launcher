@@ -79,19 +79,21 @@ fn status_after_failed_transition(game_running: bool, game_paused: bool) -> Laun
     }
 }
 
-fn roll_back_status(state: &AppState) {
-    let status = status_after_failed_transition(
-        state.game_process.is_running(),
-        state.game_process.is_paused(),
-    );
-    match status {
-        LauncherStatus::Menu => state.shared.set_status(status),
+/// Publishes where the launcher is after such a transition, asked for on the
+/// screen or over MQTT.
+pub(crate) fn roll_back_status(shared: &SharedLauncherState, game_process: &GameProcessManager) {
+    let running = game_process.is_running();
+    if !running && game_process.is_running_or_launching() {
+        // Refused because of another launch, which goes on.
+        shared.set_status(LauncherStatus::Launching);
+        return;
+    }
+    match status_after_failed_transition(running, game_process.is_paused()) {
+        LauncherStatus::Menu => shared.set_status(LauncherStatus::Menu),
         // A game survived the failed transition - re-point the published
         // game id at the process that is actually running, not at whatever
         // the frontend had selected when it asked for the launch.
-        _ => state
-            .shared
-            .set_status_and_game(status, state.game_process.current_game_id_snapshot()),
+        status => shared.set_status_and_game(status, game_process.current_game_id_snapshot()),
     }
 }
 
@@ -105,6 +107,25 @@ fn launch_moment(shared: &SharedLauncherState) -> Result<Instant, LauncherError>
     Ok(now)
 }
 
+/// The launch option at `option` of game `id`, when it is there and may be
+/// started.
+fn launchable(
+    state: &AppState,
+    app_handle: &tauri::AppHandle,
+    id: &str,
+    option: Option<usize>,
+) -> Result<crate::types::LaunchOption, LauncherError> {
+    let launch_option = find_option(&state.library.snapshot().games, id, option)?.clone();
+    if crate::remote::is_preview(state, id)
+        && !crate::remote::players(app_handle).is_some_and(|p| p.may_preview(id))
+    {
+        return Err(LauncherError::Other(format!(
+            "'{id}' is a preview for admins - sign in to play it"
+        )));
+    }
+    Ok(launch_option)
+}
+
 /// Launches game `id` with its launch option at `option` (0-based; the
 /// first option when omitted). `slot` (1-3) picks the signed-in player's
 /// memory card for a personal-save option.
@@ -116,16 +137,10 @@ pub async fn launch_game(
     app_handle: tauri::AppHandle,
     state: State<'_, AppState>,
 ) -> Result<(), LauncherError> {
-    // The page's countdown has set a status of its own.
-    let asked_at = launch_moment(&state.shared).inspect_err(|_| roll_back_status(&state))?;
-    let launch_option = find_option(&state.library.snapshot().games, &id, option)?.clone();
-    if crate::remote::is_preview(&state, &id)
-        && !crate::remote::players(&app_handle).is_some_and(|p| p.may_preview(&id))
-    {
-        return Err(LauncherError::Other(format!(
-            "'{id}' is a preview for admins - sign in to play it"
-        )));
-    }
+    let (asked_at, launch_option) = launch_moment(&state.shared)
+        .and_then(|now| Ok((now, launchable(&state, &app_handle, &id, option)?)))
+        // The page's countdown has set a status of its own.
+        .inspect_err(|_| roll_back_status(&state.shared, &state.game_process))?;
     state.shared.set_status(LauncherStatus::Launching);
 
     let launched = {
@@ -147,7 +162,7 @@ pub async fn launch_game(
 
     launched.inspect_err(|e| {
         log::warn!("launch_game '{id}' failed: {e}");
-        roll_back_status(&state);
+        roll_back_status(&state.shared, &state.game_process);
     })
 }
 
@@ -498,7 +513,7 @@ fn resume_game(state: &AppState, caller: &str) -> Result<(), LauncherError> {
     state.shared.set_status(LauncherStatus::Playing);
     state.game_process.resume().inspect_err(|e| {
         log::warn!("{caller}: resuming the game failed: {e}");
-        roll_back_status(state);
+        roll_back_status(&state.shared, &state.game_process);
     })
 }
 
@@ -999,6 +1014,23 @@ mod tests {
             status_after_failed_transition(true, true),
             LauncherStatus::Overlay
         );
+    }
+
+    // The screen and MQTT at once: the refused one said `menu` while the other
+    // one's game was still coming up.
+    #[test]
+    fn a_refused_launch_reports_the_one_under_way() {
+        let s = Station::new();
+        let refused = || {
+            roll_back_status(&s.shared, &s.game_process);
+            Ok(())
+        };
+        let launched = s.game_process.launch_exclusive(|| Ok(()), refused, || {});
+        assert!(launched.is_ok());
+        assert_eq!(s.shared.status_snapshot(), LauncherStatus::Launching);
+
+        roll_back_status(&s.shared, &s.game_process);
+        assert_eq!(s.shared.status_snapshot(), LauncherStatus::Menu);
     }
 
     // The lock must only undo a pause it caused: resuming a game the in-game

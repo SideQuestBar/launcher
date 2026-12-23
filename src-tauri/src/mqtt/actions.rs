@@ -197,15 +197,19 @@ pub(super) fn dispatch_action(
     // hard-coded verb (`"lock"` for a `lock_toggle` command) silently breaks
     // automations that match on `cmd_result.action`.
     let request_id = extract_request_id(parsed);
-    let publish_result = |ok: bool, message: &str| {
-        let payload = command_result_payload(action, ok, message, request_id.as_deref());
-        if let Ok(s) = serde_json::to_string(&payload) {
-            // try_publish (non-blocking) - `dispatch_action` runs on the network
-            // thread that drives the eventloop. A blocking `publish` here could
-            // deadlock if the request queue is saturated. Dropping an ack on a
-            // full queue is acceptable.
-            if let Err(e) = client.try_publish(&topics.cmd_result, parse_qos(cfg.qos), false, s) {
-                log::debug!("MQTT cmd_result drop ({}): {}", action, e);
+    let publish_result = {
+        let (client, topic, qos) = (client.clone(), topics.cmd_result.clone(), cfg.qos);
+        let (action, request_id) = (action.to_string(), request_id.clone());
+        move |ok: bool, message: &str| {
+            let payload = command_result_payload(&action, ok, message, request_id.as_deref());
+            if let Ok(s) = serde_json::to_string(&payload) {
+                // try_publish (non-blocking) - `dispatch_action` runs on the network
+                // thread that drives the eventloop. A blocking `publish` here could
+                // deadlock if the request queue is saturated. Dropping an ack on a
+                // full queue is acceptable.
+                if let Err(e) = client.try_publish(&topic, parse_qos(qos), false, s) {
+                    log::debug!("MQTT cmd_result drop ({action}): {e}");
+                }
             }
         }
     };
@@ -322,25 +326,12 @@ pub(super) fn dispatch_action(
             }
         },
         "launch_game" => {
-            // Reset helper: clears `last_launch_request` and republishes
-            // state so HA's launch-game select widget snaps back to blank.
-            // Called on every exit path of this branch (success, missing
-            // payload, unknown game, spawn error) so the widget can never
-            // get stuck holding a stale value.
-            let reset_launch_request = || {
-                {
-                    let mut last = lock_or_recover(&shared.last_launch_request);
-                    *last = None;
-                }
-                shared.trigger_publish();
-            };
-
             let game_id = match extract_game_id(raw_payload, parsed) {
                 Some(id) if !id.is_empty() => id,
                 _ => {
                     log::warn!("MQTT launch_game: missing gameId");
                     publish_result(false, "missing gameId");
-                    reset_launch_request();
+                    reset_launch_request(shared);
                     return;
                 }
             };
@@ -350,7 +341,7 @@ pub(super) fn dispatch_action(
                 Err(e) => {
                     log::warn!("MQTT launch_game: {e}");
                     publish_result(false, &e);
-                    reset_launch_request();
+                    reset_launch_request(shared);
                     return;
                 }
             };
@@ -382,7 +373,7 @@ pub(super) fn dispatch_action(
                                 game.launch_options.len()
                             ),
                         );
-                        reset_launch_request();
+                        reset_launch_request(shared);
                         return;
                     };
                     if launch_option.personal_save {
@@ -391,7 +382,7 @@ pub(super) fn dispatch_action(
                             false,
                             "personal saves can only be started on the station by a signed-in player",
                         );
-                        reset_launch_request();
+                        reset_launch_request(shared);
                         return;
                     }
                     let request = LaunchRequest {
@@ -401,18 +392,28 @@ pub(super) fn dispatch_action(
                         slot: None,
                         asked_at: std::time::Instant::now(),
                     };
-                    let launched = launch_with_status_rollback(shared, || {
-                        // It is kept in front of everything, the game included.
-                        crate::browser::close(app_handle, shared);
-                        crate::launch::start(app_handle, game_process, shared, runners, &request)
-                    });
-                    match launched {
-                        Ok(()) => publish_result(true, &format!("launching {}", game_id)),
-                        Err(e) => {
-                            log::warn!("MQTT launch_game failed: {}", e);
-                            publish_result(false, &e.to_string());
+                    let (app, game_process) = (app_handle.clone(), Arc::clone(game_process));
+                    let (shared, runners) = (Arc::clone(shared), Arc::clone(runners));
+                    let publish_result = publish_result.clone();
+                    // This thread keeps the connection to the broker alive and
+                    // takes the next command, `close_game` for one. The launch
+                    // can take a minute, while a player's save is loaded.
+                    std::thread::spawn(move || {
+                        let launched = launch_with_status_rollback(&shared, &game_process, || {
+                            // It is kept in front of everything, the game included.
+                            crate::browser::close(&app, &shared);
+                            crate::launch::start(&app, &game_process, &shared, &runners, &request)
+                        });
+                        match launched {
+                            Ok(()) => publish_result(true, &format!("launching {game_id}")),
+                            Err(e) => {
+                                log::warn!("MQTT launch_game failed: {e}");
+                                publish_result(false, &e.to_string());
+                            }
                         }
-                    }
+                        reset_launch_request(&shared);
+                    });
+                    return;
                 }
                 None => {
                     log::warn!("MQTT launch_game: game '{}' not found", game_id);
@@ -422,7 +423,7 @@ pub(super) fn dispatch_action(
 
             // Always reset - even on failure, HA shouldn't think the
             // selection is still pending.
-            reset_launch_request();
+            reset_launch_request(shared);
         }
         "only_game" => {
             // Payload semantics:
@@ -609,6 +610,15 @@ fn set_lock(app_handle: &tauri::AppHandle, shared: &SharedLauncherState, locked:
     let _ = app_handle.emit("lock_changed", LockChangedPayload { locked });
 }
 
+/// Clears `last_launch_request` and republishes the state, so that HA's
+/// launch-game select widget snaps back to blank. Called on every way out of
+/// `launch_game` (success, missing payload, unknown game, spawn error), so that
+/// the widget can never get stuck holding a stale value.
+fn reset_launch_request(shared: &SharedLauncherState) {
+    *lock_or_recover(&shared.last_launch_request) = None;
+    shared.trigger_publish();
+}
+
 /// Move the launcher into `Launching`, run `launch`, and roll the status back
 /// when the attempt fails.
 ///
@@ -618,15 +628,11 @@ fn set_lock(app_handle: &tauri::AppHandle, shared: &SharedLauncherState, locked:
 /// indefinitely.
 fn launch_with_status_rollback(
     shared: &SharedLauncherState,
+    game_process: &GameProcessManager,
     launch: impl FnOnce() -> Result<(), LauncherError>,
 ) -> Result<(), LauncherError> {
-    let previous = shared.status_snapshot();
     shared.set_status(LauncherStatus::Launching);
-    let result = launch();
-    if result.is_err() {
-        shared.set_status(previous);
-    }
-    result
+    launch().inspect_err(|_| crate::commands::roll_back_status(shared, game_process))
 }
 
 /// Move the launcher into `Exiting` and run `stop`, but only when a game is
@@ -811,6 +817,11 @@ mod tests {
         SharedLauncherState::new(tx)
     }
 
+    fn no_game() -> GameProcessManager {
+        let nowhere = std::env::temp_dir().join("sidelauncher-no-such-playtime.json");
+        GameProcessManager::new(Arc::new(crate::playtime::PlaytimeStore::load(nowhere)))
+    }
+
     // ── resolve_action / retained inbound (MQTT-35) ─────────────────────────
 
     #[test]
@@ -891,7 +902,11 @@ mod tests {
     fn failed_launch_rolls_the_status_back() {
         let shared = fresh_shared();
         shared.set_status(LauncherStatus::Menu);
-        let res = launch_with_status_rollback(&shared, || Err(LauncherError::AlreadyRunning));
+        let res = launch_with_status_rollback(&shared, &no_game(), || {
+            // `cmd/close_game` calls it off meanwhile.
+            shared.set_status(LauncherStatus::Exiting);
+            Err(LauncherError::Cancelled)
+        });
         assert!(res.is_err());
         assert_eq!(
             shared.status_snapshot(),
@@ -900,22 +915,34 @@ mod tests {
         );
     }
 
+    // Two commands at once, and the first one's game came up in between.
+    #[test]
+    fn a_refused_launch_leaves_the_running_game_its_status() {
+        let (shared, game_process) = (fresh_shared(), no_game());
+        shared.set_status(LauncherStatus::Launching);
+        let refused = launch_with_status_rollback(&shared, &game_process, || {
+            game_process.pretend_launched("celeste", std::time::Instant::now());
+            shared.set_status_and_game(LauncherStatus::Playing, Some("celeste".into()));
+            Err(LauncherError::AlreadyRunning)
+        });
+        assert!(refused.is_err());
+        assert_eq!(shared.status_snapshot(), LauncherStatus::Playing);
+    }
+
     #[test]
     fn successful_launch_stays_in_launching() {
         // The watcher thread spawned by a successful launch is what moves the
         // status on from here - the helper must not undo it.
         let shared = fresh_shared();
         shared.set_status(LauncherStatus::Menu);
-        assert!(launch_with_status_rollback(&shared, || Ok(())).is_ok());
+        assert!(launch_with_status_rollback(&shared, &no_game(), || Ok(())).is_ok());
         assert_eq!(shared.status_snapshot(), LauncherStatus::Launching);
     }
 
     // Firefox came up and stayed in front of the game.
     #[test]
     fn no_page_is_opened_over_a_game_that_is_being_started() {
-        let dir = tempfile::tempdir().unwrap();
-        let playtime = crate::playtime::PlaytimeStore::load(dir.path().join("playtime.json"));
-        let game_process = GameProcessManager::new(Arc::new(playtime));
+        let game_process = no_game();
         assert_eq!(page_allowed(&game_process), Ok(()));
 
         let refused = || {
