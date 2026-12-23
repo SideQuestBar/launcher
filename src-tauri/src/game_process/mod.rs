@@ -442,8 +442,8 @@ impl GameProcessManager {
     /// Sends SIGSTOP to freeze the running game. Signals the whole process
     /// group when we own one (executable/Proton launches) so wrapper-script
     /// games freeze the actual game, not just the wrapper, and what Wine moved
-    /// out of that group. For Steam games, stops the reaper (best-effort; the
-    /// reaper may not propagate to child games).
+    /// out of that group. For Steam games, Steam's wrappers and everything they
+    /// started.
     pub fn pause(&self) -> Result<(), LauncherError> {
         // A game that is being closed has to run on for its last save.
         if self.stop_requested.load(Ordering::SeqCst) {
@@ -459,7 +459,7 @@ impl GameProcessManager {
             // running underneath it, which desyncs resume() too.
             let group = signal_group_succeeded(pgid, libc::SIGSTOP);
             let tagged = lock_or_recover(&self.game_tag).clone();
-            if tagged.is_some_and(|tag| freeze_tagged_processes(&tag)) || group {
+            if tagged.is_some_and(|tag| freeze(|| tagged_processes(&tag))) || group {
                 *self
                     .game_paused
                     .lock()
@@ -483,6 +483,13 @@ impl GameProcessManager {
             return Ok(());
         }
         drop(lock);
+
+        if let Some(app_id) = *lock_or_recover(&self.current_steam_app_id) {
+            if freeze(|| steam_processes(&steam_wrappers(app_id))) {
+                *lock_or_recover(&self.game_paused) = true;
+            }
+            return Ok(());
+        }
 
         if let Some(pid) = *self
             .watched_pid
@@ -551,7 +558,13 @@ impl GameProcessManager {
             .watched_pid
             .lock()
             .map_err(|_| LauncherError::LockPoisoned)?;
-        if let Some(pid) = watched {
+        if let Some(app_id) = *lock_or_recover(&self.current_steam_app_id) {
+            let pids = steam_processes(&steam_wrappers(app_id));
+            log::info!("resume: sending SIGCONT to the Steam game: {pids:?}");
+            for pid in pids {
+                let _ = crate::util::signal_pid(pid, libc::SIGCONT);
+            }
+        } else if let Some(pid) = watched {
             log::info!("resume: sending SIGCONT to watched pid={}", pid);
             let _ = crate::util::signal_pid(pid, libc::SIGCONT);
         }
@@ -641,13 +654,12 @@ fn tagged_processes(tag: &str) -> Vec<u32> {
     crate::proc::find_processes_by_environ(&crate::proc::LinuxProcSource, tag)
 }
 
-/// SIGSTOPs every process started with the environment entry `tag`; whether
-/// there was one.
-fn freeze_tagged_processes(tag: &str) -> bool {
+/// SIGSTOPs every process of the game that `find` finds; whether there was one.
+fn freeze(find: impl Fn() -> Vec<u32>) -> bool {
     let mut frozen = Vec::new();
     // A few rounds: a process can fork between a scan and its SIGSTOP.
     for _ in 0..5 {
-        let mut new = tagged_processes(tag);
+        let mut new = find();
         new.retain(|pid| !frozen.contains(pid) && signal_succeeded(*pid, libc::SIGSTOP));
         if new.is_empty() {
             break;
@@ -694,6 +706,26 @@ pub(super) fn kill_tagged_processes(tag: &str) {
     });
 }
 
+/// Steam's wrappers around the game `app_id`, which carry its id in their
+/// arguments.
+fn steam_wrappers(app_id: u64) -> Vec<u32> {
+    let needle = format!("AppId={app_id}\0");
+    crate::proc::find_processes_by_cmdline(&crate::proc::LinuxProcSource, &needle)
+}
+
+/// `wrappers` and everything they started, the game itself among it.
+fn steam_processes(wrappers: &[u32]) -> Vec<u32> {
+    let mut all: Vec<u32> = Vec::new();
+    for root in wrappers {
+        for pid in crate::proc::all_descendants(&crate::proc::LinuxProcSource, *root) {
+            if !all.contains(&pid) {
+                all.push(pid);
+            }
+        }
+    }
+    all
+}
+
 /// Kills every Steam helper / reaper process associated with `app_id` plus
 /// all of their descendants and process groups. Uses two passes (SIGTERM →
 /// SIGKILL) so well-behaved processes (most Steam Linux Runtime helpers)
@@ -712,9 +744,8 @@ pub(super) fn kill_tagged_processes(tag: &str) {
 ///
 /// Returns the processes it told to end.
 pub fn kill_steam_app(app_id: u64) -> Vec<u32> {
-    let needle = format!("AppId={app_id}\0");
     let src = crate::proc::LinuxProcSource;
-    let roots = crate::proc::find_processes_by_cmdline(&src, &needle);
+    let roots = steam_wrappers(app_id);
 
     if roots.is_empty() {
         log::info!("kill_steam_app: no processes matching AppId={app_id} found");
@@ -724,14 +755,7 @@ pub fn kill_steam_app(app_id: u64) -> Vec<u32> {
     // Snapshot every PID we want gone - root + descendants - before sending
     // any signal. A process that forks during SIGTERM otherwise escapes
     // SIGKILL.
-    let mut all_pids: Vec<u32> = Vec::new();
-    for root in &roots {
-        for pid in crate::proc::all_descendants(&src, *root) {
-            if !all_pids.contains(&pid) {
-                all_pids.push(pid);
-            }
-        }
-    }
+    let all_pids = steam_processes(&roots);
 
     log::info!(
         "kill_steam_app: AppId={} → {} root(s), {} total pid(s) to terminate",
@@ -1044,6 +1068,34 @@ mod tests {
         assert!(frozen, "the game kept running behind the menu");
         assert_eq!(window_owner, Some(starter.id()));
         assert!(running && paused_alone);
+    }
+
+    // Only Steam's wrapper was frozen. The game went on behind the menu, and got
+    // every press meant for the menu.
+    #[test]
+    fn pausing_freezes_a_steam_game_not_only_steams_wrapper() {
+        let m = dummy_manager();
+        // No real app has such an id, and no other test uses it.
+        let app_id = 4_300_000_000 + u64::from(std::process::id());
+        let game = Escaped::spawn(
+            &game_tag_entry(),
+            &format!("(sh -c 'sleep 30 & echo $! > $PIDFILE; wait' sh AppId={app_id} &); exit 0"),
+        );
+        let wrapper = crate::proc::find_process_by_cmdline(
+            &crate::proc::LinuxProcSource,
+            &format!("AppId={app_id}\0"),
+        );
+        assert!(wrapper.is_some_and(|pid| pid != game.pid));
+        *m.current_steam_app_id.lock().unwrap() = Some(app_id);
+        *m.watched_pid.lock().unwrap() = wrapper;
+
+        m.pause().unwrap();
+        let frozen = m.is_paused() && becomes(|| game.state() == Some('T'));
+        let window_owner = m.unfreeze().unwrap();
+        let running = !m.is_paused() && becomes(|| game.state() == Some('S'));
+        assert!(frozen, "the game kept running behind the menu");
+        assert!(running);
+        assert_eq!(window_owner, wrapper);
     }
 
     // Guide, or a lock, in the seconds a game takes to close: frozen, it could

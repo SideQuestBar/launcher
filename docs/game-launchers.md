@@ -56,7 +56,7 @@ The appmanifest lookup walks all known Steam install paths (native, Flatpak `com
 
 - Requires Steam to be installed (Steam doesn't have to be running - discovery has no deadline, so cold-start and pre-launch updates are covered).
 - If the game never actually starts (wrong app id, dismissed Steam dialog, …) the launcher stays in the Playing view until the user cancels via the in-game menu (Guide → Exit game). The cancel aborts discovery within 500 ms and sweeps any `AppId=<id>` processes that did appear, so nothing is left running. The in-game idle auto-close prompt (if enabled) is the backstop for a launch nobody is waiting on.
-- `SIGSTOP`/`SIGCONT` for the in-game menu pause/resume targets the first AppId-matching process (typically the Steam reaper); child game processes may or may not honour the signal depending on the game.
+- The in-game menu, the idle prompt and a lock freeze (`SIGSTOP`) every process with `AppId=<id>` in its cmdline and everything it started. With the Flatpak or Snap version of Steam those can be out of sight: the game then keeps running behind the menu.
 
 ---
 
@@ -292,7 +292,7 @@ stop()  // Steam-specific path
 
 When the user presses the Guide/Home button while a game is running:
 
-1. `SIGSTOP` is sent to the game's process group and to every process with the launch's tag (executable/Proton launches), or to the Steam reaper / emulator process for the other launcher types.
+1. `SIGSTOP` is sent to the game's process group and to every process with the launch's tag (executable/Proton launches), to Steam's wrapper processes and everything they started (Steam), or to the emulator process.
 2. The launcher window is raised to the foreground.
 3. The in-game menu overlay appears.
 4. User chooses **Resume**: `SIGCONT` is sent, then the game window is re-focused after a brief delay.
