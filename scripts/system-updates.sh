@@ -139,7 +139,8 @@ configure_debian() { dpkg --configure -a --force-confdef --force-confold; }
 download_debian() {
   # `check` waits for another package manager to finish, which dpkg doesn't.
   "${APT[@]}" check 2>/dev/null || configure_debian
-  "${APT[@]}" update
+  # By default, a mirror that can't be reached is only a warning.
+  "${APT[@]}" -o APT::Update::Error-Mode=any update
   PACKAGES=$("${APT[@]}" -s upgrade --with-new-pkgs | sed -n '/^Inst /p' | wc -l)
   (( PACKAGES )) || return 0
   "${APT[@]}" --download-only upgrade --with-new-pkgs

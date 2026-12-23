@@ -206,7 +206,8 @@ fn check_debian(cache: &Path) -> Result<Pending, String> {
             .args(args);
         run(&mut cmd, TIMEOUT)
     };
-    if apt(&["-q", "update"])?.0 != 0 {
+    // By default, a mirror that can't be reached is only a warning.
+    if apt(&["-q", "-o", "APT::Update::Error-Mode=any", "update"])?.0 != 0 {
         return Err("apt-get cannot fetch the package lists".into());
     }
     let (code, output) = apt(&["-s", "upgrade", "--with-new-pkgs"])?;
@@ -277,6 +278,8 @@ pub fn pending(family: Family, cache: &Path) -> Result<Pending, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serial_test::serial;
+    use std::os::unix::fs::PermissionsExt;
 
     #[test]
     fn the_family_comes_from_id_and_id_like() {
@@ -332,6 +335,26 @@ mod tests {
         assert_eq!(got[1].from, None);
         assert!(!got[1].security);
         assert!(got[2].security);
+    }
+
+    // By default `apt-get update` ends with 0 when it reaches no mirror at
+    // all: the station then said "0 pending, checked just now".
+    #[test]
+    #[serial]
+    fn a_check_without_a_network_is_an_error_on_debian() {
+        let dir = tempfile::tempdir().unwrap();
+        let apt = dir.path().join("apt-get");
+        let offline = "#!/bin/sh\ncase \"$*\" in\n*Error-Mode=any*update) exit 100 ;;\nesac\n";
+        std::fs::write(&apt, offline).unwrap();
+        std::fs::set_permissions(&apt, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = std::env::var("PATH").unwrap();
+        std::env::set_var("PATH", format!("{}:{path}", dir.path().display()));
+        let checked = check_debian(&dir.path().join("cache"));
+        std::env::set_var("PATH", path);
+        assert_eq!(
+            checked.unwrap_err(),
+            "apt-get cannot fetch the package lists"
+        );
     }
 
     #[test]
