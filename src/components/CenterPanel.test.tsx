@@ -69,6 +69,25 @@ describe('CenterPanel', () => {
     expect(queryByText('Celeste')).toBeNull();
   });
 
+  it('draws a QR code only for a link that fits in one', () => {
+    const shop = (qrUrl: string) =>
+      renderWithStore(
+        () => <CenterPanel />,
+        (a) => a.setData([game({ qrUrl, qrLabel: 'Shop' })], cats),
+      );
+    const link = 'https://x.invalid/';
+    const longest = shop(link + 'a'.repeat(2953 - link.length));
+    expect(longest.getByText('Shop')).toBeInTheDocument();
+    longest.unmount();
+    // 2,954 bytes; 1,000 characters of three bytes each.
+    for (const rest of ['a'.repeat(2954 - link.length), '游'.repeat(1000)]) {
+      const tooLong = shop(link + rest);
+      expect(tooLong.getByText('Celeste')).toBeInTheDocument();
+      expect(tooLong.queryByText('Shop')).toBeNull();
+      tooLong.unmount();
+    }
+  });
+
   it('shows the publisher credit when a publisher is set', () => {
     const { getByText } = renderWithStore(
       () => <CenterPanel />,

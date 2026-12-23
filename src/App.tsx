@@ -376,7 +376,11 @@ function LauncherApp() {
         ]);
         const games = rawGames.map((g) => resolveGameAssetUrls(g));
         await preloadImages(games);
-        actions.reloadData(games, categories);
+        // The first load failed: this one takes its place.
+        if (state.view === 'loading') {
+          actions.setData(games, categories);
+          actions.setView('main');
+        } else actions.reloadData(games, categories);
       });
       await registerStep('library listener', () =>
         listen('library_changed', () => libraryReloader.request()),
@@ -398,9 +402,10 @@ function LauncherApp() {
         refetchPlaytimes();
         await preloadImages(games);
         actions.setView('main');
-        libraryReloader.start();
       } catch (err) {
         logError('Failed to load launcher data', err);
+      } finally {
+        libraryReloader.start();
       }
 
       // Shared Konami sequence (keyboard keys are mapped to their controller-action equivalents)

@@ -156,7 +156,7 @@ launchers:
 | `releaseDate` | text or number | **yes** | Free text, usually the year: `2018`, `"Q3 2025"`, `"TBA"`. |
 | `tags` | list of text | no | Genre chips, e.g. `[Platformer, Co-op, Pixel Art]`. 3-6 short tags read best. |
 | `description` | text block or list | no | See [Description](#description). |
-| `qrUrl` | text (URL) | no | Rendered as a QR code next to the description (store page, website, wishlist link). |
+| `qrUrl` | text (URL) | no | Rendered as a QR code next to the description (store page, website, wishlist link). A QR code holds 2,953 bytes; a longer link isn't shown. |
 | `qrLabel` | text | no | Caption above the QR code, e.g. `"Wishlist on Steam"`. |
 | `launchers` | list | **yes** | One or more launch options, at least one. See [Launch options](#launch-options-launchers). `launcher` is accepted as an alias - use one or the other, not both. |
 | `controllerLayout` | mapping | no | What each controller button does in your game. See [Controller layout](#controller-layout-controllerlayout). |

@@ -7,6 +7,7 @@ import { formatCountries } from '../lib/country';
 import { subscribe } from '../lib/eventBus';
 import { registerPanelScroller } from '../panelEvents';
 import { useLauncherStore } from '../store';
+import type { Game } from '../types';
 import s from './CenterPanel.module.css';
 import LeaderboardPanel from './LeaderboardPanel';
 
@@ -23,6 +24,12 @@ function formatPlaytime(seconds: number): string | null {
     hours: String(hours),
     minutes: String(minutes),
   });
+}
+
+/** The game's link, unless it has more bytes than a QR code holds: drawing it would throw. */
+function qrLink(game: Game): string | undefined {
+  const url = game.qrUrl;
+  return url && new TextEncoder().encode(url).length <= 2953 ? url : undefined;
 }
 
 // Pixels scrolled per up/down nav tick. Kept small so a single press
@@ -159,7 +166,7 @@ export default function CenterPanel() {
 
             <div class={s.panelRight}>
               <LeaderboardPanel />
-              <Show when={game().qrUrl}>
+              <Show when={qrLink(game())}>
                 {(qrUrl) => (
                   <div class={s.qrSection}>
                     <QrCode.Root value={qrUrl()} class={s.qrCode}>

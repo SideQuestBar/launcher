@@ -3,7 +3,10 @@
 // safe-scheme allowlist (https:, mailto:, game-asset:, app-asset:, #, /).
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { logError } from './log';
 import { renderMarkdown } from './markdown';
+
+vi.mock('./log', () => ({ logError: vi.fn() }));
 
 describe('renderMarkdown', () => {
   it('strips <script> tags', () => {
@@ -124,6 +127,13 @@ describe('renderMarkdown', () => {
     const out = renderMarkdown('<a href="\t\njavascript:alert(1)">x</a>');
     expect(out).not.toMatch(/href="\s*javascript:/i);
     expect(out).not.toContain('javascript:');
+  });
+
+  it('shows a text too deeply nested to render as it was written', () => {
+    const out = renderMarkdown(`${'>'.repeat(20_000)} <b onclick="x()">deep</b>\n\nSecond`);
+    expect(out).toContain('&gt; &lt;b onclick="x()"&gt;deep&lt;/b&gt;</p>');
+    expect(out).toContain('<p>Second</p>');
+    expect(logError).toHaveBeenCalledWith('Cannot render Markdown', expect.any(RangeError));
   });
 
   it('strips srcset, poster and background (image loads outside the src check)', () => {

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { marked } from 'marked';
+import { logError } from './log';
 import { resolveAssetUrl } from './media';
 import { packageImagePath } from './packagePath';
 
@@ -130,9 +131,23 @@ export interface RenderMarkdownOptions {
 }
 
 export function renderMarkdown(input: string, options: RenderMarkdownOptions = {}): string {
-  const raw = marked.parse(input, { async: false }) as string;
-  const tpl = document.createElement('template');
-  tpl.innerHTML = raw;
-  sanitizeNode(tpl.content, options.gameId);
-  return tpl.innerHTML;
+  try {
+    const raw = marked.parse(input, { async: false }) as string;
+    const tpl = document.createElement('template');
+    tpl.innerHTML = raw;
+    sanitizeNode(tpl.content, options.gameId);
+    return tpl.innerHTML;
+  } catch (err) {
+    // Thousands of nested quotes overflow the parser's stack. Callers render
+    // while a game starts, so they get the plain text instead of an exception.
+    logError('Cannot render Markdown', err);
+    return input
+      .split(/\n\s*\n/)
+      .map((text) => {
+        const p = document.createElement('p');
+        p.textContent = text;
+        return p.outerHTML;
+      })
+      .join('\n');
+  }
 }

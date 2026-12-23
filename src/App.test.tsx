@@ -192,6 +192,25 @@ describe('App boot', () => {
   // every later registration (including the idle timer) silently never
   // happened and nothing was logged, leaving a launcher that renders but
   // ignores the controller.
+  it('makes up for a failed first load with the next library change', async () => {
+    const answer = vi.mocked(invoke).getMockImplementation();
+    let failing = true;
+    vi.mocked(invoke).mockImplementation(async (cmd, args) => {
+      if (cmd === 'get_games' && failing) throw new Error('nope');
+      return answer?.(cmd, args);
+    });
+    render(() => <App />);
+    await waitFor(() =>
+      expect(logError).toHaveBeenCalledWith('Failed to load launcher data', expect.anything()),
+    );
+    expect(appState().view).toBe('loading');
+
+    failing = false;
+    handlers.get('library_changed')?.({ payload: null });
+    await waitFor(() => expect(appState().view).toBe('main'));
+    expect(appActions().currentGame()?.id).toBe('celeste');
+  });
+
   it('logs a failed listener registration and still registers the rest', async () => {
     vi.mocked(listen).mockImplementation((name, handler) => {
       if (name === 'controller_input') return Promise.reject(new Error('ipc down'));
