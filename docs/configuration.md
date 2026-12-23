@@ -153,6 +153,11 @@ the download, the install still completes but the relaunch is skipped, so
 the new version takes effect the next time the launcher starts instead of
 killing the player's session and orphaning the game process.
 
+The new AppImage is written next to the installed one and takes its place in one
+step once it is complete, so a power cut during an update leaves a launcher that
+starts. The cabinet's user must be able to write in that folder (`~/.local/bin`
+is fine), and it needs room for a second copy.
+
 Whatever `enabled` says, a check or an installation can be asked for over
 MQTT: [`cmd/check_launcher_update` and `cmd/launcher_update`](mqtt.md), on the
 same `channel`. An installation asked for that way never relaunches: the new

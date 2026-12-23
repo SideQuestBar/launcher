@@ -44,6 +44,7 @@ use crate::game_process::GameProcessManager;
 use crate::remote::saves::Saves;
 use crate::util::lock_or_recover;
 use serde::Serialize;
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::Manager;
@@ -87,6 +88,49 @@ fn game_is_running(app: &tauri::AppHandle) -> bool {
         log::warn!("updater: launcher state unavailable, assuming a game may be running");
     }
     must_not_disturb(state.map(|s| busy(&s.game_process, &s.saves)))
+}
+
+/// Puts a downloaded AppImage in the place of the one at `path`. Used instead
+/// of the plugin's `install`, which moves the old file away and then writes to
+/// `path`: a power cut leaves no launcher, or half of one. Here `path` is the
+/// old launcher until the new one is complete and on the disk.
+fn replace_appimage(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    use std::io::{ErrorKind, Write};
+    use std::os::unix::fs::{fchown, MetadataExt, PermissionsExt};
+
+    if !bytes.starts_with(b"\x7fELF") {
+        return Err("the update is not an AppImage".into());
+    }
+    // The file behind a symlink, not the link.
+    let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let (Some(folder), Some(name)) = (path.parent(), path.file_name()) else {
+        return Err(format!("{} is not a file", path.display()));
+    };
+    let old = path.metadata().ok();
+    // Always the same name: updates that were cut off don't pile up.
+    let new = folder.join(format!(".{}.new", name.to_string_lossy()));
+    let replace = || -> std::io::Result<()> {
+        match std::fs::remove_file(&new) {
+            Err(e) if e.kind() != ErrorKind::NotFound => return Err(e),
+            _ => {}
+        }
+        let mut file = std::fs::File::create_new(&new)?;
+        file.write_all(bytes)?;
+        if let Some(old) = &old {
+            // Refused for somebody else's file: then it becomes ours.
+            let _ = fchown(&file, Some(old.uid()), Some(old.gid()));
+        }
+        let mode = old.map_or(0o755, |m| m.mode() & 0o777);
+        file.set_permissions(std::fs::Permissions::from_mode(mode))?;
+        file.sync_all()?;
+        std::fs::rename(&new, &path)
+    };
+    replace().map_err(|e| {
+        let _ = std::fs::remove_file(&new);
+        format!("cannot write in {}: {e}", folder.display())
+    })?;
+    crate::remote::model::fsync_dir(folder);
+    Ok(())
 }
 
 fn clip(text: &str) -> String {
@@ -374,9 +418,9 @@ impl LauncherUpdates {
             r.progress(done, size);
             r.activity = Activity::Installing;
         });
-        if let Err(e) = update.install(bytes) {
+        if let Err(e) = install(&app, bytes).await {
             log::error!("updater: install failed: {e}");
-            self.update(|r| r.install_failed(&e.to_string()));
+            self.update(|r| r.install_failed(&e));
             return;
         }
         self.update(|r| r.installed(update.version.clone()));
@@ -397,6 +441,15 @@ impl LauncherUpdates {
         log::info!("updater: update applied - relaunching");
         app.restart();
     }
+}
+
+/// `bytes` come from the plugin's `download`, which checked their signature.
+async fn install(app: &tauri::AppHandle, bytes: Vec<u8>) -> Result<(), String> {
+    // What a restart runs.
+    let path = tauri::process::current_binary(&app.env()).map_err(|e| e.to_string())?;
+    tauri::async_runtime::spawn_blocking(move || replace_appimage(&path, &bytes))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 /// Asks the channel's manifest for a version newer than this one.
@@ -425,6 +478,8 @@ mod tests {
     use crate::remote::model::RemotePaths;
     use crate::remote::uploads::Uploads;
     use std::collections::HashMap;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::PathBuf;
 
     fn report() -> Report {
         Report::new(&UpdaterConfig::default())
@@ -568,6 +623,90 @@ mod tests {
         );
         assert_eq!(during, Some((false, true)));
         assert!(!busy(&games, &saves));
+    }
+
+    const OLD: &[u8] = b"\x7fELF the old launcher";
+    const NEW: &[u8] = b"\x7fELF the new launcher, a bit longer";
+
+    fn installed(mode: u32) -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("launcher.AppImage");
+        std::fs::write(&path, OLD).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+        (dir, path)
+    }
+
+    fn names(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    }
+
+    fn mode(path: &Path) -> u32 {
+        path.metadata().unwrap().permissions().mode() & 0o7777
+    }
+
+    #[test]
+    fn a_new_appimage_takes_the_place_and_the_mode_of_the_old_one() {
+        for wanted in [0o755, 0o700, 0o555] {
+            let (dir, path) = installed(wanted);
+            replace_appimage(&path, NEW).unwrap();
+            assert_eq!(std::fs::read(&path).unwrap(), NEW);
+            assert_eq!(mode(&path), wanted);
+            assert_eq!(names(dir.path()), ["launcher.AppImage"]);
+        }
+    }
+
+    #[test]
+    fn a_deleted_appimage_comes_back_executable() {
+        let (_dir, path) = installed(0o755);
+        std::fs::remove_file(&path).unwrap();
+        replace_appimage(&path, NEW).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), NEW);
+        assert_eq!(mode(&path), 0o755);
+    }
+
+    #[test]
+    fn what_an_update_cut_off_by_a_power_cut_left_is_no_obstacle() {
+        let (dir, path) = installed(0o555);
+        let left = dir.path().join(".launcher.AppImage.new");
+        std::fs::write(&left, b"\x7fELF half").unwrap();
+        std::fs::set_permissions(&left, std::fs::Permissions::from_mode(0o555)).unwrap();
+        replace_appimage(&path, NEW).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), NEW);
+        assert_eq!(names(dir.path()), ["launcher.AppImage"]);
+    }
+
+    #[test]
+    fn an_installation_that_fails_leaves_the_old_launcher() {
+        let (dir, path) = installed(0o755);
+        let error = replace_appimage(&path, b"<html>not an AppImage").unwrap_err();
+        assert_eq!(error, "the update is not an AppImage");
+        assert_eq!(std::fs::read(&path).unwrap(), OLD);
+
+        // Something in the way of the new file.
+        std::fs::create_dir(dir.path().join(".launcher.AppImage.new")).unwrap();
+        let error = replace_appimage(&path, NEW).unwrap_err();
+        let folder = dir.path().canonicalize().unwrap();
+        assert!(
+            error.starts_with(&format!("cannot write in {}: ", folder.display())),
+            "{error}"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), OLD);
+        assert_eq!(mode(&path), 0o755);
+    }
+
+    #[test]
+    fn an_appimage_behind_a_link_is_replaced_and_the_link_kept() {
+        let (dir, path) = installed(0o755);
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&path, &link).unwrap();
+        replace_appimage(&link, NEW).unwrap();
+        assert_eq!(std::fs::read_link(&link).unwrap(), path);
+        assert_eq!(std::fs::read(&path).unwrap(), NEW);
     }
 
     #[test]
