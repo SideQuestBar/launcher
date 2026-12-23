@@ -13,7 +13,7 @@
 
 ## Running it
 
-Run it from a checkout (or download the script on its own), as root, naming the account the cabinet logs in with:
+Run it from a checkout (or download the script on its own) in a folder of your own account, not the cabinet's, as root, naming the account the cabinet logs in with:
 
 ```bash
 sudo ./scripts/setup-machine.sh arcade
@@ -29,6 +29,8 @@ The account must exist and should not be an administrator (create it with `usera
 | `--appimage <file>` | Install this SideLauncher AppImage instead of downloading the latest release. |
 
 Every step is explained and asked for before it runs (Enter takes the default, `q` stops). The script is safe to re-run: installed packages, AppImages and existing settings are detected and kept, so re-running is also how you resume after fixing a failed step.
+
+In the cabinet user's home it works as that user, not as root: a link that a game left there can't lead it to the system's files. If it stops with "Permission denied" on a path in that home, look at what is there before you run it again.
 
 ## The steps
 
@@ -83,4 +85,4 @@ podman run --rm -v "$PWD/scripts:/mnt:ro,Z" docker.io/library/fedora:latest \
            bash /mnt/setup-machine.sh --dry-run --yes kiosk'
 ```
 
-(`/run/systemd/system` fakes a booted systemd, which containers lack.) Lint with `shellcheck -x scripts/setup-machine.sh scripts/system-updates.sh`. Real runs belong on a VM or a spare machine - never on a development machine.
+(`/run/systemd/system` fakes a booted systemd, which containers lack.) Lint with `shellcheck -x scripts/setup-machine.sh scripts/system-updates.sh`. What the script does in the cabinet user's home is tested in `scripts/setup-machine.test.ts`, which needs root and therefore only runs in CI's container. Real runs belong on a VM or a spare machine - never on a development machine.

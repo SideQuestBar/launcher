@@ -92,15 +92,23 @@ run() {
   if (( DRY_RUN )); then printf '    %s[dry-run]%s' "$DIM" "$RESET"; printf ' %q' "$@"; echo; else "$@"; fi
 }
 
+# Everything in the kiosk user's home is read and written with this: any game
+# can put a link there, which root would follow to a file of the system.
 as_user() { run runuser -u "$KIOSK_USER" -- "$@"; }
 
-# install_as <owner> <mode> <source> <destination>. Missing parent dirs are
-# created as the owner first: `install -D` would leave them owned by root,
-# and the launcher could then not write into its own appdata dir.
+# install_as <root | the kiosk user> <mode> <source> <destination>
 install_as() {
   local owner=$1 mode=$2 src=$3 dest=$4
-  [[ $owner == root ]] || as_user mkdir -p "$(dirname "$dest")"
-  run install -D -o "$owner" -g "$(id -gn "$owner")" -m "$mode" "$src" "$dest"
+  if [[ $owner == root ]]; then
+    run install -D -o root -g root -m "$mode" "$src" "$dest"
+    return
+  fi
+  as_user mkdir -p "$(dirname "$dest")"
+  if (( DRY_RUN )); then as_user install -m "$mode" "$src" "$dest"; return; fi
+  # The source is opened by root: the user may not be able to read it.
+  # shellcheck disable=SC2016
+  as_user sh -c 'umask 077; cat >"$1.new" && chmod "$2" "$1.new" && mv -fT "$1.new" "$1"' \
+    sh "$dest" "$mode" <"$src"
 }
 
 # write_file <owner> <mode> <path> <content>
@@ -123,7 +131,8 @@ ini_set() {
     printf '    %s[dry-run] %s: [%s] %s = %s%s\n' "$DIM" "$file" "$section" "$key" "$value" "$RESET"
     return
   fi
-  content=$(awk -v section="$section" -v key="$key" -v value="$value" '
+  # shellcheck disable=SC2016
+  content=$(as_user awk -v section="$section" -v key="$key" -v value="$value" '
     function put() { print key " = " value; done = 1 }
     function flush() { for (; blanks > 0; blanks--) print "" }
     /^[[:space:]]*\[/ {
@@ -142,7 +151,9 @@ ini_set() {
       flush()
       if (!seen) { print ""; print "[" section "]"; put() }
     }' "$file")
-  install_as "$owner" "$(stat -c %a "$file")" /dev/stdin "$file" <<<"$content"
+  local mode
+  mode=$(as_user stat -Lc %a "$file")
+  install_as "$owner" "$mode" /dev/stdin "$file" <<<"$content"
 }
 
 # Pipelines never end in `grep -q` / `head`: under pipefail the writer then
@@ -161,7 +172,7 @@ download() {
     return 0
   fi
   warn "Download failed: $url"
-  run rm -f "$dest.part"
+  as_user rm -f "$dest.part"
   return 1
 }
 
@@ -897,7 +908,7 @@ append_or_show() {
   else
     info "Adding a '$1:' section"
     if (( DRY_RUN )); then printf '%s\n' "$2" | sed 's/^/        /'
-    else printf '\n%s\n' "$2" >>"$CONFIG"
+    else printf '\n%s\n' "$2" | as_user tee -a "$CONFIG" >/dev/null
     fi
   fi
 }
