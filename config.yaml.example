@@ -96,10 +96,11 @@ runners:
 # launcher fetching new binaries mid-event. The updater runs in both dev
 # and release builds; the only gate is the `enabled` flag below.
 #
-# A running game always wins: if one is playing when the check fires, the
-# update is skipped and retried on the next launcher start, and a game that
-# starts mid-download suppresses the relaunch (the new version then applies
-# the next time the launcher starts). Nobody gets dropped out of a session.
+# A running game always wins, and so does an open web page: if there is one
+# when the check fires, the update is skipped and retried on the next launcher
+# start, and a game that starts mid-download suppresses the relaunch (the new
+# version then applies the next time the launcher starts). Nobody gets dropped
+# out of a session.
 # updater:
 #   enabled: false              # set true to check for updates on boot
 #   channel: stable             # "stable" (default) or "prerelease"

@@ -149,12 +149,12 @@ updater:
 | `channel` | string | `stable` | `stable` follows the `v*.*.*` releases; `prerelease` follows the rolling `rolling-prerelease` tag the master CI publishes on every push. |
 | `checkDelaySecs` | int | `30` | Delay before the first check. Keeps the boot path free of network I/O while the carousel paints. |
 
-An update never interrupts a session. If a game is running or starting when the
-check fires, the launcher logs the available version and skips the update
-entirely - it is retried on the next start. If a game is launched *during*
-the download, the install still completes but the relaunch is skipped, so
-the new version takes effect the next time the launcher starts instead of
-killing the player's session and orphaning the game process.
+An update never interrupts a session. If a game is running or starting, or a web
+page is open (`open_url`), when the check fires, the launcher logs the available
+version and skips the update entirely - it is retried on the next start. If a
+game is launched *during* the download, the install still completes but the
+relaunch is skipped, so the new version takes effect the next time the launcher
+starts instead of killing the player's session and orphaning the game process.
 
 The new AppImage is written next to the installed one and takes its place in one
 step once it is complete, so a power cut during an update leaves a launcher that

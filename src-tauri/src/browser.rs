@@ -45,9 +45,7 @@ struct Session {
 
 static CURRENT: Mutex<Option<Session>> = Mutex::new(None);
 
-/// Pid of the browser showing a page right now (for the foreground loop,
-/// which only release builds run).
-#[cfg_attr(debug_assertions, allow(dead_code))]
+/// Pid of the browser showing a page right now.
 pub fn pid() -> Option<u32> {
     lock_or_recover(&CURRENT).as_ref().map(|s| s.pid)
 }

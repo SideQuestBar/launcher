@@ -24,7 +24,7 @@
 //!
 //! Installing swaps the AppImage out from under the running process and
 //! applying it needs a restart, so nothing happens while a game is running
-//! (or starting, or its saves are still being put away):
+//! (or starting, or its saves are still being put away) or a web page is open:
 //! the check is skipped entirely and retried on the next boot. If a game
 //! starts *during* a download the install still completes, but the restart
 //! is skipped - the new version takes effect the next time the launcher
@@ -88,6 +88,12 @@ fn game_is_running(app: &tauri::AppHandle) -> bool {
         log::warn!("updater: launcher state unavailable, assuming a game may be running");
     }
     must_not_disturb(state.map(|s| busy(&s.game_process, &s.saves)))
+}
+
+/// Whether a restart nobody asked for would interrupt somebody: a game, or the
+/// web page on the screen.
+fn station_in_use(app: &tauri::AppHandle) -> bool {
+    game_is_running(app) || crate::browser::pid().is_some()
 }
 
 /// Puts a downloaded AppImage in the place of the one at `path`. Used instead
@@ -246,7 +252,8 @@ enum Job {
     Check,
     /// Asked for: the new version waits for a restart somebody asks for.
     Install,
-    /// At start (`updater.enabled`): restarts by itself unless a game runs.
+    /// At start (`updater.enabled`): restarts by itself unless the station is
+    /// in use.
     Auto,
 }
 
@@ -339,8 +346,8 @@ impl LauncherUpdates {
         let this = Arc::clone(self);
         tauri::async_runtime::spawn(async move {
             tokio::time::sleep(delay).await;
-            if game_is_running(&app) {
-                log::info!("updater: a game is running - not checking until the next start");
+            if station_in_use(&app) {
+                log::info!("updater: the station is in use - not checking until the next start");
                 return;
             }
             match this.update(|r| r.begin(true)) {
@@ -366,7 +373,7 @@ impl LauncherUpdates {
             notes: u.body.as_deref().map(clip).filter(|n| !n.is_empty()),
         });
         // A game can have started since the launcher began waiting.
-        let held = job == Job::Auto && game_is_running(&app);
+        let held = job == Job::Auto && station_in_use(&app);
         let update = update.filter(|_| job != Job::Check && !held);
         let next = match update {
             Some(_) => Activity::Downloading,
@@ -374,7 +381,7 @@ impl LauncherUpdates {
         };
         match &available {
             Some(a) if held => log::info!(
-                "updater: update available ({}) but a game is running - \
+                "updater: update available ({}) but the station is in use - \
                  skipping until the next launcher start",
                 a.version
             ),
@@ -428,18 +435,21 @@ impl LauncherUpdates {
             log::info!("updater: update applied - it runs once the launcher restarts");
             return;
         }
-        // A game can have started while the download ran. The new AppImage is
-        // already in place, so drop the restart rather than killing the
-        // session - it applies on the next start.
-        if game_is_running(&app) {
+        // A game can have started or a page been opened while the download
+        // ran. The new AppImage is already in place, so drop the restart
+        // rather than killing the session - it applies on the next start.
+        if station_in_use(&app) {
             log::info!(
-                "updater: update applied but a game started during the download - \
+                "updater: update applied, but somebody uses the station by now - \
                  it will take effect on the next launcher start"
             );
             return;
         }
         log::info!("updater: update applied - relaunching");
-        app.restart();
+        // Refuses launches from here on, and closes what started just now.
+        if let Some(state) = app.try_state::<crate::AppState>() {
+            state.effects.restart_launcher();
+        }
     }
 }
 
