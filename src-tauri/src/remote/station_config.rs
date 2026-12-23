@@ -11,8 +11,11 @@
 //! What the platform can never change: `remote.enabled`, `remote.url` and
 //! `remote.token` (the link this very feature runs over - a typo there could
 //! not be fixed from the platform any more) and `categories` (already replaced
-//! by the deployment's). A section the platform doesn't send is left alone.
+//! by the deployment's). For the same reason a config with a `remote.caCert`
+//! this station can't load is refused. A section the platform doesn't send is
+//! left alone.
 
+use super::client::StationClient;
 use super::model::{fsync_dir, read_json, write_json_atomic};
 use crate::config::{LauncherConfig, SystemUpdatesConfig};
 use serde::{Deserialize, Serialize};
@@ -154,8 +157,17 @@ pub fn merge(local: Yaml, managed: &Map<String, Value>) -> Result<Mapping, Strin
         root.insert(key("remote"), Yaml::Mapping(local_remote));
     }
 
-    serde_norway::from_value::<LauncherConfig>(Yaml::Mapping(root.clone()))
+    let cfg = serde_norway::from_value::<LauncherConfig>(Yaml::Mapping(root.clone()))
         .map_err(|e| format!("the platform's config is not valid for this launcher: {e}"))?;
+    // With a certificate that can't be loaded the next start would have no
+    // connection, and nobody could correct it from the platform.
+    if managed
+        .get("remote")
+        .is_some_and(|r| r.get("caCert").is_some())
+    {
+        StationClient::new(&cfg.remote)
+            .map_err(|e| format!("remote.caCert can't be used on this station: {e}"))?;
+    }
     Ok(root)
 }
 
@@ -363,6 +375,56 @@ remote:
         assert_eq!(cfg.remote.sync_interval_mins, 5);
         assert!(cfg.remote.player.enabled);
         assert_eq!(cfg.remote.player.idle_sign_out_secs, 60);
+    }
+
+    const CA: &str = "-----BEGIN CERTIFICATE-----\n\
+MIIBWzCCAQCgAwIBAgIUQiO/fri6mDZv2zV7mnjFjXbWKbYwCgYIKoZIzj0EAwIw\n\
+EjEQMA4GA1UEAwwHVGVzdCBDQTAgFw0yNjEyMjMxODM4MTFaGA8yMTI2MTEyOTE4\n\
+MzgxMVowEjEQMA4GA1UEAwwHVGVzdCBDQTBZMBMGByqGSM49AgEGCCqGSM49AwEH\n\
+A0IABOWwKBWhD3soFP7okmC7cTybamXPAONf1I9Q2V3PlwgQg7TCsPtePIilZH3D\n\
+8zuZ20H57hrvf80Q0AUtSqgSEsGjMjAwMB0GA1UdDgQWBBSNTOs0tqR4ogV9FC/u\n\
+SuaISZxFKzAPBgNVHRMBAf8EBTADAQH/MAoGCCqGSM49BAMCA0kAMEYCIQCaMmvj\n\
+Ih5TUd13MCGpDT4CRdhSp1DkHq/3pQ0qrX6E4gIhAI76pgobrYi+pqyHcy0AQRmi\n\
+0/bOwMvdy97VUgM6TMIb\n\
+-----END CERTIFICATE-----\n";
+
+    // The next start would have no connection left to correct it over.
+    #[test]
+    fn a_ca_certificate_that_cannot_be_loaded_is_refused() {
+        let dir = TempDir::new().unwrap();
+        let file = |name: &str, text: &str| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, text).unwrap();
+            path.display().to_string()
+        };
+        let with = |ca: Value| {
+            let local = LOCAL.replace("  syncIntervalMins: 15", "  caCert: /old/ca.pem");
+            merge(
+                serde_norway::from_str(&local).unwrap(),
+                &managed(json!({ "remote": { "caCert": ca } })),
+            )
+            .map(|root| serde_norway::from_value::<LauncherConfig>(Yaml::Mapping(root)).unwrap())
+        };
+        let nonsense = CA.replace("MIIB", "AAAA");
+        for bad in [
+            dir.path().join("missing.pem").display().to_string(),
+            file("notes.pem", "not a certificate"),
+            file("nonsense.pem", &nonsense),
+        ] {
+            let err = with(json!(bad)).unwrap_err();
+            assert!(err.contains("remote.caCert"), "{bad}: {err}");
+        }
+
+        let good = file("ca.pem", CA);
+        assert_eq!(with(json!(good)).unwrap().remote.ca_cert, Some(good));
+        assert_eq!(with(Value::Null).unwrap().remote.ca_cert, None);
+        // Not the platform's mistake, so everything else still arrives.
+        let local = LOCAL.replace("  syncIntervalMins: 15", "  caCert: /old/ca.pem");
+        let kept = merge(
+            serde_norway::from_str(&local).unwrap(),
+            &managed(json!({ "remote": { "syncIntervalMins": 5 } })),
+        );
+        assert!(kept.is_ok());
     }
 
     #[test]
