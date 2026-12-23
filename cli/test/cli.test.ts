@@ -18,6 +18,8 @@ afterEach(() => {
   fs.rmSync(root, { recursive: true, force: true });
 });
 
+const posixOnly = it.skipIf(process.platform === 'win32');
+
 describe('side-launcher-cli', () => {
   it('prints usage without a command and for unknown ones', async () => {
     expect((await runCli([])).code).toBe(2);
@@ -99,6 +101,47 @@ describe('side-launcher-cli', () => {
     const ok = await runCli(['install', good, '--games-dir', gamesDir, '--category', 'Indie']);
     expect(ok.code).toBe(0);
     expect(fs.readFileSync(config, 'utf8')).toContain('games: [hollow-knight, celeste]');
+  });
+
+  it('install: leaves a config.yaml it cannot edit alone and says what to add', async () => {
+    const good = makePackage(root, 'celeste', MINIMAL);
+    const gamesDir = path.join(root, 'appdata', 'games');
+    const text = 'categories: [{ label: Indie, games: [hollow-knight] }]\n';
+    const config = touch(path.join(root, 'appdata'), 'config.yaml', text);
+    const res = await runCli(['install', good, '--games-dir', gamesDir, '--category', 'Indie']);
+    expect(res.code).toBe(1);
+    expect(res.stdout).toContain('Installed to');
+    expect(res.stderr).toContain("'celeste' is installed, but not listed in 'Indie'");
+    expect(res.stdout).toContain('[..., celeste]');
+    expect(fs.readFileSync(config, 'utf8')).toBe(text);
+  });
+
+  posixOnly('install: keeps config.yaml whole on a full disk', async () => {
+    const good = makePackage(root, 'celeste', MINIMAL);
+    const gamesDir = path.join(root, 'appdata', 'games');
+    const text = `categories: []\n${'# a comment to keep\n'.repeat(200)}`;
+    const config = touch(path.join(root, 'appdata'), 'config.yaml', text);
+    const args = ['install', good, '--games-dir', gamesDir, '--category', 'Indie'];
+    const res = await runCli(args, { maxFileKiB: 1 });
+    expect(res.code).toBe(1);
+    expect(res.stderr).toContain("'celeste' is installed, but not listed in 'Indie'");
+    expect(fs.readFileSync(config, 'utf8')).toBe(text);
+    expect(fs.readdirSync(path.join(root, 'appdata')).sort()).toEqual(['config.yaml', 'games']);
+  });
+
+  posixOnly('install: keeps the permissions of config.yaml and the link to it', async () => {
+    const good = makePackage(root, 'celeste', MINIMAL);
+    const gamesDir = path.join(root, 'appdata', 'games');
+    const config = touch(root, 'etc/station.yaml', 'categories: []\n');
+    fs.chmodSync(config, 0o600);
+    fs.mkdirSync(path.join(root, 'appdata'));
+    fs.symlinkSync('../etc/station.yaml', path.join(root, 'appdata', 'config.yaml'));
+    const res = await runCli(['install', good, '--games-dir', gamesDir, '--category', 'Indie']);
+    expect(res.code).toBe(0);
+    expect(fs.readlinkSync(path.join(root, 'appdata', 'config.yaml'))).toBe('../etc/station.yaml');
+    expect(fs.readFileSync(config, 'utf8')).toContain('celeste');
+    expect(fs.statSync(config).mode & 0o777).toBe(0o600);
+    expect(fs.readdirSync(path.join(root, 'etc'))).toEqual(['station.yaml']);
   });
 
   it('pack: refuses to write inside the package or over an existing zip', async () => {

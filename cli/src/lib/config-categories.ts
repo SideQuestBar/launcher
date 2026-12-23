@@ -1,23 +1,29 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Adds a game id to a category in config.yaml as a plain text edit, so the
 // operator's comments and layout survive (a YAML round-trip would drop
-// them). Understands the shapes the launcher's own templates produce:
+// them). Understands these shapes, the lists indented or, as the launcher
+// writes them itself, not:
 //
 //   categories: []                    categories:
 //                                       - id: ps2
 //   categories:                           label: PlayStation 2
 //     - label: Party                      games:
 //       games: [a, b]                       - thps4
+//
+// The launcher doesn't start with a config.yaml it can't read, so an edit
+// only counts when the text then says what it said before plus the one game.
+
+import { scalar } from './yaml-emit';
+
+type Mapping = Record<string, unknown>;
+
+const isMapping = (value: unknown): value is Mapping =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
 
 export interface CategoryEntry {
   id: string;
   label: string;
-  /** Line index of the `- ` that starts the entry. */
-  start: number;
-  /** Line index one past the entry's last line. */
-  end: number;
-  /** Indentation of the entry's keys (the `-` column + 2). */
-  keyIndent: number;
+  games: string[];
 }
 
 /** Same rule as `slugify` in src-tauri/src/games.rs: the default category id. */
@@ -30,75 +36,28 @@ export function slugify(label: string): string {
   return out.replace(/-+$/, '');
 }
 
-const indentOf = (line: string) => line.length - line.trimStart().length;
-const isBlankOrComment = (line: string) => /^\s*(#.*)?$/.test(line);
-
-function scalar(raw: string): string {
-  const value = raw.replace(/\s+#.*$/, '').trim();
-  const quoted = /^(['"])(.*)\1$/.exec(value);
-  return quoted ? quoted[2] : value;
-}
-
-function findCategoriesLine(lines: string[]): number {
-  return lines.findIndex((l) => /^categories:/.test(l));
-}
-
-/** End (exclusive) of the top-level `categories:` block. */
-function blockEnd(lines: string[], from: number): number {
-  let end = from + 1;
-  for (let i = from + 1; i < lines.length; i++) {
-    if (isBlankOrComment(lines[i])) continue;
-    if (indentOf(lines[i]) === 0) break;
-    end = i + 1;
+function parseConfig(text: string): Mapping {
+  try {
+    const config = Bun.YAML.parse(text);
+    return isMapping(config) ? config : {};
+  } catch (err) {
+    throw new Error(`config.yaml is not valid YAML: ${(err as Error).message}`);
   }
-  return end;
 }
 
+/** The configured categories, with the ids `resolve_categories` in games.rs gives them. */
 export function listCategories(text: string): CategoryEntry[] {
-  const lines = text.split('\n');
-  const head = findCategoriesLine(lines);
-  if (head < 0) return [];
-  const end = blockEnd(lines, head);
-  const entries: CategoryEntry[] = [];
-  let listIndent = -1;
-  for (let i = head + 1; i < end; i++) {
-    const line = lines[i];
-    if (isBlankOrComment(line)) continue;
-    const dash = /^(\s*)- /.exec(line);
-    if (dash && (listIndent < 0 || dash[1].length === listIndent)) {
-      listIndent = dash[1].length;
-      const prev = entries.at(-1);
-      if (prev) prev.end = lastContentLine(lines, prev.start, i) + 1;
-      entries.push({ id: '', label: '', start: i, end, keyIndent: listIndent + 2 });
-    }
-  }
-  const last = entries.at(-1);
-  if (last) last.end = lastContentLine(lines, last.start, end) + 1;
-
-  for (const entry of entries) {
-    let explicitId = '';
-    for (let i = entry.start; i < entry.end; i++) {
-      // The first key shares its line with the `- `.
-      const body = i === entry.start ? lines[i].replace(/^\s*- /, '') : lines[i];
-      if (i !== entry.start && indentOf(lines[i]) !== entry.keyIndent) continue;
-      const kv = /^\s*(id|label):\s*(.*)$/.exec(body);
-      if (kv?.[1] === 'id') explicitId = scalar(kv[2]);
-      if (kv?.[1] === 'label') entry.label = scalar(kv[2]);
-    }
-    entry.id = explicitId || slugify(entry.label);
-  }
-  return entries;
-}
-
-function lastContentLine(lines: string[], from: number, before: number): number {
-  let last = from;
-  for (let i = from; i < before; i++) if (!isBlankOrComment(lines[i])) last = i;
-  return last;
-}
-
-/** Quote ids YAML would otherwise read as a number or boolean (`2xtreme` is fine). */
-function yamlId(id: string): string {
-  return /^[-+]?[\d.]+$|^(true|false|null|yes|no|on|off|~)$/i.test(id) ? `"${id}"` : id;
+  const { categories } = parseConfig(text);
+  if (!Array.isArray(categories)) return [];
+  return categories.map((entry: unknown, i) => {
+    const { id, label, games } = isMapping(entry) ? entry : {};
+    const text = (value: unknown) => String(value ?? '');
+    return {
+      id: text(id).trim() ? text(id) : slugify(text(label)) || `category-${i + 1}`,
+      label: text(label),
+      games: Array.isArray(games) ? games.map(text) : [],
+    };
+  });
 }
 
 export type AddResult =
@@ -109,75 +68,153 @@ export type AddResult =
 /**
  * Adds `gameId` to the category whose id or label matches `category`
  * (case-insensitive). When none matches, a new category with that label is
- * appended. Throws when config.yaml has no recognisable `categories:` key.
+ * appended. Throws, with the reason, when it can't do so safely.
  */
 export function addGameToCategory(text: string, category: string, gameId: string): AddResult {
-  const lines = text.split('\n');
-  const head = findCategoriesLine(lines);
-  if (head < 0) throw new Error('config.yaml has no top-level `categories:` key');
-  const wanted = category.trim().toLowerCase();
-  const entry = listCategories(text).find(
-    (c) => c.id.toLowerCase() === wanted || c.label.toLowerCase() === wanted,
+  const label = category.trim();
+  if (/[\p{Cc}\ufeff\ufffe\uffff]/u.test(label))
+    throw new Error("a category's name can't contain control characters");
+  const config = parseConfig(text);
+  if (!('categories' in config)) throw new Error('config.yaml has no top-level `categories:` key');
+
+  const known = listCategories(text);
+  const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+  let index = known.findIndex((c) => same(c.id, label) || same(c.label, label));
+  // The launcher skips a second category with the same id.
+  if (index < 0) index = known.findIndex((c) => c.id === slugify(label));
+  const found = known.at(index);
+  if (index >= 0 && found?.games.includes(gameId))
+    return { status: 'already-listed', categoryId: found.id };
+
+  const edited = index < 0 ? addCategory(text, label, gameId) : addToEntry(text, index, gameId);
+  const categories = ((config.categories ?? []) as Mapping[]).map((entry, i) =>
+    i === index ? { ...entry, games: [...((entry.games ?? []) as unknown[]), gameId] } : entry,
   );
+  if (index < 0) categories.push({ label, games: [gameId] });
+  if (edited === undefined || !readsAs(edited, { ...config, categories }))
+    throw new Error("config.yaml lists its categories in a way this command can't edit");
 
-  if (!entry) {
-    const pad = ' '.repeat(listCategories(text)[0]?.keyIndent ?? 4);
-    const dashPad = pad.slice(2);
-    const created = [
-      `${dashPad}- label: ${category.trim()}`,
-      `${pad}games:`,
-      `${pad}  - ${yamlId(gameId)}`,
-    ];
-    if (/^categories:\s*\[\s*\]/.test(lines[head])) {
-      lines.splice(head, 1, 'categories:', ...created);
-    } else {
-      const end = blockEnd(lines, head);
-      lines.splice(end, 0, ...(listCategories(text).length > 0 ? ['', ...created] : created));
-    }
-    return { status: 'created', text: lines.join('\n'), categoryId: slugify(category) };
+  if (index >= 0 && found) return { status: 'added', text: edited, categoryId: found.id };
+  const id = slugify(label) || `category-${categories.length}`;
+  return { status: 'created', text: edited, categoryId: id };
+}
+
+function readsAs(text: string, expected: Mapping): boolean {
+  try {
+    return Bun.deepEquals(Bun.YAML.parse(text), expected, true);
+  } catch {
+    return false;
   }
+}
 
-  const pad = ' '.repeat(entry.keyIndent);
-  for (let i = entry.start; i < entry.end; i++) {
-    const body = i === entry.start ? `${pad}${lines[i].replace(/^\s*- /, '')}` : lines[i];
-    const games = /^(\s*)games:\s*(.*)$/.exec(body);
-    if (!games || games[1].length !== entry.keyIndent) continue;
-    const rest = games[2].replace(/\s+#.*$/, '').trim();
+interface Line {
+  /** Without its line break. */
+  text: string;
+  /** Where it starts in the file. */
+  start: number;
+}
 
-    if (rest.startsWith('[')) {
-      const inner = rest.slice(1, rest.lastIndexOf(']'));
-      const ids = inner
-        .split(',')
-        .map((s) => scalar(s))
-        .filter(Boolean);
-      if (ids.includes(gameId)) return { status: 'already-listed', categoryId: entry.id };
-      const updated = `[${[
-        ...inner
-          .split(',')
-          .map((s) => s.trim())
-          .filter(Boolean),
-        yamlId(gameId),
-      ].join(', ')}]`;
-      lines[i] = lines[i].replace(rest, updated);
-      return { status: 'added', text: lines.join('\n'), categoryId: entry.id };
-    }
+function readLines(text: string): Line[] {
+  let start = 0;
+  return text.split('\n').map((raw) => {
+    const line = { text: raw.replace(/\r$/, ''), start };
+    start += raw.length + 1;
+    return line;
+  });
+}
 
-    // Block list: the items directly under `games:`.
-    let insertAt = i + 1;
-    let itemIndent = entry.keyIndent + 2;
-    for (let j = i + 1; j < entry.end; j++) {
-      if (isBlankOrComment(lines[j])) continue;
-      const item = /^(\s*)- (.*)$/.exec(lines[j]);
-      if (!item || item[1].length <= entry.keyIndent) break;
-      itemIndent = item[1].length;
-      if (scalar(item[2]) === gameId) return { status: 'already-listed', categoryId: entry.id };
-      insertAt = j + 1;
-    }
-    lines.splice(insertAt, 0, `${' '.repeat(itemIndent)}- ${yamlId(gameId)}`);
-    return { status: 'added', text: lines.join('\n'), categoryId: entry.id };
+const indentOf = (line: string) => line.length - line.trimStart().length;
+const isBlankOrComment = (line: string) => /^\s*(#.*)?$/.test(line);
+const keyPattern = (key: string) => new RegExp(`^ *(["']?)${key}\\1 *:(?=\\s|$)`);
+
+/** Inserts `added` below `line`, with the file's kind of line breaks. */
+function insertAfter(text: string, line: Line, added: string[]): string {
+  const eol = text.includes('\r\n') ? '\r\n' : '\n';
+  const at = line.start + line.text.length;
+  return text.slice(0, at) + added.map((l) => eol + l).join('') + text.slice(at);
+}
+
+/** The block list below `lines[head]`: its indentation, its items' first lines and its last line. */
+function blockList(lines: Line[], head: number, minIndent: number) {
+  const items: number[] = [];
+  let indent = -1;
+  let last = head;
+  for (let i = head + 1; i < lines.length; i++) {
+    const { text } = lines[i];
+    if (isBlankOrComment(text)) continue;
+    const at = indentOf(text);
+    const isItem = /^ *-( |$)/.test(text);
+    if (indent < 0 && isItem && at >= minIndent) indent = at;
+    if (indent < 0 || at < indent || (at === indent && !isItem)) break;
+    if (at === indent) items.push(i);
+    last = i;
   }
+  return { indent, items, last };
+}
 
-  // Category without a `games:` key yet.
-  lines.splice(entry.end, 0, `${pad}games:`, `${pad}  - ${yamlId(gameId)}`);
-  return { status: 'added', text: lines.join('\n'), categoryId: entry.id };
+function addCategory(text: string, label: string, gameId: string): string | undefined {
+  const lines = readLines(text);
+  const head = lines.findIndex((line) => keyPattern('categories').test(line.text));
+  if (head < 0) return undefined;
+  const list = blockList(lines, head, 0);
+  const pad = ' '.repeat(list.indent < 0 ? 2 : list.indent);
+  const created = [
+    `${pad}- label: ${scalar(label)}`,
+    `${pad}  games:`,
+    `${pad}    - ${scalar(gameId)}`,
+  ];
+  if (list.items.length > 0) return insertAfter(text, lines[list.last], ['', ...created]);
+  const { start, text: line } = lines[head];
+  const opened = { start, text: line.replace(/:\s*\[\s*\]/, ':') };
+  const rest = text.slice(start + line.length);
+  return insertAfter(text.slice(0, start) + opened.text + rest, opened, created);
+}
+
+/** Adds the game to the `index`th entry of `categories`. */
+function addToEntry(text: string, index: number, gameId: string): string | undefined {
+  const lines = readLines(text);
+  const head = lines.findIndex((line) => keyPattern('categories').test(line.text));
+  if (head < 0) return undefined;
+  const list = blockList(lines, head, 0);
+  const first = list.items.at(index);
+  if (first === undefined) return undefined;
+  const entry = lines.slice(first, list.items[index + 1] ?? list.last + 1);
+  // Without its `-`, the first line looks like the ones below it.
+  entry[0] = { ...entry[0], text: entry[0].text.replace('-', ' ') };
+  const content = entry.filter((line) => !isBlankOrComment(line.text));
+  const lastLine = content.at(-1);
+  if (!lastLine) return undefined;
+
+  const keyIndent = indentOf(content[0].text);
+  const pad = ' '.repeat(keyIndent);
+  const key = entry.findIndex(
+    ({ text }) => indentOf(text) === keyIndent && keyPattern('games').test(text),
+  );
+  const newItem = `${pad}  - ${scalar(gameId)}`;
+  if (key < 0) return insertAfter(text, lastLine, [`${pad}games:`, newItem]);
+
+  // The value starts behind the key or on a line further down.
+  const column = keyPattern('games').exec(entry[key].text)?.[0].length ?? 0;
+  if (!isBlankOrComment(entry[key].text.slice(column)))
+    return addToInlineList(text, entry[key].start + column, gameId);
+  const below = entry.slice(key + 1).find((line) => !isBlankOrComment(line.text));
+  if (below?.text.trimStart().startsWith('[')) return addToInlineList(text, below.start, gameId);
+  const games = blockList(entry, key, keyIndent);
+  if (games.items.length === 0) return insertAfter(text, entry[key], [newItem]);
+  const item = `${' '.repeat(games.indent)}- ${scalar(gameId)}`;
+  return insertAfter(text, entry[games.last], [item]);
+}
+
+/** Adds the game to the `[a, b]` that starts at or behind `from`, on one line or several. */
+function addToInlineList(text: string, from: number, gameId: string): string | undefined {
+  const list = /\s*\[((?:[^[\]{}"'#]|"[^"]*"|'[^']*'|(?<=\s)#.*)*)\]/y;
+  list.lastIndex = from;
+  const inner = list.exec(text)?.[1];
+  if (inner === undefined) return undefined;
+  const last = [...inner.matchAll(/"[^"]*"|'[^']*'|(?<=\s)#.*|[^\s"'#]+/g)]
+    .filter(([token]) => !token.startsWith('#'))
+    .at(-1);
+  const at = list.lastIndex - 1 - inner.length + (last ? last.index + last[0].length : 0);
+  const separator = last ? (last[0].endsWith(',') ? ' ' : ', ') : '';
+  return text.slice(0, at) + separator + scalar(gameId) + text.slice(at);
 }

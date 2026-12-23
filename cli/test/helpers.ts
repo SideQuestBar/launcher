@@ -41,14 +41,17 @@ export interface RunResult {
 
 /**
  * Runs the CLI with the given args and optional piped stdin: from source, or
- * the compiled executable that `SIDE_LAUNCHER_CLI_BIN` names.
+ * the compiled executable that `SIDE_LAUNCHER_CLI_BIN` names. `maxFileKiB`
+ * stands in for a full disk: no file it writes gets larger (not on Windows).
  */
 export async function runCli(
   args: string[],
-  options: { stdin?: string; cwd?: string } = {},
+  options: { stdin?: string; cwd?: string; maxFileKiB?: number } = {},
 ): Promise<RunResult> {
   const bin = process.env.SIDE_LAUNCHER_CLI_BIN;
-  const proc = Bun.spawn([...(bin ? [bin] : ['bun', MAIN]), ...args], {
+  const limited = ['bash', '-c', `trap '' XFSZ; ulimit -f ${options.maxFileKiB}; exec "$@"`, 'cli'];
+  const command = [...(options.maxFileKiB ? limited : []), ...(bin ? [bin] : ['bun', MAIN])];
+  const proc = Bun.spawn([...command, ...args], {
     cwd: options.cwd,
     stdin: options.stdin === undefined ? 'ignore' : new Response(options.stdin),
     stdout: 'pipe',

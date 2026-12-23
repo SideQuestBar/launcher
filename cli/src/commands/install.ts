@@ -48,13 +48,40 @@ export function categoryHint(id: string): string {
   );
 }
 
-/** Edits config.yaml in place; returns the message to show. */
+/**
+ * Replaces config.yaml by renaming a new file over it: the launcher doesn't
+ * start with half a config, which is what a full disk leaves of one written in
+ * place. Owner and permissions stay, as the file holds the station's token.
+ */
+function writeConfig(configPath: string, text: string): void {
+  const file = fs.realpathSync(configPath);
+  const { mode, uid, gid } = fs.statSync(file);
+  const temp = path.join(path.dirname(file), `.${path.basename(file)}.${process.pid}.tmp`);
+  try {
+    const fd = fs.openSync(temp, 'w', 0o600);
+    try {
+      fs.writeFileSync(fd, text);
+      const created = fs.fstatSync(fd);
+      if (created.uid !== uid || created.gid !== gid) fs.fchownSync(fd, uid, gid);
+      fs.fchmodSync(fd, mode & 0o777);
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
+    fs.renameSync(temp, file);
+  } catch (err) {
+    fs.rmSync(temp, { force: true });
+    throw err;
+  }
+}
+
+/** Edits config.yaml; returns the message to show. */
 export function addToCategory(configPath: string, category: string, id: string): string {
   if (!fs.existsSync(configPath)) fail(`${configPath} does not exist`);
   const result = addGameToCategory(fs.readFileSync(configPath, 'utf8'), category, id);
   if (result.status === 'already-listed')
     return `'${id}' is already listed in category '${result.categoryId}'.`;
-  fs.writeFileSync(configPath, result.text);
+  writeConfig(configPath, result.text);
   const verb = result.status === 'created' ? 'created category' : 'added to category';
   return `${path.basename(configPath)}: ${verb} '${result.categoryId}' with '${id}'. Restart the launcher.`;
 }
@@ -95,7 +122,14 @@ export async function runInstall(argv: string[]): Promise<number> {
       const configPath = path.resolve(
         values.config ?? path.join(path.dirname(gamesDir), 'config.yaml'),
       );
-      info(addToCategory(configPath, values.category, id));
+      try {
+        info(addToCategory(configPath, values.category, id));
+      } catch (err) {
+        const reason = (err as Error).message;
+        error(`'${id}' is installed, but not listed in '${values.category}': ${reason}`);
+        info(categoryHint(id));
+        return 1;
+      }
     } else {
       info(categoryHint(id));
     }

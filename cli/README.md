@@ -107,6 +107,9 @@ For operators. Validates a zip or folder and copies it to
 (`~/.local/share/bar.side-quest.launcher/games` on Linux). `--category
 <name>` also lists the game under that category in `config.yaml` (an
 existing id or label, or a new label); restart the launcher afterwards.
+Comments and layout of the file stay as they are. If it is laid out in a way
+the command can't edit safely, it leaves the file alone, prints what to add
+and exits `1`; the game is installed all the same.
 
 ## Exit codes
 

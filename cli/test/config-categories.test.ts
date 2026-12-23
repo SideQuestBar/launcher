@@ -33,6 +33,27 @@ logging:
   level: info
 `;
 
+/** What the launcher itself writes: no list is indented. */
+const WRITTEN = `ui:
+  language: en
+categories:
+- id: party
+  label: Party
+  games:
+  - overcooked2
+- label: Retro
+  games: []
+mqtt:
+  host: broker.invalid
+`;
+
+/** The edited text, for an id that wasn't listed yet. */
+function add(text: string, category: string, id = 'celeste'): string {
+  const res = addGameToCategory(text, category, id);
+  if (res.status === 'already-listed') throw new Error('unexpected');
+  return res.text;
+}
+
 describe('listCategories', () => {
   it('reads explicit ids and falls back to the label slug', () => {
     expect(listCategories(BLOCK).map((c) => [c.id, c.label])).toEqual([
@@ -104,6 +125,82 @@ describe('addGameToCategory', () => {
 
   it('refuses a config without categories', () => {
     expect(() => addGameToCategory('ui: {}\n', 'Arcade', 'x')).toThrow(/categories/);
+  });
+
+  it('edits a config the launcher wrote, which indents no list', () => {
+    expect(add(WRITTEN, 'Party')).toBe(
+      WRITTEN.replace('  - overcooked2\n', '  - overcooked2\n  - celeste\n'),
+    );
+    expect(add(WRITTEN, 'Retro')).toBe(WRITTEN.replace('games: []', 'games: [celeste]'));
+    expect(add(WRITTEN, 'Indie')).toBe(
+      WRITTEN.replace('  games: []\n', '  games: []\n\n- label: Indie\n  games:\n    - celeste\n'),
+    );
+  });
+
+  it('appends to a list of games at the indentation of its key', () => {
+    const text = 'categories:\n  - label: Party\n    games:\n    - a\n  - label: Retro\n';
+    expect(add(text, 'Party')).toBe(text.replace('    - a\n', '    - a\n    - celeste\n'));
+  });
+
+  it('appends to an inline list over several lines', () => {
+    const wrapped =
+      'categories:\n  - label: Party\n    games: [a, b, # ], or not\n            "1942"] # done\n';
+    expect(add(wrapped, 'Party')).toBe(wrapped.replace('"1942"]', '"1942", celeste]'));
+    const prettier =
+      'categories:\n  - label: Party\n    games:\n      [\n        a,\n        b, # last\n      ]\n';
+    expect(add(prettier, 'Party')).toBe(prettier.replace('b, #', 'b, celeste #'));
+  });
+
+  it('keeps Windows line ends', () => {
+    const crlf = (text: string) => text.replaceAll('\n', '\r\n');
+    for (const text of [BLOCK, INLINE, WRITTEN, 'categories: []\n'])
+      for (const category of ['Halloween', 'Party games', 'Empty', 'Retro'])
+        expect(add(crlf(text), category)).toBe(crlf(add(text, category)));
+  });
+
+  it('finds a category by a quoted label, and one whose dash stands alone', () => {
+    const text = "categories:\n  -\n    label: 'Rock ''n'' Roll'\n    games: [a]\n";
+    expect(add(text, "rock 'n' roll")).toBe(text.replace('[a]', '[a, celeste]'));
+  });
+
+  it('never creates a second category with an id that is taken: the launcher skips it', () => {
+    expect(add(INLINE, 'Party games!')).toContain('games: [overcooked2, towerfall, celeste]');
+  });
+
+  it('writes a new label so that it reads back as it was given', () => {
+    const labels = [
+      'Co-op: 2 players',
+      '#1 hits',
+      '& more',
+      '- x',
+      '1990',
+      'Yes',
+      `Rock 'n' "Roll"`,
+    ];
+    for (const label of labels) {
+      const config = Bun.YAML.parse(add(BLOCK, label)) as { categories: unknown[] };
+      expect(config.categories.at(-1)).toEqual({ label, games: ['celeste'] });
+    }
+    expect(() => add(BLOCK, 'Par\x7fty')).toThrow(/control characters/);
+  });
+
+  it('quotes ids that read as a number', () => {
+    for (const id of ['1942', '1e5', '0x10', '007', '1.5']) {
+      expect(add(INLINE, 'Empty', id)).toContain(`      - "${id}"\n`);
+      expect(add(INLINE, 'Party games', id)).toContain(`towerfall, "${id}"]\n`);
+    }
+  });
+
+  it('refuses rather than change anything else, or write what the launcher cannot read', () => {
+    const texts = [
+      'categories: [{ label: Party, games: [a] }]\n',
+      'categories:\n  - { label: Party, games: [a] }\n',
+      'categories:\n  - label: Party\n    games: &p [a]\n  - label: All\n    games: *p\n',
+      'categories: &all\n  - label: Party\n    games: [a]\nbackup: *all\n',
+      'categories:\n  - &party\n    label: Party\n    games: [a]\nbackup: *party\n',
+    ];
+    for (const text of texts) expect(() => add(text, 'Party')).toThrow(/can't edit/);
+    expect(() => add('categories: [\n', 'Party')).toThrow(/not valid YAML/);
   });
 });
 
