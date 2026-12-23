@@ -504,7 +504,7 @@ fn a_save_folder_that_is_gone_does_not_empty_the_common_save() {
 }
 
 #[test]
-fn an_upload_the_platform_can_never_take_is_dropped() {
+fn an_upload_the_platform_can_never_take_is_dropped_but_the_progress_stays() {
     let (url, platform) = start_platform(Platform {
         put_fails: Some("400 Bad Request"),
         ..Platform::default()
@@ -517,8 +517,11 @@ fn an_upload_the_platform_can_never_take_is_dropped() {
     wait_for("the job to leave the queue", || {
         std::fs::read_to_string(&queue).map_or(true, |q| !q.contains("commonSave"))
     });
-    // No longer pending: the next launch asks the platform again.
+    // No longer pending: the next launch asks the platform again. It never
+    // got this, so it is sent once more.
     let gets = platform.lock().unwrap().gets;
-    a.starts_on(&sa);
+    platform.lock().unwrap().put_fails = None;
+    assert_eq!(a.starts_on(&sa), "chapter 4");
     assert_eq!(platform.lock().unwrap().gets, gets + 1);
+    wait_for("the upload", || platform.lock().unwrap().version == 1);
 }

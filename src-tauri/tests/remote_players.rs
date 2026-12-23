@@ -44,6 +44,9 @@ struct Platform {
     /// The player's save files of `neon`: (version, path → content).
     files: Option<(u64, Vec<(String, String)>)>,
     uploads: HashMap<String, Vec<u8>>,
+    /// `PUT /saves` answers this (status, body) instead of storing.
+    saves_fail: Option<(&'static str, &'static str)>,
+    refused: u32,
     saves_put: Vec<serde_json::Value>,
     logouts: Vec<String>,
     blob_requests: u32,
@@ -208,6 +211,10 @@ fn handle(stream: &mut TcpStream, st: &Arc<Mutex<Platform>>) {
             respond(stream, "201 Created", b"{}")
         }
         ("PUT", "saves/ico" | "saves/neon") => {
+            if let Some((status, body)) = p.saves_fail {
+                p.refused += 1;
+                return respond(stream, status, body.as_bytes());
+            }
             let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
             let version = v["baseVersion"].as_u64().unwrap_or(0) + 1;
             if v["archive"] != true {
@@ -1053,6 +1060,132 @@ fn a_save_too_large_to_keep_falls_back_to_the_last_complete_one() {
         "ada 1"
     );
     assert!(platform.lock().unwrap().saves_put.is_empty());
+}
+
+// The station was removed from the platform and added again meanwhile, or the
+// save waited for longer than the platform takes one.
+#[test]
+fn progress_the_platform_refused_for_good_is_kept_and_sent_again() {
+    let (url, platform) = start_platform(Platform {
+        save: Some((3, b"card 3".to_vec())),
+        ..cloud_files()
+    });
+    let s = station(&url);
+    let root = game_folder(&s.appdata.join(".."));
+    let slot1 = root.join("Saves/slot1.sav");
+    let card = slot_dir(&s.appdata, 1).join("Mcd001.ps2");
+    let launch = || {
+        let target = neon_target(&s.appdata, &root);
+        s.players.prepare_files("neon", target, FileSource::Own)
+    };
+    sign_in(&s);
+    platform.lock().unwrap().saves_fail = Some((
+        "409 Conflict",
+        r#"{"statusCode":409,"data":{"code":"player_session_unknown"}}"#,
+    ));
+    launch().unwrap();
+    std::fs::write(&slot1, "ada 2").unwrap();
+    s.players.session_ended("neon");
+    s.players
+        .prepare_personal("ico", Emulator::Pcsx2, 1)
+        .unwrap();
+    std::fs::write(&card, "card 4").unwrap();
+    s.players.session_ended("ico");
+    s.cards.release();
+    let queue = s.appdata.join("remote/uploads.jsonl");
+    wait_for("the jobs to be dropped", || {
+        platform.lock().unwrap().refused == 2 && !queue.exists()
+    });
+
+    // Meanwhile the player went on somewhere else, too. This is still only
+    // here; the platform keeps the other one in the history.
+    {
+        let mut p = platform.lock().unwrap();
+        p.saves_fail = None;
+        p.files = Some((4, pairs(&[("Saves/slot1.sav", "ada, elsewhere")])));
+        p.save = Some((5, b"card, elsewhere".to_vec()));
+    }
+    s.players.sign_out("user");
+    sign_in(&s);
+    launch().unwrap();
+    assert_eq!(std::fs::read_to_string(&slot1).unwrap(), "ada 2");
+    s.players.session_ended("neon");
+    s.players
+        .prepare_personal("ico", Emulator::Pcsx2, 1)
+        .unwrap();
+    assert_eq!(std::fs::read(&card).unwrap(), b"card 4");
+    s.players.session_ended("ico");
+    s.cards.release();
+    wait_for("the uploads", || {
+        platform.lock().unwrap().saves_put.len() == 2
+    });
+}
+
+#[test]
+fn an_uploaded_save_makes_way_for_a_newer_one() {
+    let (url, platform) = start_platform(cloud_files());
+    let s = station(&url);
+    let root = game_folder(&s.appdata.join(".."));
+    let slot1 = root.join("Saves/slot1.sav");
+    let launch = || {
+        let target = neon_target(&s.appdata, &root);
+        s.players.prepare_files("neon", target, FileSource::Own)
+    };
+    sign_in(&s);
+    launch().unwrap();
+    std::fs::write(&slot1, "ada 2").unwrap();
+    s.players.session_ended("neon");
+    let queue = s.appdata.join("remote/uploads.jsonl");
+    wait_for("the upload", || {
+        platform.lock().unwrap().saves_put.len() == 1 && !queue.exists()
+    });
+    platform.lock().unwrap().files = Some((5, pairs(&[("Saves/slot1.sav", "ada 3, elsewhere")])));
+    launch().unwrap();
+    assert_eq!(std::fs::read_to_string(&slot1).unwrap(), "ada 3, elsewhere");
+    s.players.session_ended("neon");
+    std::thread::sleep(Duration::from_millis(150));
+    assert_eq!(platform.lock().unwrap().saves_put.len(), 1);
+}
+
+#[test]
+fn a_save_too_large_to_keep_leaves_the_one_before_it_in_the_queue() {
+    let (url, platform) = start_platform(Platform {
+        saves_fail: Some(("503 Service Unavailable", "{}")),
+        ..Platform::default()
+    });
+    let s = station(&url);
+    let root = game_folder(&s.appdata.join(".."));
+    let slot1 = root.join("Saves/slot1.sav");
+    let launch = |source| {
+        let target = neon_target(&s.appdata, &root);
+        s.players.prepare_files("neon", target, source)
+    };
+    let too_large = || {
+        for i in 0..300 {
+            std::fs::write(root.join(format!("Saves/{i}.sav")), "x").unwrap();
+        }
+    };
+    sign_in(&s);
+    launch(FileSource::Own).unwrap();
+    write_tree(&root, &[("Saves/slot1.sav", "ada 1")]);
+    s.players.session_ended("neon");
+    wait_for("the attempt", || platform.lock().unwrap().refused > 0);
+
+    // None of these sessions touched it.
+    for source in [FileSource::New, FileSource::Own] {
+        launch(source).unwrap();
+        too_large();
+        s.players.session_ended("neon");
+    }
+    launch(FileSource::Own).unwrap();
+    assert_eq!(std::fs::read_to_string(&slot1).unwrap(), "ada 1");
+
+    // This one did: only the queue has it now, so nobody starts over.
+    std::fs::write(&slot1, "half of it").unwrap();
+    too_large();
+    s.players.session_ended("neon");
+    launch(FileSource::Own).unwrap_err();
+    assert_eq!(tree(&root), pairs(GUEST));
 }
 
 #[test]

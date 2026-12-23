@@ -17,7 +17,9 @@
 //! without holding up the rest of the queue. Later saves of the same slot
 //! wait for it, so an older save never lands on top of a newer one. A common
 //! save (nobody's, [`super::saves`]) is dropped on `400` / `404` as the
-//! protocol says, and otherwise waits and retries like a player's.
+//! protocol says, and otherwise waits and retries like a player's. The
+//! station's copy of a dropped save stays: it was never confirmed
+//! ([`SaveVersions::uploaded`]), so the next launch on it queues it again.
 
 use super::client::{ApiError, StationClient, MAX_UPLOAD_BYTES};
 use super::model::{is_valid_sha256, remove_file_durable, sha256_file, RemotePaths};
@@ -125,8 +127,9 @@ pub trait SaveVersions: Send + Sync {
     /// The save version the station's copy of the slot is based on, as far
     /// as it knows; `None` = no local record (use the job's own base).
     fn current_version(&self, player_id: &str, game: &str, slot: u8) -> Option<Option<u64>>;
-    /// The platform stored a new version.
-    fn uploaded(&self, player_id: &str, game: &str, slot: u8, version: u64);
+    /// The platform has `save`: as the new `version`, or (`archive`) in the
+    /// history below it. Nothing else counts as uploaded.
+    fn uploaded(&self, player_id: &str, game: &str, version: u64, save: &SaveUpload);
     /// Deletes the copies of saves nobody used for a month. Called when the
     /// queue drained a job, which may have held one back.
     fn sweep(&self);
@@ -135,8 +138,8 @@ pub trait SaveVersions: Send + Sync {
     fn common_version(&self, _game: &str, _preset: &str) -> Option<u64> {
         None
     }
-    /// The platform stored a new version of a common save.
-    fn common_uploaded(&self, _game: &str, _preset: &str, _version: u64) {}
+    /// The platform stored `save` as the new `version` of a common save.
+    fn common_uploaded(&self, _game: &str, _version: u64, _save: &CommonSaveUpload) {}
 }
 
 /// Screenshots wait in the queue up to these bounds (a station offline for
@@ -645,7 +648,7 @@ impl Uploads {
                     save.slot
                 );
                 if let Some(v) = versions {
-                    v.uploaded(player_id, game, save.slot, version);
+                    v.uploaded(player_id, game, version, save);
                 }
             }
             UploadJob::CommonSave { game, save } => {
@@ -662,7 +665,7 @@ impl Uploads {
                     save.preset
                 );
                 if let Some(v) = versions {
-                    v.common_uploaded(game, &save.preset, version);
+                    v.common_uploaded(game, version, save);
                 }
             }
         }
@@ -840,10 +843,15 @@ mod tests {
                 Failure::Rejected(_)
             ));
         }
-        assert!(matches!(
-            classify(ApiError::Status(503, String::new())),
-            Failure::Retry(_)
-        ));
+        // 507: the platform is out of space for now.
+        for code in [503, 507] {
+            for classify in [classify, classify_common] {
+                assert!(matches!(
+                    classify(ApiError::Status(code, String::new())),
+                    Failure::Retry(_)
+                ));
+            }
+        }
         assert!(matches!(
             classify(ApiError::Network("down".into())),
             Failure::Retry(_)

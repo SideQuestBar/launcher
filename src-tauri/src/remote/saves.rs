@@ -67,7 +67,7 @@ use super::model::{
     sha256_file, syncfs, write_json_atomic, RemotePaths,
 };
 use super::player::{PlayerState, RemoteSave};
-use super::uploads::{SaveFile, SaveUpload, SaveVersions, Uploads};
+use super::uploads::{CommonSaveUpload, SaveFile, SaveUpload, SaveVersions, Uploads};
 use crate::memory_cards::{is_valid_card_name, Emulator, MemoryCards, PERSONAL_SLOTS};
 use crate::save_files::{self, Matcher, OffLimits};
 use crate::util::lock_or_recover;
@@ -196,7 +196,11 @@ fn hashes(snapshot: &Snapshot) -> BTreeMap<String, String> {
 }
 
 fn remote_hashes(save: &RemoteSave) -> BTreeMap<String, String> {
-    save.files
+    by_name(&save.files)
+}
+
+fn by_name(files: &[SaveFile]) -> BTreeMap<String, String> {
+    files
         .iter()
         .map(|f| (f.name.clone(), f.sha256.clone()))
         .collect()
@@ -210,8 +214,8 @@ struct LocalSave {
     /// slot was empty.
     version: Option<u64>,
     /// name → sha256 of what the folder held when it was last in step with
-    /// the platform: downloaded, or queued for upload. Anything else in the
-    /// folder is progress the platform never got. Missing in records of
+    /// the platform: downloaded, or its upload confirmed. Anything else in
+    /// the folder is progress the platform hasn't got. Missing in records of
     /// older launchers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     files: Option<BTreeMap<String, String>>,
@@ -589,8 +593,9 @@ impl Saves {
         }
     }
 
-    /// Queues the cards in `dir` (`after`) as a new version of the slot and
-    /// records them as in step with the platform. Call with `lock` held.
+    /// Queues the cards in `dir` (`after`) as a new version of the slot. They
+    /// count as progress the platform hasn't got until it says it has
+    /// ([`SaveVersions::uploaded`]). Call with `lock` held.
     #[allow(clippy::too_many_arguments)]
     fn queue_upload(
         &self,
@@ -618,7 +623,11 @@ impl Saves {
                 )
             })
             .collect();
-        let base_version = state.get(game, slot).and_then(|s| s.version);
+        let record = state.entry(game, slot);
+        record.files.get_or_insert_default();
+        record.used_at = Some(unix_now());
+        let base_version = record.version;
+        self.store_state(player_id, state)?;
         let save = SaveUpload {
             id: uuid::Uuid::new_v4().to_string(),
             session_id: session_id.to_string(),
@@ -629,9 +638,7 @@ impl Saves {
             files: Vec::new(),
             archive,
         };
-        self.uploads.enqueue_save(player_id, game, save, &entries)?;
-        state.set(game, slot, base_version, hashes(after));
-        Ok(())
+        self.uploads.enqueue_save(player_id, game, save, &entries)
     }
 
     /// Syncs one slot of `owner` (player id, session id). A download runs
@@ -690,9 +697,11 @@ impl Saves {
                             &mut state, player_id, session_id, game, slot, &emulator, &dir, &local,
                             archive,
                         )?;
-                        self.try_store_state(player_id, &state);
                         if archive {
                             // Their copy is queued: now the download.
+                            let version = state.entry(game, slot).version;
+                            state.set(game, slot, version, hashes(&local));
+                            self.store_state(player_id, &state)?;
                             continue;
                         }
                         self.mark_known(player_id, game, slot);
@@ -743,13 +752,7 @@ impl Saves {
         }
         // Its copy was given up (too large to keep) with an earlier version
         // still in the queue: neither side has a save to start from yet.
-        let gone = self
-            .load_state(player_id)
-            .get(game, slot)
-            .and_then(|r| r.files.as_ref())
-            .is_some_and(|files| !files.is_empty())
-            && !self.slot_dir(player_id, game, slot).exists();
-        if gone {
+        if !self.slot_dir(player_id, game, slot).exists() {
             return Err("the player's last save is still being uploaded".into());
         }
         self.mark_known(player_id, game, slot);
@@ -1155,10 +1158,8 @@ impl Saves {
             // What the game wrote through the links is a part of it too: the
             // next launch gets the last complete save from the platform.
             let intact = snapshot_tree(&dir).is_ok_and(|now| {
-                self.load_state(&active.player_id)
-                    .get(&active.game, active.slot)
-                    .and_then(|r| r.files.as_ref())
-                    == Some(&hashes(&now))
+                let mut linked = active.baseline.iter();
+                linked.all(|(rel, file)| now.get(rel) == Some(file))
             });
             if !intact {
                 remove_whole(&dir).map_err(io_err("cannot clear", &dir))?;
@@ -1193,7 +1194,6 @@ impl Saves {
                 &after,
                 false,
             )?;
-            self.try_store_state(&active.player_id, &state);
             Ok(true)
         })();
         if !matches!(collected, Ok(true)) {
@@ -1332,7 +1332,6 @@ impl Saves {
             false,
         )
         .map_err(|e| log::warn!("remote: {e}"))?;
-        self.try_store_state(&active.player_id, &state);
         if recovered {
             log::warn!(
                 "remote: save {} of '{}' was still in use when the launcher stopped - \
@@ -1454,13 +1453,17 @@ impl SaveVersions for Saves {
             .map(|s| s.version)
     }
 
-    fn uploaded(&self, player_id: &str, game: &str, slot: u8, version: u64) {
+    fn uploaded(&self, player_id: &str, game: &str, version: u64, save: &SaveUpload) {
         if !is_valid_player_id(player_id) || !self.player_dir(player_id).exists() {
             return;
         }
         let _guard = lock_or_recover(&self.lock);
         let mut state = self.load_state(player_id);
-        state.entry(game, slot).version = Some(version);
+        let record = state.entry(game, save.slot);
+        record.version = Some(version);
+        if !save.archive {
+            record.files = Some(by_name(&save.files));
+        }
         self.try_store_state(player_id, &state);
     }
 
@@ -1468,8 +1471,8 @@ impl SaveVersions for Saves {
         self.common_record_version(game, preset)
     }
 
-    fn common_uploaded(&self, game: &str, preset: &str, version: u64) {
-        self.common_record_uploaded(game, preset, version);
+    fn common_uploaded(&self, game: &str, version: u64, save: &CommonSaveUpload) {
+        self.common_record_uploaded(game, version, save);
     }
 
     fn sweep(&self) {

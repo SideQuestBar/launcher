@@ -23,7 +23,7 @@
 //! or power cut mid-game is collected by [`Saves::recover`] like theirs.
 
 use super::{
-    commit, discard, fetch, hashes, io_err, now_iso, read_json, remove_whole, replace,
+    by_name, commit, discard, fetch, hashes, io_err, now_iso, read_json, remove_whole, replace,
     snapshot_tree, write_json_atomic, ActiveSave, FileMount, Matcher, SaveFile, SaveKind, Saves,
     Snapshot, MAX_TREE_BYTES, MAX_TREE_FILES, MAX_UPLOAD_BYTES,
 };
@@ -81,9 +81,9 @@ pub(super) struct CommonRecord {
     #[serde(default)]
     pub version: u64,
     /// name → sha256 of the copy when it was last in step with the platform
-    /// (downloaded, or queued for upload); `None`: there was no copy then
+    /// (downloaded, or its upload confirmed); `None`: there was no copy then
     /// (the package's preset). Anything else in the copy is progress the
-    /// platform never got.
+    /// platform hasn't got.
     #[serde(default)]
     pub files: Option<BTreeMap<String, String>>,
 }
@@ -210,12 +210,7 @@ impl Saves {
                 }
             }
         }
-        let remote_files: Option<BTreeMap<String, String>> = remote.files.as_ref().map(|files| {
-            files
-                .iter()
-                .map(|f| (f.name.clone(), f.sha256.clone()))
-                .collect()
-        });
+        let remote_files = remote.files.as_deref().map(by_name);
         let dir = self.common_copy(game, key);
         for _ in 0..3 {
             let (local, record) = {
@@ -223,12 +218,12 @@ impl Saves {
                 if self.common_pending(game, key) {
                     return Ok(());
                 }
-                let mut record = self.load_common(game, key);
+                let record = self.load_common(game, key);
                 let local = self.common_local(game, key)?;
                 let local_hashes = local.as_ref().map(hashes);
                 match plan_common(&record, local_hashes.as_ref(), remote_files.as_ref()) {
                     CommonPlan::UpToDate => {
-                        record = CommonRecord {
+                        let record = CommonRecord {
                             version: remote.version,
                             files: local_hashes,
                         };
@@ -248,8 +243,7 @@ impl Saves {
                              platform never got - uploading it instead of replacing it"
                         );
                         let local = local.unwrap_or_default();
-                        self.queue_common(game, key, &dir, &local, &mut record)?;
-                        return self.store_common(game, key, &record);
+                        return self.queue_common(game, key, &dir, &local);
                     }
                     CommonPlan::Download => (local, record),
                 }
@@ -285,7 +279,8 @@ impl Saves {
     }
 
     /// Queues the files in `dir` (`after`) as a new version of the common
-    /// save, based on the version the copy is, and records them as in step.
+    /// save, based on the version the copy is. They are progress the platform
+    /// hasn't got until it says it has ([`Self::common_record_uploaded`]).
     /// Call with `lock` held.
     fn queue_common(
         &self,
@@ -293,7 +288,6 @@ impl Saves {
         key: &str,
         dir: &Path,
         after: &Snapshot,
-        record: &mut CommonRecord,
     ) -> Result<(), String> {
         let entries: Vec<(PathBuf, SaveFile)> = after
             .iter()
@@ -311,13 +305,11 @@ impl Saves {
         let save = CommonSaveUpload {
             id: uuid::Uuid::new_v4().to_string(),
             preset: key.to_string(),
-            base_version: record.version,
+            base_version: self.load_common(game, key).version,
             saved_at: now_iso(),
             files: Vec::new(),
         };
-        self.uploads.enqueue_common_save(game, save, &entries)?;
-        record.files = Some(hashes(after));
-        Ok(())
+        self.uploads.enqueue_common_save(game, save, &entries)
     }
 
     /// Keeps what the game left in its save folder as the common save's new
@@ -370,11 +362,9 @@ impl Saves {
                 return Ok(false);
             }
             discard(&replace(&dir, &incoming, || Ok(()))?);
-            let mut record = self.load_common(game, key);
             if self.client.get().is_some() {
-                self.queue_common(game, key, &dir, &after, &mut record)?;
+                self.queue_common(game, key, &dir, &after)?;
             }
-            self.store_common(game, key, &record)?;
             Ok(true)
         })();
         if !matches!(collected, Ok(true)) {
@@ -409,14 +399,17 @@ impl Saves {
         Some(self.load_common(game, key).version)
     }
 
-    /// The platform stored `version` of the common save.
-    pub(super) fn common_record_uploaded(&self, game: &str, key: &str, version: u64) {
+    /// The platform stored `save` as `version`.
+    pub(super) fn common_record_uploaded(&self, game: &str, version: u64, save: &CommonSaveUpload) {
+        let key = &save.preset;
         if !crate::games::is_valid_game_id(game) || !is_valid_preset_key(key) {
             return;
         }
         let _guard = lock_or_recover(&self.lock);
-        let mut record = self.load_common(game, key);
-        record.version = version;
+        let record = CommonRecord {
+            version,
+            files: Some(by_name(&save.files)),
+        };
         if let Err(e) = self.store_common(game, key, &record) {
             log::warn!("remote: {e}");
         }
