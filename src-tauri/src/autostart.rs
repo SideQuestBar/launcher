@@ -8,6 +8,7 @@
 //! Reconciliation rules:
 //! - `enabled: true`  + entry absent          → enable
 //! - `enabled: true`  + entry present, args differ → rewrite the entry
+//! - `enabled: true`  + entry present, its launcher deleted → rewrite the entry
 //! - `enabled: true`  + entry present, args match  → no-op
 //! - `enabled: false` + entry present         → disable
 //! - `enabled: false` + entry absent          → no-op
@@ -25,7 +26,7 @@ use crate::config::AutostartConfig;
 use std::path::{Path, PathBuf};
 use tauri_plugin_autostart::ManagerExt;
 
-pub fn reconcile(app: &tauri::AppHandle, cfg: &AutostartConfig) {
+pub fn reconcile<R: tauri::Runtime>(app: &tauri::AppHandle<R>, cfg: &AutostartConfig) {
     let manager = app.autolaunch();
     let currently_enabled = match manager.is_enabled() {
         Ok(v) => v,
@@ -48,15 +49,16 @@ pub fn reconcile(app: &tauri::AppHandle, cfg: &AutostartConfig) {
             Err(e) => log::warn!("autostart: disable() failed: {}", e),
         },
         (true, true) => {
-            let on_disk =
-                entry_path(app).and_then(|p| exec_args(&std::fs::read_to_string(p).ok()?));
-            match on_disk {
-                Some(args) if args == cfg.args => {
+            let entry = entry_path(app).and_then(|p| std::fs::read_to_string(p).ok());
+            let gone = entry.as_deref().is_some_and(launcher_is_gone);
+            match entry.as_deref().and_then(exec_args) {
+                Some(args) if args == cfg.args && !gone => {
                     log::debug!("autostart: already enabled with the configured args, no change")
                 }
                 other => {
                     log::info!(
-                        "autostart: rewriting .desktop entry (args on disk: {:?}, configured: {:?})",
+                        "autostart: rewriting .desktop entry (args on disk: {:?}, configured: {:?}, \
+                         its launcher is gone: {gone})",
                         other,
                         cfg.args
                     );
@@ -64,7 +66,7 @@ pub fn reconcile(app: &tauri::AppHandle, cfg: &AutostartConfig) {
                     // args the plugin was initialised with - i.e. the
                     // current `autostart.args` from the early config peek.
                     if let Err(e) = manager.enable() {
-                        log::warn!("autostart: enable() failed while rewriting args: {}", e);
+                        log::warn!("autostart: enable() failed while rewriting: {}", e);
                     }
                 }
             }
@@ -75,7 +77,7 @@ pub fn reconcile(app: &tauri::AppHandle, cfg: &AutostartConfig) {
 
 /// Path of the XDG autostart entry written by the plugin:
 /// `~/.config/autostart/<productName>.desktop`.
-fn entry_path(app: &tauri::AppHandle) -> Option<PathBuf> {
+fn entry_path<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Option<PathBuf> {
     let name = &app.package_info().name;
     let home = std::env::var_os("HOME")?;
     Some(
@@ -99,9 +101,21 @@ fn exec_args(entry: &str) -> Option<Vec<String>> {
         .map(|exec| exec.split_whitespace().skip(1).map(String::from).collect())
 }
 
+/// Whether the launcher in a `.desktop` entry's `Exec=` line was deleted. One
+/// that is there stays registered while another AppImage runs: that may be a
+/// version tried out from a temporary folder.
+fn launcher_is_gone(entry: &str) -> bool {
+    entry
+        .lines()
+        .find_map(|l| l.strip_prefix("Exec="))
+        .and_then(|exec| exec.split_whitespace().next())
+        .is_some_and(|program| program.starts_with('/') && !Path::new(program).exists())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serial_test::serial;
 
     fn entry_with_exec(exec: &str) -> String {
         format!(
@@ -130,6 +144,44 @@ mod tests {
         assert_eq!(exec_args(&entry), Some(vec![]));
         let entry = entry_with_exec("/opt/SideLauncher.AppImage");
         assert_eq!(exec_args(&entry), Some(vec![]));
+    }
+
+    // A newer AppImage was put next to the old one, which was then deleted.
+    // Only the args were compared, so nothing started at any later login.
+    #[test]
+    #[serial]
+    fn an_entry_whose_launcher_is_gone_is_written_again() {
+        let home = tempfile::tempdir().unwrap();
+        let saved_home = std::env::var_os("HOME");
+        std::env::set_var("HOME", home.path());
+        let app = tauri::test::mock_app();
+        app.handle()
+            .plugin(tauri_plugin_autostart::Builder::new().build())
+            .unwrap();
+        let cfg = AutostartConfig {
+            enabled: true,
+            args: vec![],
+        };
+        let entry = entry_path(app.handle()).unwrap();
+        std::fs::create_dir_all(entry.parent().unwrap()).unwrap();
+        let old = home.path().join("SideLauncher_1.0.0.AppImage");
+        let old_entry = entry_with_exec(&old.to_string_lossy());
+
+        // Still there: the one running may only be tried out.
+        std::fs::write(&old, "").unwrap();
+        std::fs::write(&entry, &old_entry).unwrap();
+        reconcile(app.handle(), &cfg);
+        let kept = std::fs::read_to_string(&entry).unwrap();
+
+        std::fs::remove_file(&old).unwrap();
+        reconcile(app.handle(), &cfg);
+        let rewritten = std::fs::read_to_string(&entry).unwrap();
+        if let Some(saved_home) = saved_home {
+            std::env::set_var("HOME", saved_home);
+        }
+        assert_eq!(kept, old_entry);
+        assert_ne!(rewritten, old_entry);
+        assert_eq!(exec_args(&rewritten), Some(vec![]));
     }
 
     #[test]

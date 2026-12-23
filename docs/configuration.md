@@ -262,7 +262,8 @@ The launcher reconciles the on-disk state with this section on every boot,
 so flipping `enabled` and restarting is enough to add or remove the entry -
 no manual cleanup needed. The same applies to `args`: if the entry's `Exec=`
 line no longer matches the configured list, the launcher rewrites the entry
-on the next start.
+on the next start. An entry whose AppImage was deleted is rewritten for the one
+that is running.
 
 ```yaml
 autostart:
