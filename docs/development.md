@@ -314,9 +314,10 @@ all three tables by hand (`Intl.DisplayNames` gives you the names).
 
 ### `bun run licenses`
 
-Regenerates `src-tauri/licenses.json` by walking `node_modules/` for JS
-deps and running `cargo metadata` for Rust crates. The JSON ships with the
-binary (via `include_str!`) and is rendered into a structured table at
+Regenerates `src-tauri/licenses.json` by following the `dependencies` of
+`package.json` through `node_modules/` for JS deps (it fails if one isn't
+installed) and running `cargo metadata` for Rust crates. The JSON ships with
+the binary (via `include_str!`) and is rendered into a structured table at
 runtime so column headers can be localised.
 
 It runs automatically in two places:

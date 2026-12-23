@@ -17,57 +17,12 @@
 //     rust:        Dependency[],  // { name, version, license, url }
 //   }
 import { $ } from 'bun';
+import { type Dependency, npmDependencies } from './npm-licenses';
 
 const pkg = await Bun.file('package.json').json();
 const pkgVersion: string = pkg.version;
 
-// --- JS licenses ---
-
-interface Dependency {
-  name: string;
-  version: string;
-  license: string;
-  url: string;
-}
-
-async function collectTransitiveDeps(name: string, visited: Set<string>): Promise<void> {
-  if (visited.has(name)) return;
-  visited.add(name);
-  const file = Bun.file(`node_modules/${name}/package.json`);
-  if (!(await file.exists())) return;
-  const p = await file.json();
-  await Promise.all(
-    Object.keys(p.dependencies ?? {}).map((dep) => collectTransitiveDeps(dep, visited)),
-  );
-}
-
-async function readNpmLicense(name: string): Promise<Dependency | null> {
-  const file = Bun.file(`node_modules/${name}/package.json`);
-  if (!(await file.exists())) return null;
-  const p = await file.json();
-  const license =
-    typeof p.license === 'string'
-      ? p.license
-      : typeof p.license === 'object' && p.license !== null
-        ? (p.license.type ?? 'Unknown')
-        : 'Unknown';
-  let url: string = p.homepage ?? p.repository?.url ?? p.repository ?? '';
-  if (typeof url !== 'string') url = '';
-  url = url
-    .replace(/^git\+https/, 'https')
-    .replace(/^git\+/, '')
-    .replace(/\.git$/, '');
-  return { name, version: p.version ?? '?', license, url };
-}
-
-const prodDepNames = new Set<string>();
-await Promise.all(
-  Object.keys(pkg.dependencies ?? {}).map((name) => collectTransitiveDeps(name, prodDepNames)),
-);
-
-const jsDeps: Dependency[] = (await Promise.all([...prodDepNames].map(readNpmLicense)))
-  .filter((d): d is Dependency => d !== null)
-  .sort((a, b) => a.name.localeCompare(b.name));
+const jsDeps = npmDependencies(process.cwd());
 
 // --- Rust licenses ---
 
