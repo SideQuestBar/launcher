@@ -885,22 +885,29 @@ step_autologin() {
       DM=sddm
     fi
   fi
+  local conf session
   case $DM in
-    plasmalogin)
-      [[ -e /etc/plasmalogin.conf ]] && run cp -n /etc/plasmalogin.conf /etc/plasmalogin.conf.sidelauncher.bak
-      run kwriteconfig6 --file /etc/plasmalogin.conf --group Autologin --key User "$KIOSK_USER"
-      run kwriteconfig6 --file /etc/plasmalogin.conf --group Autologin --key Session plasma
-      run kwriteconfig6 --file /etc/plasmalogin.conf --group Autologin --key Relogin true
-      ;;
-    sddm)
-      write_file root 644 /etc/sddm.conf.d/50-sidelauncher-autologin.conf \
-        "$(printf '[Autologin]\nUser=%s\nSession=plasma.desktop\nRelogin=true' "$KIOSK_USER")"
-      ;;
+    plasmalogin) conf=/etc/plasmalogin.conf session=plasma ;;
+    # The main file: it wins over everything in sddm.conf.d, and installers
+    # write the account of the owner there.
+    sddm) conf=/etc/sddm.conf session=plasma.desktop ;;
     *)
       skip "login manager '${DM:-none}' is not SDDM or Plasma Login; set up autologin for $KIOSK_USER by hand"
       return
       ;;
   esac
+  command -v kwriteconfig6 >/dev/null || { skip "kwriteconfig6 missing (run step 2)"; return; }
+  if [[ -e $conf ]]; then
+    run cp -n "$conf" "$conf.sidelauncher.bak"
+  else
+    # For its mode: kwriteconfig6 makes files that only root can read.
+    run install -m 644 /dev/null "$conf"
+  fi
+  run kwriteconfig6 --file "$conf" --group Autologin --key User "$KIOSK_USER"
+  run kwriteconfig6 --file "$conf" --group Autologin --key Session "$session"
+  run kwriteconfig6 --file "$conf" --group Autologin --key Relogin true
+  # Where older versions of this script put it.
+  run rm -f /etc/sddm.conf.d/50-sidelauncher-autologin.conf
   info "$KIOSK_USER now logs in automatically into the Plasma (Wayland) session, and again if the session ends."
 }
 

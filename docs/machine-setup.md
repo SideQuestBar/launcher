@@ -60,7 +60,7 @@ In the cabinet user's home it works as that user, not as root: a link that a gam
    | Discover / arch-update / limine notifiers, KDE Connect, print applet hidden | `~/.config/autostart/*.desktop` (`Hidden=true`) | No tray popups; KDE Connect would expose the machine on the network |
    | Plasma shell and splash screen off (unless `--keep-shell`) | `~/.config/systemd/user/plasma-plasmashell.service` → `/dev/null`, `ksplashrc` | No panel or desktop; behind the launcher there is only a black screen |
 
-8. **Autologin.** Logs the cabinet user into the Plasma (Wayland) session at boot, and again if the session ends. Plasma Login Manager (`/etc/plasmalogin.conf`, backed up first) and SDDM (`/etc/sddm.conf.d/50-sidelauncher-autologin.conf`) are supported; with another login manager the script offers to switch to SDDM.
+8. **Autologin.** Logs the cabinet user into the Plasma (Wayland) session at boot, and again if the session ends. Plasma Login Manager (`/etc/plasmalogin.conf`) and SDDM (`/etc/sddm.conf`) are supported, the file is backed up first; an account the installer logs in automatically is replaced; with another login manager the script offers to switch to SDDM.
 9. **Launcher `config.yaml`.** Creates `~/.local/share/bar.side-quest.launcher/config.yaml` with the emulator paths from step 5 and `autostart.enabled: true`, plus the `~/.config/autostart/SideLauncher.desktop` entry - the launcher maintains that entry itself, but only once it has run, so without it the first boot would not start it. An existing `config.yaml` is backed up and only sections it lacks are added; for sections it already has, the script prints what to merge by hand.
 10. **System updates.** Lets the launcher install the pending updates of the operating system (Arch, Fedora and Debian families): `pacman-contrib` and `fakeroot` on Arch, then `scripts/system-updates.sh install <user>`. Nothing is updated until `systemUpdates` is turned on in `config.yaml` or an admin asks for it - see [system-updates.md](system-updates.md). To add only this to a cabinet that is already set up, run `sudo ./scripts/system-updates.sh install <user>`.
 
@@ -73,7 +73,7 @@ In the cabinet user's home it works as that user, not as root: a link that a gam
 
 ## Undoing it
 
-The summary at the end of a run prints the undo commands for that run. In short: restore the backup tar into `~/.config`, delete `~/.config/systemd/user/plasma-plasmashell.service` and the `Hidden=true` entries in `~/.config/autostart/`, `systemctl unmask` the sleep targets, remove the udev rule, take the user out of the `systemd-journal` group (`sudo gpasswd -d <user> systemd-journal`) and restore `/etc/plasmalogin.conf.sidelauncher.bak` (or delete the SDDM drop-in).
+The summary at the end of a run prints the undo commands for that run. In short: restore the backup tar into `~/.config`, delete `~/.config/systemd/user/plasma-plasmashell.service` and the `Hidden=true` entries in `~/.config/autostart/`, `systemctl unmask` the sleep targets, remove the udev rule, take the user out of the `systemd-journal` group (`sudo gpasswd -d <user> systemd-journal`) and delete the `[Autologin]` section from `/etc/sddm.conf` or `/etc/plasmalogin.conf` (as it was before the first run: `<file>.sidelauncher.bak`).
 
 ## Testing changes to the script
 

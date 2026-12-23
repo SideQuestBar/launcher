@@ -15,7 +15,7 @@ const [functions] = fs
   .readFileSync(path.join(import.meta.dirname, 'setup-machine.sh'), 'utf8')
   .split('# ── main ─');
 
-describe.skipIf(process.getuid?.() !== 0)('setup-machine.sh in the home of the kiosk user', () => {
+describe.skipIf(process.getuid?.() !== 0)('setup-machine.sh', () => {
   let base: string;
   let home: string;
   let outside: string;
@@ -26,7 +26,7 @@ describe.skipIf(process.getuid?.() !== 0)('setup-machine.sh in the home of the k
     const script = `${functions}
       KIOSK_USER=${USER} HOME_DIR=${home} CFG=${home}/.config CONFIG=${home}/config.yaml
       ${commands}`;
-    return spawnSync('bash', ['-c', script], { encoding: 'utf8' }).status;
+    return spawnSync('bash', ['-c', script], { encoding: 'utf8' });
   }
 
   function inHome(file: string, content: string, mode: number) {
@@ -53,7 +53,9 @@ describe.skipIf(process.getuid?.() !== 0)('setup-machine.sh in the home of the k
 
   it('writes files that belong to the user, with the mode asked for', () => {
     const image = path.join(outside, 'secret');
-    expect(setup(`install_as "$KIOSK_USER" 755 ${image} "$HOME_DIR/bin/launcher"`)).toBe(0);
+    expect(setup(`install_as "$KIOSK_USER" 755 ${image} "$HOME_DIR/bin/launcher"`)).toMatchObject({
+      status: 0,
+    });
     const installed = path.join(home, 'bin/launcher');
     expect(fs.readFileSync(installed, 'utf8')).toBe('root only');
     expect(fs.statSync(installed)).toMatchObject({ uid, gid: uid, mode: 0o100755 });
@@ -64,7 +66,7 @@ describe.skipIf(process.getuid?.() !== 0)('setup-machine.sh in the home of the k
   it('changes settings and config files without touching the rest', () => {
     const ini = inHome('emulator.ini', '[UI]\nLang = de\n\n[MemoryCards]\nSlot1 = no\n', 0o640);
     const config = inHome('config.yaml', 'ui:\n  theme: dark\n', 0o600);
-    const status = setup(`ini_set "$KIOSK_USER" ${ini} MemoryCards Slot1 yes
+    const { status } = setup(`ini_set "$KIOSK_USER" ${ini} MemoryCards Slot1 yes
       append_or_show autostart $'autostart:\\n  enabled: true'`);
     expect(status).toBe(0);
     expect(fs.readFileSync(ini, 'utf8')).toBe('[UI]\nLang = de\n\n[MemoryCards]\nSlot1 = yes\n');
@@ -73,6 +75,20 @@ describe.skipIf(process.getuid?.() !== 0)('setup-machine.sh in the home of the k
       'ui:\n  theme: dark\n\nautostart:\n  enabled: true\n',
     );
     expect(fs.statSync(config)).toMatchObject({ uid, mode: 0o100600 });
+  });
+
+  // An installer's "log in automatically" is in /etc/sddm.conf, which SDDM
+  // reads last: over a drop-in, the owner's account won.
+  it.each([
+    ['sddm', '/etc/sddm.conf', 'plasma.desktop'],
+    ['plasmalogin', '/etc/plasmalogin.conf', 'plasma'],
+  ])('sets up autologin for %s in %s', (manager, conf, session) => {
+    const { stdout } = setup(`DRY_RUN=1
+      detect_dm() { DM=${manager}; }
+      kwriteconfig6() { :; }
+      step_autologin`);
+    expect(stdout).toContain(`kwriteconfig6 --file ${conf} --group Autologin --key User ${USER}\n`);
+    expect(stdout).toContain(`--file ${conf} --group Autologin --key Session ${session}\n`);
   });
 
   it.each([
@@ -87,7 +103,7 @@ describe.skipIf(process.getuid?.() !== 0)('setup-machine.sh in the home of the k
   ])('does not follow a link in the place of %s', (_what, link, target, command) => {
     fs.mkdirSync(path.dirname(path.join(home, link)), { recursive: true });
     fs.symlinkSync(path.join(outside, target), path.join(home, link));
-    expect(setup(command)).not.toBe(0);
+    expect(setup(command).status).not.toBe(0);
     expect(fs.readdirSync(outside).sort()).toEqual(['secret', 'system.conf']);
     expect(fs.readFileSync(path.join(outside, 'system.conf'), 'utf8')).toBe('of root');
     expect(fs.readlinkSync(path.join(home, link))).toBe(path.join(outside, target));
