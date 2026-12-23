@@ -5,7 +5,6 @@ import imgGuide from '@/assets/xbox_guide_outline.png';
 import { t } from '../i18n';
 import { subscribe } from '../lib/eventBus';
 import { formatDuration } from '../lib/formatDuration';
-import { renderMarkdown } from '../lib/markdown';
 import type { Game, PlayingPhase } from '../types';
 import ControlHint from './ControlHint';
 import ControllerLayout, { hasControllerLayout } from './ControllerLayout';
@@ -408,11 +407,6 @@ const AboutGame: Component<AboutGameProps> = (props) => {
       : t('game.developedBy', { developer: g.developer });
   };
 
-  const descriptionHtml = () => {
-    const text = props.game.description.join('\n\n');
-    return renderMarkdown(text);
-  };
-
   return (
     <div ref={props.ref} class={s.markdownBody}>
       <h1>{props.game.title}</h1>
@@ -430,9 +424,7 @@ const AboutGame: Component<AboutGameProps> = (props) => {
           <Show when={props.sessionLabel}>{(label) => <span>{label()}</span>}</Show>
         </p>
       </Show>
-      <Show when={props.game.description.length > 0}>
-        <div innerHTML={descriptionHtml()} />
-      </Show>
+      <For each={props.game.description}>{(para) => <p>{para}</p>}</For>
     </div>
   );
 };

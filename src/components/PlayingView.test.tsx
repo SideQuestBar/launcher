@@ -184,6 +184,18 @@ describe('PlayingView - subviews', () => {
     expect(getByText('General help')).toBeInTheDocument();
   });
 
+  it('shows the description as the plain text it is', () => {
+    const description = [
+      'One ![x](https://tracker.invalid/a.png) <video src="https://tracker.invalid/v" autoplay>',
+      'Two *stars* & 1 < 2.',
+    ];
+    const { container, getByText } = render(() => (
+      <PlayingView {...baseProps} game={{ ...game, description }} subView="about-game" />
+    ));
+    for (const text of description) expect(getByText(text).tagName).toBe('P');
+    expect(container.querySelector('[src*="tracker"]')).toBeNull();
+  });
+
   it('renders the about-game subview from the game metadata', () => {
     const { getByText } = render(() => <PlayingView {...baseProps} subView="about-game" />);
     expect(getByText('Celeste')).toBeInTheDocument();
