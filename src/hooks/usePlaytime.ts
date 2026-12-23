@@ -40,10 +40,18 @@ export interface UsePlaytimeArgs {
 }
 
 export interface UsePlaytimeResult {
-  /** Seconds elapsed in the current session - zero when no game is running. */
+  /**
+   * Seconds elapsed in the current session, earlier tries of a restarted game
+   * included - zero when no game is running.
+   */
   sessionPlaytimeSecs: () => number;
   /** Persisted lifetime total + live session, in seconds. */
   totalPlaytimeSecs: () => number;
+  /**
+   * The game stopped. `restarting`: the session goes on once it is back. Call
+   * while `gameRunning` and `gameStartedAt` still say how long it ran.
+   */
+  endPlaytime: (restarting: boolean) => void;
 }
 
 export function usePlaytime(args: UsePlaytimeArgs): UsePlaytimeResult {
@@ -64,6 +72,9 @@ export function usePlaytime(args: UsePlaytimeArgs): UsePlaytimeResult {
    * back-to-back lock toggles.
    */
   const [lockedSinceMs, setLockedSinceMs] = createSignal<number | null>(null);
+
+  /** Seconds of this session played before the game was last restarted. */
+  const [carriedSecs, setCarriedSecs] = createSignal(0);
 
   // Tick only while a game is running AND the launcher isn't locked. The
   // displayed time freezes at the last tick when lock fires; the ticker
@@ -100,7 +111,8 @@ export function usePlaytime(args: UsePlaytimeArgs): UsePlaytimeResult {
     }
   });
 
-  const sessionPlaytimeSecs = createMemo(() => {
+  /** Seconds since the game was last started. */
+  const runPlaytimeSecs = createMemo(() => {
     if (!state.gameRunning || gameStartedAt() === 0) return 0;
     const since = lockedSinceMs();
     const liveLocked = since !== null ? performance.now() - since : 0;
@@ -108,12 +120,22 @@ export function usePlaytime(args: UsePlaytimeArgs): UsePlaytimeResult {
     return Math.floor(sessionMs / 1000);
   });
 
+  const sessionPlaytimeSecs = createMemo(() =>
+    state.gameRunning ? carriedSecs() + runPlaytimeSecs() : 0,
+  );
+
   const totalPlaytimeSecs = createMemo(() => {
     const target = runningGame() ?? state.launchingGame;
     if (!target) return 0;
     const persisted = state.playtimes[target.id] ?? 0;
-    return persisted + sessionPlaytimeSecs();
+    // The backend has already added the earlier tries to the persisted total.
+    return persisted + runPlaytimeSecs();
   });
 
-  return { sessionPlaytimeSecs, totalPlaytimeSecs };
+  const endPlaytime = (restarting: boolean) => {
+    const run = runPlaytimeSecs();
+    setCarriedSecs((earlier) => (restarting ? earlier + run : 0));
+  };
+
+  return { sessionPlaytimeSecs, totalPlaytimeSecs, endPlaytime };
 }

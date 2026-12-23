@@ -123,6 +123,7 @@ interface Bag {
     setIdleCountdownActive: ReturnType<typeof vi.fn>;
     setIdlePromptOpenedOverMenu: ReturnType<typeof vi.fn>;
     setClosingGame: ReturnType<typeof vi.fn>;
+    endPlaytime: ReturnType<typeof vi.fn>;
     setClosedByIdle: ReturnType<typeof vi.fn>;
     bumpLastInput: ReturnType<typeof vi.fn>;
     refetchPlaytimes: ReturnType<typeof vi.fn>;
@@ -148,6 +149,7 @@ function makeBag(opts: { state?: Partial<LauncherState>; closedByIdle?: boolean 
     setIdleCountdownActive: vi.fn(),
     setIdlePromptOpenedOverMenu: vi.fn(),
     setClosingGame: vi.fn(),
+    endPlaytime: vi.fn(),
     setClosedByIdle: vi.fn(),
     bumpLastInput: vi.fn(),
     refetchPlaytimes: vi.fn(),
@@ -228,6 +230,7 @@ describe('useGameLifecycle', () => {
       payload: { gameId: 'celeste', exitCode: null, restarting: true },
     });
 
+    expect(bag.spies.endPlaytime).toHaveBeenCalledWith(true);
     expect(bag.actions.setLaunching).toHaveBeenCalledWith(true);
     expect(bag.actions.setGameRunning).toHaveBeenCalledWith(false, 'celeste');
     expect(bag.actions.setView).not.toHaveBeenCalled();
@@ -248,6 +251,7 @@ describe('useGameLifecycle', () => {
 
     expect(bag.actions.setGameRunning).toHaveBeenCalledWith(false);
     expect(bag.spies.onLaunchFailed).toHaveBeenCalledWith(error);
+    expect(bag.spies.endPlaytime).toHaveBeenCalledWith(false);
   });
 
   it('game_stopped returns to the carousel when stopping from the playing view', async () => {

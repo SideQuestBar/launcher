@@ -45,9 +45,18 @@ fn run(
     } else {
         game_process.launch_exclusive(prepare, launch, failed)
     };
+    match &launched {
+        // Still the session of the first launch.
+        Ok(()) if again => {}
+        Ok(()) => crate::remote::on_launch(app, game_id, *option),
+        Err(e) => {
+            crate::remote::on_launch_failed(app, game_id, *option, e);
+            if again {
+                crate::remote::on_restart_failed(app, game_id);
+            }
+        }
+    }
     launched
-        .inspect(|()| crate::remote::on_launch(app, game_id, *option))
-        .inspect_err(|e| crate::remote::on_launch_failed(app, game_id, *option, e))
 }
 
 /// Starts a game again that was closed for it

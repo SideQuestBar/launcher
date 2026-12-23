@@ -280,7 +280,8 @@ player is asked to confirm first, with *Cancel* pre-selected.
 - Progress goes through the same steps as when a player closes the game and picks the option again:
   a `preset`, `memoryCards` or `save: new` start is fresh again, a player's own save continues from
   what the game last saved.
-- Every try is a session of its own in the statistics of the SideQuest platform.
+- All tries together are one session: in the menu's *This session* and in the statistics of the
+  SideQuest platform.
 - Any value but `true` or `false` is ignored with a warning.
 
 ### `type: executable` - a native Linux binary or script

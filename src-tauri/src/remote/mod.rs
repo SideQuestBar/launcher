@@ -669,10 +669,21 @@ impl Remote {
 
     /// Called from the game watcher's exit path: one local fsynced append,
     /// then a wake-up for the uploader. Never blocks on the network.
-    pub fn session_ended(&self, game_id: &str, duration_secs: u64) {
+    /// `restarting`: the player's saves are put away as usual, but the session
+    /// goes on once the game is back.
+    pub fn session_ended(&self, game_id: &str, duration_secs: u64, restarting: bool) {
         if let Some(players) = &self.players {
             players.session_ended(game_id);
         }
+        if restarting {
+            self.tracker.carry_over(game_id, duration_secs);
+        } else {
+            self.record_session(game_id, duration_secs);
+        }
+    }
+
+    /// Queues the session of `game_id`, `duration_secs` after its last start.
+    fn record_session(&self, game_id: &str, duration_secs: u64) {
         let Some(record) = self
             .tracker
             .finish(game_id, duration_secs, chrono::Utc::now())
@@ -1186,9 +1197,18 @@ pub fn on_launch(app: &tauri::AppHandle, game_id: &str, option: Option<usize>) {
     });
 }
 
-/// The session of `game_id` ended after `elapsed_secs` (the playtime clock).
-pub fn on_session_end(app: &tauri::AppHandle, game_id: &str, elapsed_secs: u64) {
-    with_remote(app, |_, remote| remote.session_ended(game_id, elapsed_secs));
+/// `game_id` stopped after `elapsed_secs` (the playtime clock), for good or to
+/// be started again (`restarting`: still the same session).
+pub fn on_session_end(app: &tauri::AppHandle, game_id: &str, elapsed_secs: u64, restarting: bool) {
+    with_remote(app, |_, remote| {
+        remote.session_ended(game_id, elapsed_secs, restarting)
+    });
+}
+
+/// The game `game_id` was closed to be started again, and didn't: its session
+/// ended with the last try.
+pub fn on_restart_failed(app: &tauri::AppHandle, game_id: &str) {
+    with_remote(app, |_, remote| remote.record_session(game_id, 0));
 }
 
 /// A launch of `game_id` failed. Not an incident when a game was simply

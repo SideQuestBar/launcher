@@ -13,6 +13,9 @@
 //! detected running until it exited, *including* time spent paused in the
 //! in-game menu. `startedAt` is derived as `endedAt - durationSecs` so the
 //! three fields always agree.
+//!
+//! A game restarted from the in-game menu stays one session: its tries add up
+//! ([`SessionTracker::carry_over`]), the seconds between them don't count.
 
 use super::outbox::{JsonlOutbox, OutboxRecord};
 use crate::util::lock_or_recover;
@@ -48,6 +51,8 @@ struct Pending {
     controllers_at_start: u32,
     controllers_max: u32,
     session_id: Option<String>,
+    /// Seconds played before the game was last restarted.
+    played_secs: u64,
 }
 
 /// The session in progress, if any. One at a time - the launcher only ever
@@ -90,7 +95,19 @@ impl SessionTracker {
             controllers_at_start: controllers,
             controllers_max: controllers,
             session_id,
+            played_secs: 0,
         });
+    }
+
+    /// `game_id` was closed after `duration_secs` to be started again: the
+    /// session goes on.
+    pub fn carry_over(&self, game_id: &str, duration_secs: u64) {
+        if let Some(p) = lock_or_recover(&self.current)
+            .as_mut()
+            .filter(|p| p.game_id == game_id)
+        {
+            p.played_secs = p.played_secs.saturating_add(duration_secs);
+        }
     }
 
     /// The 1-based launch option of the launch in progress, if it is `game_id`'s.
@@ -107,7 +124,8 @@ impl SessionTracker {
         }
     }
 
-    /// The session of `game_id` ended after `duration_secs` of play. Returns
+    /// The session of `game_id` ended after `duration_secs` of play since it was
+    /// last started. Returns
     /// `None` for a session that never really started (cancelled during
     /// Steam discovery, or exited within the first second) or that doesn't
     /// match the launch we recorded.
@@ -118,6 +136,7 @@ impl SessionTracker {
         ended_at: chrono::DateTime<chrono::Utc>,
     ) -> Option<SessionRecord> {
         let pending = lock_or_recover(&self.current).take()?;
+        let duration_secs = duration_secs.saturating_add(pending.played_secs);
         if pending.game_id != game_id || duration_secs == 0 || game_id.is_empty() {
             return None;
         }
@@ -279,6 +298,35 @@ mod tests {
         assert_eq!(uuid::Uuid::parse_str(&r.id).unwrap().get_version_num(), 4);
         // Consumed.
         assert!(t.finish("celeste", 10, end).is_none());
+    }
+
+    #[test]
+    fn a_restarted_game_stays_one_session() {
+        let t = SessionTracker::new(None);
+        t.begin("celeste", Some(1), 1, Some("player-session".into()));
+        t.carry_over("celeste", 40);
+        t.observe_controllers(2);
+        t.carry_over("celeste", 20);
+        t.carry_over("other", 1000);
+        let end = chrono::DateTime::parse_from_rfc3339("2026-10-23T19:24:10Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        let r = t.finish("celeste", 10, end).unwrap();
+        assert_eq!((r.duration_secs, r.launch_option), (70, 2));
+        assert_eq!((r.controllers_at_start, r.controllers_max), (1, 2));
+        assert_eq!(r.started_at, "2026-10-23T19:23:00.000Z");
+        assert_eq!(r.session_id.as_deref(), Some("player-session"));
+
+        t.begin("celeste", None, 1, None);
+        t.carry_over("celeste", 5);
+        let r = t.finish("celeste", 0, end).unwrap();
+        assert_eq!(r.duration_secs, 5, "it never came back up");
+
+        t.carry_over("celeste", 5);
+        assert!(
+            t.finish("celeste", 5, end).is_none(),
+            "nothing to go on with"
+        );
     }
 
     #[test]

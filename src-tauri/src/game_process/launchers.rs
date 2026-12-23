@@ -246,7 +246,7 @@ fn finish_session(
     });
     // Remote management's session log uses the same clock as playtime. A
     // local append only - never waits on the network.
-    crate::remote::on_session_end(app_handle, &gid, elapsed_secs);
+    crate::remote::on_session_end(app_handle, &gid, elapsed_secs, restart.is_some());
     // After the remote hook, which reads a player's cards for upload.
     crate::memory_cards::on_session_end(app_handle, &gid);
 

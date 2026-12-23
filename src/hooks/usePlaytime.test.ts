@@ -141,6 +141,37 @@ describe('usePlaytime', () => {
     h.dispose();
   });
 
+  it('a restarted game goes on with its session, an ended one does not', async () => {
+    const h = mount({ gameRunning: true, playtimes: { celeste: 100 } }, T0);
+    await flush();
+    vi.advanceTimersByTime(5_000);
+
+    const stop = (restarting: boolean) => {
+      h.result.endPlaytime(restarting);
+      h.setState('gameRunning', false);
+      h.setGameStartedAt(0);
+    };
+    const start = async () => {
+      h.setGameStartedAt(performance.now());
+      h.setState('gameRunning', true);
+      await flush();
+    };
+    stop(true);
+    h.setState('playtimes', { celeste: 105 });
+    expect(h.result.sessionPlaytimeSecs()).toBe(0);
+    vi.advanceTimersByTime(3_000); // closing and launching: not play time
+    await start();
+    vi.advanceTimersByTime(2_000);
+    expect(h.result.sessionPlaytimeSecs()).toBe(7);
+    expect(h.result.totalPlaytimeSecs()).toBe(107);
+
+    stop(false);
+    await start();
+    vi.advanceTimersByTime(2_000);
+    expect(h.result.sessionPlaytimeSecs()).toBe(2);
+    h.dispose();
+  });
+
   it('total = persisted lifetime + live session for the running game', async () => {
     const h = mount({ gameRunning: true, playtimes: { celeste: 100 } }, T0);
     await flush();

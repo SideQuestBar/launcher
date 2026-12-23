@@ -48,6 +48,9 @@ export interface UseGameLifecycleArgs {
   setIdlePromptOpenedOverMenu: (v: boolean) => void;
   setClosingGame: (v: boolean) => void;
 
+  /** Ends the live playtime of the session, or carries it over to the restarted game. */
+  endPlaytime: (restarting: boolean) => void;
+
   // ---- accessors ----
   /** Whether the most recent close was triggered by the idle auto-close. */
   closedByIdle: () => boolean;
@@ -93,6 +96,7 @@ export async function useGameLifecycle(args: UseGameLifecycleArgs): Promise<() =
     setIdleCountdownActive,
     setIdlePromptOpenedOverMenu,
     setClosingGame,
+    endPlaytime,
     closedByIdle,
     setClosedByIdle,
     bumpLastInput,
@@ -114,6 +118,7 @@ export async function useGameLifecycle(args: UseGameLifecycleArgs): Promise<() =
   });
 
   const unlistenStopped = await listen<GameStoppedPayload>('game_stopped', ({ payload }) => {
+    endPlaytime(payload.restarting);
     // Before anything else goes: without a game running, launching or closing
     // the carousel would show for a moment. The game's id stays, for its name
     // on the launching screen.
@@ -160,6 +165,7 @@ export async function useGameLifecycle(args: UseGameLifecycleArgs): Promise<() =
   const unlistenRestartFailed = await listen<GameRestartFailedPayload>(
     'game_restart_failed',
     ({ payload }) => {
+      endPlaytime(false);
       actions.setGameRunning(false);
       onLaunchFailed(payload.error);
     },

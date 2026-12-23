@@ -237,7 +237,7 @@ function LauncherApp() {
     buildMenuItems(playingMenuVisibility()),
   );
 
-  const { sessionPlaytimeSecs, totalPlaytimeSecs } = usePlaytime({
+  const { sessionPlaytimeSecs, totalPlaytimeSecs, endPlaytime } = usePlaytime({
     state,
     gameStartedAt,
     runningGame,
@@ -690,6 +690,7 @@ function LauncherApp() {
           setIdleCountdownActive,
           setIdlePromptOpenedOverMenu,
           setClosingGame,
+          endPlaytime,
           closedByIdle,
           setClosedByIdle,
           bumpLastInput: () => setLastInputAt(performance.now()),
