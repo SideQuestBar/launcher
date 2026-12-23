@@ -219,8 +219,8 @@ export default function SettingsMenu() {
       invoke('set_volume', { level: newVol }).catch((err) => logError('set_volume failed', err));
     } else if (key === 'vibration') {
       // Vibration is binary - left/right both toggle. Persist locally so
-      // the choice survives a launcher restart, then push to the backend
-      // so the controller thread picks it up immediately.
+      // the choice survives a launcher restart (App.tsx sends it again), then
+      // push to the backend so the controller thread picks it up immediately.
       const next = !vibrationOn();
       setVibrationOn(next);
       localStorage.setItem('vibration', next ? '1' : '0');
@@ -455,7 +455,7 @@ export default function SettingsMenu() {
     });
 
     void (async () => {
-      const [licensesContent, vol, ver, backendVibration] = await Promise.all([
+      const [licensesContent, vol, ver, vibration] = await Promise.all([
         invoke<string>('get_licenses_content').catch((err) => {
           logError('get_licenses_content failed', err);
           return null;
@@ -479,19 +479,7 @@ export default function SettingsMenu() {
       }
       setVersion(ver);
       if (!volumeAdjusted) setVolume(vol);
-
-      // Vibration: localStorage takes precedence over the backend's
-      // config-derived default so the user's runtime choice survives a
-      // launcher restart. If localStorage and the backend disagree, sync
-      // the backend to localStorage.
-      const savedVibration = localStorage.getItem('vibration');
-      const wantVibration = savedVibration === null ? backendVibration : savedVibration === '1';
-      setVibrationOn(wantVibration);
-      if (wantVibration !== backendVibration) {
-        invoke('set_vibration_enabled', { enabled: wantVibration }).catch((err) =>
-          logError('set_vibration_enabled (sync) failed', err),
-        );
-      }
+      setVibrationOn(vibration);
     })();
   });
 

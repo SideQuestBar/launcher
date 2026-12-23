@@ -744,6 +744,14 @@ function LauncherApp() {
           setInGameIdlePromptActive,
         }),
       );
+
+      // The backend starts with the value from config.yaml.
+      const vibration = localStorage.getItem('vibration');
+      if (vibration !== null) {
+        invoke('set_vibration_enabled', { enabled: vibration === '1' }).catch((err) =>
+          logError('set_vibration_enabled failed', err),
+        );
+      }
     })();
   });
 

@@ -213,6 +213,23 @@ describe('App boot', () => {
     expect(appActions().currentGame()?.id).toBe('celeste');
   });
 
+  it.each([
+    ['0', [[{ enabled: false }]]],
+    ['1', [[{ enabled: true }]]],
+    [null, []],
+  ])('brings back the vibration chosen in the settings menu: %s', async (chosen, sent) => {
+    if (chosen !== null) localStorage.setItem('vibration', chosen);
+    try {
+      await boot();
+      await waitFor(() => expect(vi.mocked(invoke)).toHaveBeenCalledWith('get_player_state'));
+      await new Promise((resolve) => setTimeout(resolve));
+      const calls = vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === 'set_vibration_enabled');
+      expect(calls.map(([, ...args]) => args)).toEqual(sent);
+    } finally {
+      localStorage.removeItem('vibration');
+    }
+  });
+
   // BOOT-01: one rejected `listen()` used to abort the whole init IIFE -
   // every later registration (including the idle timer) silently never
   // happened and nothing was logged, leaving a launcher that renders but
