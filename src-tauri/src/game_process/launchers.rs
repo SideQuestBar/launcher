@@ -516,6 +516,34 @@ fn end_steam_app(app_id: u64, stopping: &Mutex<Vec<u32>>) {
     }
 }
 
+/// How long, and how often, the launcher looks for a Steam game whose launch
+/// was called off before it came up.
+const CALLED_OFF_WATCH: Duration = Duration::from_secs(30 * 60);
+const CALLED_OFF_POLL: Duration = Duration::from_secs(2);
+
+/// Closes the Steam game `app_id`, whose launch was called off, whenever it
+/// comes up within `watch`. Steam can't be told to forget about a launch: it
+/// goes on with it once it has started up or updated the game. Ends when the
+/// game is launched again (it is the `current` one).
+fn close_when_it_comes_up(
+    app_id: u64,
+    current: &Mutex<Option<u64>>,
+    poll: Duration,
+    watch: Duration,
+) {
+    let until = Instant::now() + watch;
+    while Instant::now() < until {
+        std::thread::sleep(poll);
+        if *lock_or_recover(current) == Some(app_id) {
+            return;
+        }
+        if !super::steam_wrappers(app_id).is_empty() {
+            log::info!("Steam started the game (AppId={app_id}) although its launch was called off - closing it");
+            super::kill_steam_app(app_id);
+        }
+    }
+}
+
 impl GameProcessManager {
     /// Starts the launch option of `request`. `sidequest_env` (the game API variables, see
     /// [`crate::remote::launch_env`]) is set on every process the launcher
@@ -909,6 +937,7 @@ impl GameProcessManager {
                 &OutputTail::default(),
             );
             log::info!("Steam game '{gid_final}' stopped after {elapsed_secs}s");
+            let called_off = detected_via.is_none() && restart.is_none();
             after_session(
                 &app_handle,
                 &shared_arc,
@@ -922,6 +951,14 @@ impl GameProcessManager {
                             .is_none_or(|path| crate::steam::read_app_running(path) != Some(true))
                 },
             );
+            if called_off {
+                close_when_it_comes_up(
+                    app_id,
+                    &steam_app_id_arc,
+                    CALLED_OFF_POLL,
+                    CALLED_OFF_WATCH,
+                );
+            }
         });
 
         Ok(())
@@ -1621,6 +1658,43 @@ mod tests {
         assert!(has_saved, "its save would have been collected too early");
         // It stays a zombie until its parent reaps it, which can take forever.
         assert!(took < Duration::from_secs(2), "{took:?}");
+    }
+
+    /// Steam bringing up the game `app_id`, a moment after its launch was called
+    /// off. Whether it is still there after the launcher has had its time.
+    fn survives_being_called_off(app_id: u64, current: Option<u64>) -> bool {
+        let current = Mutex::new(current);
+        std::thread::scope(|scope| {
+            let sweep = scope.spawn(|| {
+                let every = Duration::from_millis(50);
+                close_when_it_comes_up(app_id, &current, every, Duration::from_millis(1500));
+            });
+            std::thread::sleep(Duration::from_millis(300));
+            let mut game = Command::new("sh")
+                .args(["-c", "while :; do sleep 0.05; done", "sh"])
+                .arg(format!("AppId={app_id}"))
+                .spawn()
+                .unwrap();
+            sweep.join().unwrap();
+            let survives = game.try_wait().unwrap().is_none();
+            let _ = game.kill();
+            let _ = game.wait();
+            survives
+        })
+    }
+
+    // Steam was still booting or updating the game when the guest gave up. It
+    // came up later, and nothing in the launcher could close it.
+    #[test]
+    fn a_steam_game_that_comes_up_after_its_launch_was_called_off_is_closed() {
+        let app_id = 4_400_000_000 + u64::from(std::process::id());
+        assert!(!survives_being_called_off(app_id, None));
+    }
+
+    #[test]
+    fn a_steam_game_launched_again_is_left_alone() {
+        let app_id = 4_500_000_000 + u64::from(std::process::id());
+        assert!(survives_being_called_off(app_id, Some(app_id)));
     }
 
     #[test]

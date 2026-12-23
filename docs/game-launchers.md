@@ -55,7 +55,7 @@ The appmanifest lookup walks all known Steam install paths (native, Flatpak `com
 ### Limitations
 
 - Requires Steam to be installed (Steam doesn't have to be running - discovery has no deadline, so cold-start and pre-launch updates are covered).
-- If the game never actually starts (wrong app id, dismissed Steam dialog, …) the launcher stays in the Playing view until the user cancels via the in-game menu (Guide → Exit game). The cancel aborts discovery within 500 ms and sweeps any `AppId=<id>` processes that did appear, so nothing is left running. The in-game idle auto-close prompt (if enabled) is the backstop for a launch nobody is waiting on.
+- If the game never actually starts (wrong app id, dismissed Steam dialog, …) the launcher stays in the Playing view until the user cancels via the in-game menu (Guide → Exit game). The cancel aborts discovery within 500 ms and closes any `AppId=<id>` processes that did appear. Steam itself goes on with a launch it was asked for, so for another 30 minutes the launcher closes the game should it come up after all, unless it is launched again. The in-game idle auto-close prompt (if enabled) is the backstop for a launch nobody is waiting on.
 - The in-game menu, the idle prompt and a lock freeze (`SIGSTOP`) every process with `AppId=<id>` in its cmdline and everything it started. With the Flatpak or Snap version of Steam those can be out of sight: the game then keeps running behind the menu.
 
 ---
