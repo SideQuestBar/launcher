@@ -204,7 +204,8 @@ exactly one. Use several when the same game can be started in different ways, e.
 - **One entry**: pressing **A** on the cabinet starts the game straight away.
 - A cabinet's category can offer only some of a game's entries (`launchOptions` in its
   configuration, or the category's settings on the SideQuest platform): the game in one tab, its
-  challenges in another. They are named by their position in this list, so keep the order stable.
+  challenges in another. They are named by their `id`, or by their position in this list for an
+  entry without one: give your entries an `id` and you can reorder them freely.
 - **Several entries**: pressing **A** (or **down**) opens a scrollable row of tiles, one per
   option, showing its picture (`launch/<n>.jpg`), `label` and `description`. The player
   picks with **left / right** and starts with **A**; **B** (or **up**) closes the row.
@@ -214,6 +215,7 @@ Every entry has these common fields plus the fields of its `type`:
 | Field | Type | Required | Notes |
 |---|---|---|---|
 | `type` | text | **yes** | One of `executable`, `steam`, `pcsx2`, `duckstation`, `proton`, or [`personal-save`](#type-personal-save---the-players-own-memory-cards). |
+| `id` | text | no | What a category's `launchOptions` (and MQTT `launch_game`) can name the option by, whatever its place: lower-case letters and digits, words joined by `-`, at most 40 characters, e.g. `alcatraz`. Unique within the game; a malformed or repeated one is ignored with a warning. The SideQuest platform sets one on every option. |
 | `label` | text | when there are several options | Short name on the tile, e.g. `Story mode`. Falls back to "Option 1", "Option 2", … |
 | `description` | text | when there are several options | One or two sentences explaining the option. |
 | `save` | `own`, `new` or `shared` | no | Where progress starts, in a game with [`saves`](#saved-progression-saves). See [New game, shared game, presets](#new-game-shared-game-presets). |

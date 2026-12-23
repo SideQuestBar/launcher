@@ -43,7 +43,7 @@ pub mod station_config;
 pub mod sync;
 pub mod uploads;
 
-use crate::config::{CategoryConfig, RemoteConfig};
+use crate::config::{CategoryConfig, LaunchOptionRef, RemoteConfig};
 use crate::games::PackageReport;
 use crate::library::{Deployment, LibrarySnapshot, LibraryStore};
 use crate::system_updates::SystemUpdates;
@@ -146,11 +146,34 @@ pub fn deployment(applied: &AppliedDeployment) -> Deployment {
                 id: Some(c.id.clone()),
                 label: c.label.clone(),
                 games: c.games.clone(),
-                launch_options: c.launch_options.clone(),
+                launch_options: category_option_refs(c),
+                launch_option_numbers: c.launch_options.clone(),
             })
             .collect(),
         previews: applied.previews.clone(),
     }
+}
+
+/// A deployed category's launch options as `config.yaml` names them: by id
+/// where the platform sent ids, by number for the rest.
+fn category_option_refs(
+    c: &model::CategoryEntry,
+) -> std::collections::BTreeMap<String, Vec<LaunchOptionRef>> {
+    let mut out: std::collections::BTreeMap<String, Vec<LaunchOptionRef>> = c
+        .launch_options
+        .iter()
+        .map(|(game, numbers)| {
+            let refs = numbers.iter().copied().map(LaunchOptionRef::Number);
+            (game.clone(), refs.collect())
+        })
+        .collect();
+    for (game, ids) in &c.launch_option_ids {
+        out.insert(
+            game.clone(),
+            ids.iter().cloned().map(LaunchOptionRef::Id).collect(),
+        );
+    }
+    out
 }
 
 /// The deployment the library loads with: the applied one while remote
@@ -1341,6 +1364,7 @@ mod tests {
             label: "Party".into(),
             games: vec!["celeste".into()],
             launch_options: Default::default(),
+            launch_option_ids: Default::default(),
         });
         sync::sync(&src, &p, None, &mut |_, _| {}).unwrap();
 
@@ -1455,6 +1479,7 @@ mod tests {
             label: "Local".into(),
             games: vec!["a".into()],
             launch_options: Default::default(),
+            launch_option_numbers: Default::default(),
         }];
         assert_eq!(effective_categories(None, &configured).len(), 1);
 
@@ -1476,6 +1501,7 @@ mod tests {
                 label: "Party".into(),
                 games: vec!["celeste".into()],
                 launch_options: Default::default(),
+                launch_option_ids: Default::default(),
             }],
             games: vec![],
             rejected: vec![],

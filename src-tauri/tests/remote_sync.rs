@@ -300,6 +300,7 @@ fn full_sync_resume_apply_cycle() {
         label: "Local".into(),
         games: vec!["local".into()],
         launch_options: Default::default(),
+        launch_option_numbers: Default::default(),
     }];
     let cats = effective_categories(Some(&b), &configured);
     let lib = load_library(&games, &cats);

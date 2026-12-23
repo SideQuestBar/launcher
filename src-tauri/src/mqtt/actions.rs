@@ -80,17 +80,55 @@ fn extract_game_id(payload: &[u8], parsed: &Option<Value>) -> Option<String> {
     extract_id(payload, parsed, "gameId")
 }
 
-/// Optional `"launchOption": n` on a `launch_game` JSON payload. 1-based to
-/// match the `launch/<n>.jpg` numbering of the game package; returned as a
-/// 0-based index. Absent → `Ok(None)` (the first option).
-fn extract_launch_option(parsed: &Option<Value>) -> Result<Option<usize>, String> {
+/// The launch option a `launch_game` JSON payload asks for.
+#[derive(Debug, PartialEq, Eq)]
+enum OptionPick {
+    /// `"launchOption": n`, 1-based to match the `launch/<n>.jpg` numbering
+    /// of the game package; held as a 0-based index.
+    Index(usize),
+    /// `"launchOption": "alcatraz"`: the option's `id` in the manifest.
+    Id(String),
+}
+
+impl OptionPick {
+    /// The 0-based index of the option in `game`, if it has it.
+    fn index_in(&self, game: &crate::types::Game) -> Option<usize> {
+        match self {
+            OptionPick::Index(i) => (*i < game.launch_options.len()).then_some(*i),
+            OptionPick::Id(id) => game
+                .launch_options
+                .iter()
+                .position(|o| o.id.as_deref() == Some(id.as_str())),
+        }
+    }
+}
+
+impl std::fmt::Display for OptionPick {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            OptionPick::Index(i) => write!(f, "{}", i + 1),
+            OptionPick::Id(id) => write!(f, "'{id}'"),
+        }
+    }
+}
+
+/// Optional `"launchOption"` on a `launch_game` JSON payload: a 1-based
+/// number or an option id. Absent → `Ok(None)` (the first option).
+fn extract_launch_option(parsed: &Option<Value>) -> Result<Option<OptionPick>, String> {
     let Some(raw) = parsed.as_ref().and_then(|v| v.get("launchOption")) else {
         return Ok(None);
     };
+    if let Some(id) = raw.as_str() {
+        return if crate::games::is_launch_option_id(id) {
+            Ok(Some(OptionPick::Id(id.to_string())))
+        } else {
+            Err(format!("launchOption must be a launch option id or number, got {raw}"))
+        };
+    }
     raw.as_u64()
         .and_then(|n| n.checked_sub(1))
         .and_then(|i| usize::try_from(i).ok())
-        .map(Some)
+        .map(|i| Some(OptionPick::Index(i)))
         .ok_or_else(|| format!("launchOption must be a positive integer (1 = first), got {raw}"))
 }
 
@@ -332,7 +370,7 @@ pub(super) fn dispatch_action(
                 }
             };
 
-            let option = match extract_launch_option(parsed) {
+            let pick = match extract_launch_option(parsed) {
                 Ok(o) => o,
                 Err(e) => {
                     log::warn!("MQTT launch_game: {e}");
@@ -354,11 +392,14 @@ pub(super) fn dispatch_action(
 
             match games.iter().find(|g| g.id == game_id) {
                 Some(game) => {
-                    let Some(launch_option) = game.launch_option(option) else {
-                        log::warn!(
-                            "MQTT launch_game: '{game_id}' has no launch option {}",
-                            option.unwrap_or(0) + 1
-                        );
+                    let option = match &pick {
+                        Some(pick) => pick.index_in(game),
+                        None => Some(0),
+                    };
+                    let Some(launch_option) = option.and_then(|i| game.launch_options.get(i))
+                    else {
+                        let asked = pick.as_ref().map_or("1".to_string(), ToString::to_string);
+                        log::warn!("MQTT launch_game: '{game_id}' has no launch option {asked}");
                         publish_result(
                             false,
                             &format!(
@@ -1009,7 +1050,12 @@ mod tests {
     #[test]
     fn extract_launch_option_is_one_based_and_optional() {
         let raw = br#"{"gameId":"celeste","launchOption":2}"#;
-        assert_eq!(extract_launch_option(&parse(raw)), Ok(Some(1)));
+        assert_eq!(extract_launch_option(&parse(raw)), Ok(Some(OptionPick::Index(1))));
+        let raw = br#"{"gameId":"thps4","launchOption":"alcatraz"}"#;
+        assert_eq!(
+            extract_launch_option(&parse(raw)),
+            Ok(Some(OptionPick::Id("alcatraz".into())))
+        );
         let raw = br#"{"gameId":"celeste"}"#;
         assert_eq!(extract_launch_option(&parse(raw)), Ok(None));
         let raw = b"celeste";
@@ -1021,7 +1067,7 @@ mod tests {
         for raw in [
             &br#"{"launchOption":0}"#[..],
             br#"{"launchOption":-1}"#,
-            br#"{"launchOption":"2"}"#,
+            br#"{"launchOption":"Not an id"}"#,
             br#"{"launchOption":1.5}"#,
         ] {
             assert!(extract_launch_option(&parse(raw)).is_err(), "{raw:?}");

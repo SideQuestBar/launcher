@@ -21,7 +21,7 @@
 //! installed) and the web platform's `shared/utils/package.ts` in sync with
 //! the rules enforced here.
 
-use crate::config::CategoryConfig;
+use crate::config::{CategoryConfig, LaunchOptionRef};
 use crate::save_files::SaveRules;
 use crate::types::{Category, Game, LaunchOption, Launcher, SaveStart, SignIn};
 use serde::{Deserialize, Deserializer};
@@ -132,6 +132,10 @@ pub const PERSONAL_SAVE_TYPE: &str = "personal-save";
 
 #[derive(Deserialize)]
 struct LaunchOptionManifest {
+    /// What categories name the option by ([`is_launch_option_id`]). Any YAML
+    /// value, so a malformed one only costs the id.
+    #[serde(default)]
+    id: Option<serde_norway::Value>,
     #[serde(default)]
     label: Option<String>,
     #[serde(default)]
@@ -287,8 +291,10 @@ pub fn load_game(dir: &Path) -> Result<LoadedGame, String> {
     // up before a personal-save entry is resolved (or dropped).
     let mut launch_options = Vec::new();
     let mut personal = None;
+    let mut option_ids = Vec::new();
     for (i, mut opt) in manifest.launchers.into_iter().enumerate() {
         let n = i + 1;
+        let option_id = launch_option_id(opt.id.take(), n, &mut option_ids, &mut warnings);
         let leaderboard = leaderboard_id(opt.leaderboard.take(), n, &mut warnings);
         let sign_in = sign_in_choice(opt.sign_in.take(), n, &mut warnings);
         let image_url = launch_images
@@ -304,6 +310,7 @@ pub fn load_game(dir: &Path) -> Result<LoadedGame, String> {
             personal = Some((launch_options.len(), n, sign_in));
             launch_options.push(LaunchOption {
                 number: n,
+                id: option_id,
                 label: non_blank(opt.label),
                 description: non_blank(opt.description),
                 image_url,
@@ -327,6 +334,7 @@ pub fn load_game(dir: &Path) -> Result<LoadedGame, String> {
             .map_err(|e| format!("'{id}': launchers[{n}]: {e}"))?;
         launch_options.push(LaunchOption {
             number: n,
+            id: option_id,
             label: non_blank(opt.label),
             description: non_blank(opt.description),
             image_url,
@@ -595,6 +603,48 @@ fn leaderboard_id(
             None
         }
     }
+}
+
+/// A launch option's `id`: `None` when absent, malformed or already taken by an
+/// earlier option of the game (then the option is only known by its number).
+fn launch_option_id(
+    raw: Option<serde_norway::Value>,
+    n: usize,
+    taken: &mut Vec<String>,
+    warnings: &mut Vec<String>,
+) -> Option<String> {
+    let raw = raw.filter(|v| !v.is_null())?;
+    match raw.as_str() {
+        Some(id) if is_launch_option_id(id) && !taken.iter().any(|t| t == id) => {
+            taken.push(id.to_string());
+            Some(id.to_string())
+        }
+        Some(id) if is_launch_option_id(id) => {
+            warnings.push(format!(
+                "launchers[{n}]: `id` '{id}' is already used by another launch option - ignored"
+            ));
+            None
+        }
+        _ => {
+            warnings.push(format!(
+                "launchers[{n}]: `id` must be lower-case letters and digits, words joined by                  '-', at most 40 characters - ignored"
+            ));
+            None
+        }
+    }
+}
+
+/// A launch option id (`shared-save`): lower-case letters and digits, words
+/// joined by single dashes, at most 40 characters. Mirror of the platform's
+/// `isLaunchOptionId` and the CLI's.
+pub fn is_launch_option_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 40
+        && id.split('-').all(|w| {
+            !w.is_empty()
+                && w.bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        })
 }
 
 /// A launch option's `signIn` as written: `None` when absent or unknown.
@@ -1117,11 +1167,26 @@ pub fn resolve_categories(configs: &[CategoryConfig], games: &[Game]) -> Vec<Cat
                 log::warn!("category '{id}': game '{gid}' is listed twice");
                 continue;
             }
-            if let Some(numbers) = cfg.launch_options.get(gid) {
-                let shown = shown_option_indices(numbers, &game.launch_options);
-                if shown.len() < numbers.len() {
+            if let Some(refs) = cfg.launch_options.get(gid) {
+                // A package from before ids: the platform's positions name its options.
+                let numbers = cfg
+                    .launch_option_numbers
+                    .get(gid)
+                    .filter(|_| game.launch_options.iter().all(|o| o.id.is_none()));
+                let refs: Vec<LaunchOptionRef> = match numbers {
+                    Some(numbers) => numbers
+                        .iter()
+                        .copied()
+                        .map(LaunchOptionRef::Number)
+                        .collect(),
+                    None => refs.clone(),
+                };
+                let shown = shown_option_indices(&refs, &game.launch_options);
+                if shown.len() < refs.len() {
+                    let listed: Vec<String> = refs.iter().map(ToString::to_string).collect();
                     log::warn!(
-                        "category '{id}': game '{gid}' doesn't have every launch option of {numbers:?} - the others are skipped"
+                        "category '{id}': game '{gid}' doesn't have every launch option of [{}] - the others are skipped",
+                        listed.join(", ")
                     );
                 }
                 // Showing every option instead would put the ones this tab
@@ -1151,13 +1216,17 @@ pub fn resolve_categories(configs: &[CategoryConfig], games: &[Game]) -> Vec<Cat
     out
 }
 
-/// A category's launch option numbers (manifest positions) as indices into
-/// a game's loaded `options`: in the order given, without repeats or numbers
+/// A category's launch options (manifest ids or positions) as indices into
+/// a game's loaded `options`: in the order given, without repeats or options
 /// the game doesn't have here.
-fn shown_option_indices(numbers: &[usize], options: &[LaunchOption]) -> Vec<usize> {
+fn shown_option_indices(refs: &[LaunchOptionRef], options: &[LaunchOption]) -> Vec<usize> {
     let mut out = Vec::new();
-    for n in numbers {
-        if let Some(index) = options.iter().position(|o| o.number == *n) {
+    for r in refs {
+        let found = options.iter().position(|o| match r {
+            LaunchOptionRef::Number(n) => o.number == *n,
+            LaunchOptionRef::Id(id) => o.id.as_deref() == Some(id),
+        });
+        if let Some(index) = found {
             if !out.contains(&index) {
                 out.push(index);
             }
@@ -1201,6 +1270,7 @@ launchers:
             label: label.into(),
             games: games.iter().map(|s| s.to_string()).collect(),
             launch_options: Default::default(),
+            launch_option_numbers: Default::default(),
         }
     }
 
@@ -2036,7 +2106,14 @@ launchers:
         package(&root, "thps4", &two);
         package(&root, "celeste", MINIMAL);
         let pinned = |numbers: &[usize]| CategoryConfig {
-            launch_options: BTreeMap::from([("thps4".to_string(), numbers.to_vec())]),
+            launch_options: BTreeMap::from([(
+                "thps4".to_string(),
+                numbers
+                    .iter()
+                    .copied()
+                    .map(LaunchOptionRef::Number)
+                    .collect(),
+            )]),
             ..category(None, "Challenges", &["thps4", "celeste"])
         };
 
@@ -2061,9 +2138,93 @@ launchers:
         assert_eq!(lib.categories[0].shown_options["thps4"], vec![1]);
         assert_eq!(lib.games[1].launch_options.len(), 2);
 
-        let yaml = "label: Challenges\ngames: [thps4]\nlaunchOptions:\n  thps4: [2]\n";
+        let yaml = "label: Challenges\ngames: [thps4]\nlaunchOptions:\n  thps4: [2, alcatraz]\n";
         let cfg: CategoryConfig = serde_norway::from_str(yaml).unwrap();
-        assert_eq!(cfg.launch_options["thps4"], vec![2]);
+        assert_eq!(
+            cfg.launch_options["thps4"],
+            vec![
+                LaunchOptionRef::Number(2),
+                LaunchOptionRef::Id("alcatraz".into())
+            ]
+        );
+    }
+
+    #[test]
+    fn a_category_names_launch_options_by_id_wherever_they_are() {
+        let root = TempDir::new().unwrap();
+        let manifest = format!(
+            "{MINIMAL}    id: game\n  - type: steam\n    appId: 2\n    id: alcatraz\n\
+             \x20 - type: steam\n    appId: 3\n"
+        );
+        package(&root, "thps4", &manifest);
+        let by = |refs: Vec<LaunchOptionRef>, numbers: Option<Vec<usize>>| CategoryConfig {
+            launch_options: BTreeMap::from([("thps4".to_string(), refs)]),
+            launch_option_numbers: numbers
+                .map(|n| BTreeMap::from([("thps4".to_string(), n)]))
+                .unwrap_or_default(),
+            ..category(None, "Challenges", &["thps4"])
+        };
+        let id = |s: &str| LaunchOptionRef::Id(s.into());
+
+        let lib = load_library(
+            root.path(),
+            &[by(vec![id("alcatraz"), id("gone"), id("game")], None)],
+        );
+        assert_eq!(lib.categories[0].shown_options["thps4"], vec![1, 0]);
+        assert_eq!(
+            lib.games[0].launch_options[1].id.as_deref(),
+            Some("alcatraz")
+        );
+        assert_eq!(lib.games[0].launch_options[2].id, None);
+
+        // The platform's positions only count for a manifest without ids.
+        let lib = load_library(root.path(), &[by(vec![id("alcatraz")], Some(vec![3]))]);
+        assert_eq!(lib.categories[0].shown_options["thps4"], vec![1]);
+        let old =
+            format!("{MINIMAL}  - type: steam\n    appId: 2\n  - type: steam\n    appId: 3\n");
+        package(&root, "thps4", &old);
+        let lib = load_library(root.path(), &[by(vec![id("alcatraz")], Some(vec![3]))]);
+        assert_eq!(lib.categories[0].shown_options["thps4"], vec![2]);
+    }
+
+    #[test]
+    fn launch_option_ids_are_kept_once_and_malformed_ones_ignored() {
+        assert!(is_launch_option_id("shared-save"));
+        assert!(is_launch_option_id("alcatraz2"));
+        for bad in [
+            "",
+            "Shared",
+            "a--b",
+            "-a",
+            "a-",
+            "a_b",
+            "a b",
+            &"x".repeat(41),
+        ] {
+            assert!(!is_launch_option_id(bad), "{bad:?}");
+        }
+        let root = TempDir::new().unwrap();
+        let manifest = format!(
+            "{MINIMAL}    id: play\n  - type: steam\n    appId: 2\n    id: play\n\
+             \x20 - type: steam\n    appId: 3\n    id: Not An Id\n\
+             \x20 - type: steam\n    appId: 4\n    id: 7\n"
+        );
+        let dir = package(&root, "game", &manifest);
+        let loaded = load_game(&dir).unwrap();
+        let ids: Vec<_> = loaded
+            .game
+            .launch_options
+            .iter()
+            .map(|o| o.id.clone())
+            .collect();
+        assert_eq!(ids, vec![Some("play".to_string()), None, None, None]);
+        assert!(loaded
+            .warnings
+            .iter()
+            .any(|w| w.contains("launchers[2]") && w.contains("already used")));
+        assert!(loaded.warnings.iter().any(|w| w.contains("launchers[3]")));
+        let v = serde_json::to_value(&loaded.game.launch_options[0]).unwrap();
+        assert_eq!(v["id"], "play");
     }
 
     #[test]

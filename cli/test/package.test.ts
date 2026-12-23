@@ -93,6 +93,25 @@ describe('validatePackage', () => {
     }
   });
 
+  it('takes an id on any launch option, warning about a malformed or repeated one', () => {
+    const report = check(
+      makePackage(root, 'ids', {
+        ...MINIMAL,
+        launchers: [
+          { type: 'steam', appId: 1, id: 'shared-save', label: 'A', description: 'a' },
+          { type: 'steam', appId: 2, id: 'shared-save', label: 'B', description: 'b' },
+          { type: 'steam', appId: 3, id: 'Not An Id', label: 'C', description: 'c' },
+          { type: 'personal-save', id: 'my-saves', label: 'D', description: 'd' },
+        ],
+      }),
+    );
+    expect(report.errors).toEqual([]);
+    expect(report.warnings).toContainEqual(expect.stringContaining('launchers[2].id'));
+    expect(report.warnings).toContainEqual(expect.stringContaining('launchers[3].id'));
+    expect(report.warnings.join('\n')).not.toMatch(/launchers\[[14]\]\.id/);
+    expect(report.warnings.join('\n')).not.toContain("'id' is not used");
+  });
+
   it('takes signIn on any launch option, warning about a wrong one', () => {
     let n = 0;
     const option = (extra: Record<string, unknown>) =>

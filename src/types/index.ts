@@ -23,6 +23,8 @@ export type Launcher =
  * flattened in.
  */
 export type LaunchOption = Launcher & {
+  /** `id` in the manifest, what categories name the option by; null without one. */
+  id?: string | null;
   label: string | null;
   description: string | null;
   /** `launch/<n>.jpg` from the game package (n = 1-based position). */

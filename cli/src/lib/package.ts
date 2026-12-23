@@ -81,6 +81,15 @@ export const PERSONAL_SAVE_TYPE = 'personal-save';
 /** A launch option's `leaderboard`: the platform's id (the launcher's `is_leaderboard_id`). */
 const LEADERBOARD_ID = /^[A-Za-z0-9-]{1,64}$/;
 
+/**
+ * A launch option's `id`, what categories name it by: lower-case letters and
+ * digits, words joined by single dashes, at most 40 characters. Mirror of the
+ * launcher's `is_launch_option_id` and the platform's `isLaunchOptionId`.
+ */
+export function isLaunchOptionId(id: unknown): id is string {
+  return typeof id === 'string' && id.length <= 40 && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(id);
+}
+
 /** A launch option's `signIn` (the launcher's `SignIn`). */
 export const SIGN_IN_CHOICES = ['required', 'suggested', 'optional'];
 
@@ -366,8 +375,9 @@ export function validatePackage(dir: string, id: string = path.basename(dir)): P
     errors.push("'launchers' must define at least one entry");
   } else {
     optionCount = launchers.length;
+    const ids = new Set<string>();
     for (const [i, opt] of launchers.entries()) {
-      validateLaunchOption(opt, i, launchers.length, dir, report);
+      validateLaunchOption(opt, i, launchers.length, dir, report, ids);
     }
     validatePersonalSave(launchers, errors, warnings);
   }
@@ -466,6 +476,7 @@ function validateLaunchOption(
   total: number,
   dir: string,
   report: PackageReport,
+  ids: Set<string>,
 ) {
   const { errors, warnings, inventory } = report;
   const where = `launchers[${i + 1}]`;
@@ -488,6 +499,18 @@ function validateLaunchOption(
       warnings.push(`${where} has no 'label' - shown as "Option ${i + 1}"`);
     if (!named && (typeof opt.description !== 'string' || !opt.description.trim()))
       warnings.push(`${where} has no 'description'`);
+  }
+
+  // games.rs `launch_option_id`: a malformed or repeated one is ignored.
+  const id = opt.id;
+  if (id !== undefined && id !== null) {
+    if (!isLaunchOptionId(id))
+      warnings.push(
+        `${where}.id must be lower-case letters and digits, words joined by '-', at most 40 characters - ignored`,
+      );
+    else if (ids.has(id))
+      warnings.push(`${where}.id '${id}' is already used by another launch option - ignored`);
+    else ids.add(id);
   }
 
   // The launcher ignores a malformed id (games.rs `leaderboard_id`).
@@ -514,7 +537,7 @@ function validateLaunchOption(
 
   if (type === PERSONAL_SAVE_TYPE) {
     for (const key of Object.keys(opt)) {
-      if (!['type', 'label', 'description', 'leaderboard', 'signIn'].includes(key))
+      if (!['type', 'id', 'label', 'description', 'leaderboard', 'signIn'].includes(key))
         warnings.push(`${where}: '${key}' is not used by type '${type}'`);
     }
     return;
@@ -528,6 +551,7 @@ function validateLaunchOption(
   const spec = LAUNCHER_FIELDS[type];
   const known = new Set([
     'type',
+    'id',
     'label',
     'description',
     'save',

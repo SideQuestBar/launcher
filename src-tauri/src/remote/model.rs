@@ -58,6 +58,10 @@ pub struct CategoryEntry {
     /// in `config.yaml` ([`crate::config::CategoryConfig::launch_options`]).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub launch_options: BTreeMap<String, Vec<usize>>,
+    /// The same options by their manifest `id`, which stays when they move:
+    /// used for a game whose manifest has ids.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub launch_option_ids: BTreeMap<String, Vec<String>>,
 }
 
 /// `GET /deployment` response body.
@@ -669,6 +673,7 @@ mod tests {
             label: "Party".into(),
             games: vec!["celeste".into()],
             launch_options: Default::default(),
+            launch_option_ids: Default::default(),
         }];
         // The same id as a game: refused as listed twice.
         d.previews = vec![d.games[0].clone()];
@@ -732,12 +737,14 @@ mod tests {
                 label: "X".into(),
                 games: vec![],
                 launch_options: Default::default(),
+                launch_option_ids: Default::default(),
             },
             CategoryEntry {
                 id: "x".into(),
                 label: "Y".into(),
                 games: vec![],
                 launch_options: Default::default(),
+                launch_option_ids: Default::default(),
             },
         ];
         assert!(screen_deployment(d, None).is_err());
@@ -753,6 +760,7 @@ mod tests {
             label: "Party games".into(),
             games: vec!["celeste".into()],
             launch_options: Default::default(),
+            launch_option_ids: Default::default(),
         });
         let staged = StagedDeployment {
             deployment: dep.clone(),

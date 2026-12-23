@@ -220,6 +220,9 @@ pub struct LaunchOption {
     /// option that can't be used on this system isn't loaded.
     #[serde(skip)]
     pub number: usize,
+    /// `id` in the manifest: what a category names it by, whatever its
+    /// position. `None` for an option without one (it has its `number`).
+    pub id: Option<String>,
     pub label: Option<String>,
     pub description: Option<String>,
     /// `launch/<n>.jpg` in the game package, where `n` is the 1-based
@@ -362,6 +365,7 @@ pub(crate) fn sample_game(id: &str, launchers: Vec<Launcher>) -> Game {
             .enumerate()
             .map(|(i, launcher)| LaunchOption {
                 number: i + 1,
+                id: None,
                 label: None,
                 description: None,
                 image_url: None,
@@ -399,6 +403,7 @@ mod tests {
         assert_eq!(
             v["launchOptions"][0],
             json!({
+                "id": null,
                 "label": "Play",
                 "description": null,
                 "imageUrl": null,

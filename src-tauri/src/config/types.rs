@@ -884,11 +884,33 @@ pub struct CategoryConfig {
     pub label: String,
     #[serde(default)]
     pub games: Vec<String>,
-    /// Game id → the launch options this tab shows for it, by their
-    /// 1-based position in the game's manifest, in the order given. A game
-    /// without an entry shows all of its options.
+    /// Game id → the launch options this tab shows for it, in the order
+    /// given: by their `id` in the game's manifest, or by their 1-based
+    /// position in it. A game without an entry shows all of its options.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub launch_options: BTreeMap<String, Vec<usize>>,
+    pub launch_options: BTreeMap<String, Vec<LaunchOptionRef>>,
+    /// From remote management: the same options by position, for a game whose
+    /// manifest has no ids (a package from before them).
+    #[serde(skip)]
+    pub launch_option_numbers: BTreeMap<String, Vec<usize>>,
+}
+
+/// One launch option of a category's `launchOptions`: its manifest `id`
+/// (stays when options move) or its 1-based position.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum LaunchOptionRef {
+    Number(usize),
+    Id(String),
+}
+
+impl std::fmt::Display for LaunchOptionRef {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            LaunchOptionRef::Number(n) => write!(f, "{n}"),
+            LaunchOptionRef::Id(id) => f.write_str(id),
+        }
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]
