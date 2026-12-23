@@ -29,8 +29,8 @@ use rumqttc::{
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-pub(crate) use actions::close_game_with_status;
 use actions::handle_message;
+pub(crate) use actions::{close_game, close_game_with_status};
 use discovery::build_discovery_messages;
 use state::{build_state_payload, publish_state};
 use topics::Topics;

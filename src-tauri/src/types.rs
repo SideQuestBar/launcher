@@ -12,6 +12,9 @@ pub enum LauncherError {
     /// The game exists but has no launch option at the requested index.
     LaunchOptionNotFound(String),
     AlreadyRunning,
+    /// The game was closed while it was being started, or the launcher itself
+    /// is about to end.
+    Cancelled,
     ProcessSpawnFailed(String),
     LockPoisoned,
     Io(String),
@@ -38,6 +41,7 @@ impl std::fmt::Display for LauncherError {
                 write!(f, "Launch option not found: {}", msg)
             }
             LauncherError::AlreadyRunning => write!(f, "A game is already running"),
+            LauncherError::Cancelled => write!(f, "The launch was called off"),
             LauncherError::ProcessSpawnFailed(msg) => write!(f, "Failed to spawn process: {}", msg),
             LauncherError::LockPoisoned => write!(f, "Internal mutex was poisoned"),
             LauncherError::Io(msg) => write!(f, "I/O error: {}", msg),
@@ -499,6 +503,12 @@ mod tests {
     fn launcher_error_already_running_serializes_without_message() {
         let v = serde_json::to_value(LauncherError::AlreadyRunning).unwrap();
         assert_eq!(v, json!({ "kind": "alreadyRunning" }));
+    }
+
+    #[test]
+    fn launcher_error_cancelled_serializes_without_message() {
+        let v = serde_json::to_value(LauncherError::Cancelled).unwrap();
+        assert_eq!(v, json!({ "kind": "cancelled" }));
     }
 
     #[test]

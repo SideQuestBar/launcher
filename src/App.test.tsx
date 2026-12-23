@@ -346,6 +346,23 @@ describe('App keyboard routing', () => {
     expect(appState().launchPickerOpen).toBe(false);
     expect(invoke).toHaveBeenCalledWith('launch_game', { id: 'celeste', option: 0, slot: null });
   });
+
+  // The platform lists every logged error as an incident.
+  it('returns to the carousel from a launch that was called off, without an error', async () => {
+    const base = vi.mocked(invoke).getMockImplementation();
+    vi.mocked(invoke).mockImplementation(async (cmd: string, args?: unknown) => {
+      if (cmd === 'get_ui_config') return { ...DEFAULT_UI_CONFIG, launchDelaySecs: 0 };
+      if (cmd === 'launch_game') throw { kind: 'cancelled' };
+      return base?.(cmd, args as never);
+    });
+    await boot();
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+    expect(appState().launching).toBe(true);
+    await waitFor(() => expect(appState().launching).toBe(false));
+    expect(appState().view).toBe('main');
+    expect(logError).not.toHaveBeenCalled();
+  });
 });
 
 // ── INPUT-70 idle gate (keyboard + controller, on the live path) ────────────

@@ -166,7 +166,7 @@ launch.rs                     restart(): the same LaunchRequest through
 
 From the end of the first session to the end of the second launch `restarting` is set: other
 launches are refused and packages don't change on disk. Closing the game for good (`stop()`, e.g.
-MQTT `close_game`) before it has ended calls the restart off.
+MQTT `close_game`) before it is up again calls the restart off.
 
 All tries are one session: `SessionTracker::carry_over` collects their play times for the record
 (`durationSecs` is their sum, `tries` lists them) the platform gets when the game is closed for good (or doesn't come back), `usePlaytime` does it for

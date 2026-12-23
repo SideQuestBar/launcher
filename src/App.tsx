@@ -905,7 +905,8 @@ function LauncherApp() {
 
   /** No game_started will come: leave the launching screen. */
   function launchFailed(err: LauncherError) {
-    logError('launching the game failed', err);
+    if (err?.kind === 'cancelled') log.info('the launch was called off');
+    else logError('launching the game failed', err);
     actions.setLaunching(false);
     actions.setView('main');
     if (err?.kind === 'savesUnavailable') showPlayerNotice(actions, t('player.savesUnavailable'));

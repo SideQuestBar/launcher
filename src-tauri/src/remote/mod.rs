@@ -1226,14 +1226,15 @@ pub fn on_restart_failed(app: &tauri::AppHandle, game_id: &str) {
 }
 
 /// A launch of `game_id` failed. Not an incident when a game was simply
-/// running already.
+/// running already, or when the launch was called off.
 pub fn on_launch_failed(
     app: &tauri::AppHandle,
     game_id: &str,
     option: Option<usize>,
     error: &crate::types::LauncherError,
 ) {
-    if matches!(error, crate::types::LauncherError::AlreadyRunning) {
+    use crate::types::LauncherError::{AlreadyRunning, Cancelled};
+    if matches!(error, AlreadyRunning | Cancelled) {
         return;
     }
     with_remote(app, |_, remote| {

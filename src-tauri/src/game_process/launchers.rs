@@ -58,6 +58,7 @@ struct SessionHandles {
     playtime: Arc<crate::playtime::PlaytimeStore>,
     launch: Arc<Mutex<Option<SessionLaunch>>>,
     restarting: Arc<AtomicBool>,
+    stop_requested: Arc<AtomicBool>,
 }
 
 impl SessionHandles {
@@ -74,6 +75,7 @@ impl SessionHandles {
             playtime: Arc::clone(&m.playtime),
             launch: Arc::clone(&m.session_launch),
             restarting: Arc::clone(&m.restarting),
+            stop_requested: Arc::clone(&m.stop_requested),
         }
     }
 
@@ -165,9 +167,11 @@ fn end_session_state(handles: &SessionHandles) -> (String, u64) {
 /// keeps them out.
 fn take_restart(handles: &SessionHandles) -> Option<LaunchRequest> {
     let mut launch = lock_or_recover(&handles.launch);
-    let launch = launch.take().filter(|l| l.restart)?;
+    let request = launch.take().filter(|l| l.restart)?.request;
     handles.restarting.store(true, Ordering::SeqCst);
-    Some(launch.request)
+    // The one that closed the game. From here on a stop calls the restart off.
+    handles.stop_requested.store(false, Ordering::SeqCst);
+    Some(request)
 }
 
 /// How long the end of a session, and a restart, wait for what is left of the
@@ -196,6 +200,7 @@ fn wait_until(gone: impl Fn() -> bool, timeout: Duration) -> bool {
 fn after_session(
     app_handle: &tauri::AppHandle,
     shared: &Arc<SharedLauncherState>,
+    stop_requested: &AtomicBool,
     restart: Option<LaunchRequest>,
     gone: impl Fn() -> bool,
 ) {
@@ -203,7 +208,10 @@ fn after_session(
         refocus_launcher_after_exit(app_handle);
         return;
     };
-    if !wait_until(gone, EXIT_WAIT) {
+    if !wait_until(
+        || gone() || stop_requested.load(Ordering::SeqCst),
+        EXIT_WAIT,
+    ) {
         log::warn!(
             "restarting '{}' although processes of the closed game are still there",
             request.game_id
@@ -542,7 +550,6 @@ impl GameProcessManager {
         if *running {
             return Err(LauncherError::AlreadyRunning);
         }
-        self.clear_stale_stop_request();
         // Before the spawn: the watcher thread takes it when the game ends.
         *lock_or_recover(&self.session_launch) = Some(SessionLaunch {
             request: request.clone(),
@@ -905,13 +912,19 @@ impl GameProcessManager {
                 &OutputTail::default(),
             );
             log::info!("Steam game '{gid_final}' stopped after {elapsed_secs}s");
-            after_session(&app_handle, &shared_arc, restart, || {
-                // Steam won't start a game it still believes to be running.
-                crate::proc::find_processes_by_cmdline(&proc_src, &needle).is_empty()
-                    && manifest_path
-                        .as_ref()
-                        .is_none_or(|path| crate::steam::read_app_running(path) != Some(true))
-            });
+            after_session(
+                &app_handle,
+                &shared_arc,
+                &stop_requested_arc,
+                restart,
+                || {
+                    // Steam won't start a game it still believes to be running.
+                    crate::proc::find_processes_by_cmdline(&proc_src, &needle).is_empty()
+                        && manifest_path
+                            .as_ref()
+                            .is_none_or(|path| crate::steam::read_app_running(path) != Some(true))
+                },
+            );
         });
 
         Ok(())
@@ -1063,9 +1076,13 @@ impl GameProcessManager {
             let (gid_final, elapsed_secs, restart) =
                 finish_session(&app_handle, &shared_arc, &handles, exit, &tail);
             log::info!("Game '{}' stopped after {}s", gid_final, elapsed_secs);
-            after_session(&app_handle, &shared_arc, restart, || {
-                crate::proc::find_processes_by_cmdline(&proc_src, &needle).is_empty()
-            });
+            after_session(
+                &app_handle,
+                &shared_arc,
+                &stop_requested_arc,
+                restart,
+                || crate::proc::find_processes_by_cmdline(&proc_src, &needle).is_empty(),
+            );
         });
 
         Ok(())
@@ -1248,9 +1265,13 @@ impl GameProcessManager {
                 elapsed_secs,
                 waited_extra_secs,
             );
-            after_session(&app_handle, &shared_arc, restart, || {
-                super::tagged_processes(&tag).is_empty()
-            });
+            after_session(
+                &app_handle,
+                &shared_arc,
+                &stop_requested_arc,
+                restart,
+                || super::tagged_processes(&tag).is_empty(),
+            );
         });
 
         Ok(())
@@ -1278,6 +1299,7 @@ mod tests {
             )),
             launch: Arc::new(Mutex::new(None)),
             restarting: Arc::new(AtomicBool::new(false)),
+            stop_requested: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -1305,10 +1327,15 @@ mod tests {
         let dir = tempfile::TempDir::new().unwrap();
         let handles = test_handles(&dir);
         *lock_or_recover(&handles.launch) = Some(session_launch(true));
+        handles.stop_requested.store(true, Ordering::SeqCst);
 
         let request = take_restart(&handles).expect("a restart was asked for");
         assert_eq!((request.option, request.slot), (Some(3), Some(2)));
         assert!(handles.restarting.load(Ordering::SeqCst));
+        assert!(
+            !handles.stop_requested.load(Ordering::SeqCst),
+            "that stop would call off the launch to come"
+        );
         assert!(take_restart(&handles).is_none(), "not for the next session");
     }
 

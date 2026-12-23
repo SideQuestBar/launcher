@@ -282,11 +282,9 @@ fn find_option<'a>(
 /// [`crate::mqtt::close_game_with_status`] for why the `Exiting` transition
 /// is conditional.
 fn stop_running_game(state: &AppState, caller: &str) -> Result<(), LauncherError> {
-    crate::mqtt::close_game_with_status(&state.shared, state.game_process.is_running(), || {
-        state.game_process.stop()
-    })
-    .map(|_| ())
-    .inspect_err(|e| log::warn!("{caller}: stopping the game failed: {e}"))
+    crate::mqtt::close_game(&state.shared, &state.game_process)
+        .map(|_| ())
+        .inspect_err(|e| log::warn!("{caller}: stopping the game failed: {e}"))
 }
 
 #[tauri::command]

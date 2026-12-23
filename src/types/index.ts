@@ -446,12 +446,13 @@ export interface LicensesData {
  * Mirrors the `LauncherError` enum in `src-tauri/src/types.rs`.
  *
  * The `message` field is omitted for variants that don't carry a payload
- * (`alreadyRunning`, `lockPoisoned`).
+ * (`alreadyRunning`, `cancelled`, `lockPoisoned`).
  */
 export type LauncherError =
   | { kind: 'gameNotFound'; message: string }
   | { kind: 'launchOptionNotFound'; message: string }
   | { kind: 'alreadyRunning' }
+  | { kind: 'cancelled' }
   | { kind: 'processSpawnFailed'; message: string }
   | { kind: 'lockPoisoned' }
   | { kind: 'io'; message: string }

@@ -337,17 +337,14 @@ pub(super) fn dispatch_action(
                 None => publish_result(false, "missing/invalid payload"),
             }
         }
-        "close_game" => {
-            match close_game_with_status(shared, game_process.is_running(), || game_process.stop())
-            {
-                Ok(true) => publish_result(true, "stop requested"),
-                Ok(false) => publish_result(false, "no game running"),
-                Err(e) => {
-                    log::warn!("MQTT close_game failed: {}", e);
-                    publish_result(false, &e.to_string());
-                }
+        "close_game" => match close_game(shared, game_process) {
+            Ok(true) => publish_result(true, "stop requested"),
+            Ok(false) => publish_result(false, "no game running"),
+            Err(e) => {
+                log::warn!("MQTT close_game failed: {}", e);
+                publish_result(false, &e.to_string());
             }
-        }
+        },
         "launch_game" => {
             // Reset helper: clears `last_launch_request` and republishes
             // state so HA's launch-game select widget snaps back to blank.
@@ -665,6 +662,17 @@ pub(crate) fn close_game_with_status(
     }
 }
 
+/// Closes the running game for good, or the one being started; whether there
+/// was one.
+pub(crate) fn close_game(
+    shared: &SharedLauncherState,
+    game_process: &GameProcessManager,
+) -> Result<bool, LauncherError> {
+    close_game_with_status(shared, game_process.is_running_or_launching(), || {
+        game_process.stop()
+    })
+}
+
 fn extract_category_id(payload: &[u8], parsed: &Option<Value>) -> Option<String> {
     extract_id(payload, parsed, "categoryId")
 }
@@ -942,6 +950,27 @@ mod tests {
         let res = close_game_with_status(&shared, true, || Err(LauncherError::LockPoisoned));
         assert!(res.is_err());
         assert_eq!(shared.status_snapshot(), LauncherStatus::Playing);
+    }
+
+    #[test]
+    fn close_game_calls_off_a_launch_under_way() {
+        let shared = fresh_shared();
+        let dir = tempfile::TempDir::new().unwrap();
+        let playtime = crate::playtime::PlaytimeStore::load(dir.path().join("playtime.json"));
+        let game_process = GameProcessManager::new(Arc::new(playtime));
+        assert!(matches!(close_game(&shared, &game_process), Ok(false)));
+
+        let mut closed = None;
+        let launched = game_process.launch_exclusive(
+            || {
+                closed = Some(close_game(&shared, &game_process));
+                Ok(())
+            },
+            || Ok(()),
+            || {},
+        );
+        assert!(matches!(closed, Some(Ok(true))), "{closed:?}");
+        assert!(matches!(launched, Err(LauncherError::Cancelled)));
     }
 
     // ── run_system_action (UNIT-R-18) ───────────────────────────────────────

@@ -188,15 +188,39 @@ impl GameProcessManager {
             Err(std::sync::TryLockError::Poisoned(p)) => p.into_inner(),
             Err(std::sync::TryLockError::WouldBlock) => return Err(LauncherError::AlreadyRunning),
         };
-        drop(lock_or_recover(&self.packages_lock));
         if self.is_running() {
             return Err(LauncherError::AlreadyRunning);
         }
-        let result = prepare().and_then(|()| launch());
-        if result.is_err() {
-            failed();
+        // Kept for a game that is being restarted: a stop since it was closed
+        // calls that off.
+        if !self.is_restarting() {
+            self.clear_stale_stop_request();
+        }
+        drop(lock_or_recover(&self.packages_lock));
+        let result = self
+            .unless_stopped()
+            .and_then(|()| prepare())
+            .and_then(|()| self.unless_stopped())
+            .and_then(|()| launch());
+        match &result {
+            Err(_) => failed(),
+            // The stop came while the process was being started, when there
+            // was nothing to close yet.
+            Ok(()) if self.unless_stopped().is_err() => {
+                if let Err(e) = self.kill_game() {
+                    log::warn!("closing a game stopped while it started: {e}");
+                }
+            }
+            Ok(()) => {}
         }
         result
+    }
+
+    fn unless_stopped(&self) -> Result<(), LauncherError> {
+        if self.stop_requested.load(Ordering::SeqCst) {
+            return Err(LauncherError::Cancelled);
+        }
+        Ok(())
     }
 
     /// Closes the running game to start it again the way it was started: the
@@ -204,15 +228,19 @@ impl GameProcessManager {
     /// memory cards included. An error for a game whose launch option isn't
     /// `restartable`.
     pub fn restart(&self) -> Result<(), LauncherError> {
-        match lock_or_recover(&self.session_launch).as_mut() {
-            Some(l) if l.request.launch_option.restartable => l.restart = true,
-            _ => {
-                return Err(LauncherError::Other(
-                    "the running game can't be restarted".into(),
-                ))
-            }
-        }
-        self.kill_game().inspect_err(|_| self.cancel_restart())
+        let mut launch = lock_or_recover(&self.session_launch);
+        let Some(launch) = launch
+            .as_mut()
+            .filter(|l| l.request.launch_option.restartable)
+        else {
+            return Err(LauncherError::Other(
+                "the running game can't be restarted".into(),
+            ));
+        };
+        launch.restart = true;
+        // With the lock held: were the game to quit by itself just now, its
+        // session would end first, and this stop call the restart off.
+        self.kill_game().inspect_err(|_| launch.restart = false)
     }
 
     fn cancel_restart(&self) {
@@ -222,7 +250,7 @@ impl GameProcessManager {
     }
 
     /// Closes the running game for good, also when it was being closed for a
-    /// restart.
+    /// restart. A game that is still being started doesn't start.
     pub fn stop(&self) -> Result<(), LauncherError> {
         self.cancel_restart();
         self.kill_game()
@@ -231,8 +259,9 @@ impl GameProcessManager {
     fn kill_game(&self) -> Result<(), LauncherError> {
         // Tell watcher threads to abort early: the Steam watcher polls this
         // every ~500 ms during discovery, and the executable/Proton
-        // watcher's pgrp-drain loop checks it each second. Cleared again at
-        // the start of the next launch (see `clear_stale_stop_request`).
+        // watcher's pgrp-drain loop checks it each second. A launch under way
+        // is called off by it. Cleared again at the start of the next launch
+        // (see `clear_stale_stop_request`).
         self.stop_requested.store(true, Ordering::SeqCst);
 
         if let Some(tag) = self
@@ -737,12 +766,12 @@ mod tests {
         // Regression guard: a stop() with nothing running used to leave
         // `stop_requested` latched, and the next spawn_and_monitor watcher
         // would SIGKILL the freshly launched game's pgrp the moment its
-        // wrapper child exited. launch() must clear the stale flag via
+        // wrapper child exited. A launch must clear the stale flag via
         // clear_stale_stop_request().
         let m = dummy_manager();
         m.stop().unwrap();
         assert!(m.stop_requested.load(Ordering::SeqCst));
-        m.clear_stale_stop_request();
+        m.launch_exclusive(|| Ok(()), || Ok(()), || {}).unwrap();
         assert!(!m.stop_requested.load(Ordering::SeqCst));
     }
 
@@ -1099,6 +1128,58 @@ mod tests {
         assert!(r.is_err());
         assert!(!m.is_restarting(), "a failed restart is over too");
         assert_eq!(m.while_idle(|| 7), Some(7));
+    }
+
+    #[test]
+    fn a_stop_while_a_launch_is_prepared_calls_it_off() {
+        let m = dummy_manager();
+        let cleaned_up = std::cell::Cell::new(false);
+        let r = m.launch_exclusive(
+            || m.stop(),
+            || panic!("started although it was closed"),
+            || cleaned_up.set(true),
+        );
+        assert!(matches!(r, Err(LauncherError::Cancelled)), "{r:?}");
+        assert!(cleaned_up.get());
+        // It was meant for that launch only.
+        m.launch_exclusive(|| Ok(()), || Ok(()), || panic!("must start"))
+            .unwrap();
+    }
+
+    #[test]
+    fn a_stop_while_the_process_is_started_still_closes_it() {
+        let m = dummy_manager();
+        let game = std::cell::RefCell::new(None);
+        m.launch_exclusive(
+            || Ok(()),
+            || {
+                // Too early to find anything.
+                m.stop()?;
+                let child = std::process::Command::new("sleep").arg("30").spawn()?;
+                *m.watched_pid.lock().unwrap() = Some(child.id());
+                *game.borrow_mut() = Some(child);
+                Ok(())
+            },
+            || {},
+        )
+        .unwrap();
+        let mut game = game.into_inner().unwrap();
+        let closed = becomes(|| {
+            crate::proc::read_state(&crate::proc::LinuxProcSource, game.id()) == Some('Z')
+        });
+        let _ = game.kill();
+        let _ = game.wait();
+        assert!(closed);
+    }
+
+    #[test]
+    fn a_stop_between_the_two_sessions_of_a_restart_calls_it_off() {
+        let m = dummy_manager();
+        m.restarting.store(true, Ordering::SeqCst);
+        m.stop().unwrap();
+        let r = m.relaunch_exclusive(|| panic!("closed"), || Ok(()), || {});
+        assert!(matches!(r, Err(LauncherError::Cancelled)), "{r:?}");
+        assert!(!m.is_restarting());
     }
 
     #[test]
