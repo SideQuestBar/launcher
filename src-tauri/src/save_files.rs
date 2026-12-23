@@ -559,7 +559,9 @@ fn walk(
 }
 
 /// `root/rel` for writing: its folders are created, and none of them may be
-/// a symbolic link leading elsewhere.
+/// a symbolic link leading elsewhere. A folder of that name without a file in
+/// it goes: another save had files there (a memory card is one file or a
+/// folder of files).
 fn target(root: &Path, rel: &str) -> Result<PathBuf, String> {
     if !is_valid_save_path(rel) {
         return Err(format!("'{rel}' is not a valid save path"));
@@ -574,7 +576,28 @@ fn target(root: &Path, rel: &str) -> Result<PathBuf, String> {
         }
     }
     std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
-    Ok(dir.join(name))
+    let path = dir.join(name);
+    if std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir()) {
+        // If it can't be removed, writing the file says why.
+        let _ = remove_empty_folder(&path);
+    }
+    Ok(path)
+}
+
+/// Removes `dir` if there is no file in it, at any depth.
+fn remove_empty_folder(dir: &Path) -> std::io::Result<()> {
+    let mut folders = Vec::new();
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        if !entry.file_type()?.is_dir() {
+            return Err(std::io::ErrorKind::DirectoryNotEmpty.into());
+        }
+        folders.push(entry.path());
+    }
+    for folder in folders {
+        remove_empty_folder(&folder)?;
+    }
+    std::fs::remove_dir(dir)
 }
 
 /// Copies `from/rel` to `to/rel`, keeping its modification time (some games
@@ -864,6 +887,35 @@ mod tests {
         // Writing through the link is refused as well.
         write("src/link/a.sav");
         assert!(copy_file(&root.join("src"), &package, "link/a.sav").is_err());
+    }
+
+    // A memory card can be one file or a folder of files, and after a session
+    // only the files are gone.
+    #[test]
+    fn a_file_takes_the_place_of_a_folder_without_files() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let (from, to) = (tmp.path().join("from"), tmp.path().join("to"));
+        std::fs::create_dir_all(&from).unwrap();
+        type Place = fn(&Path, &Path, &str) -> Result<(), String>;
+        for place in [link_file as Place, copy_file, move_file] {
+            std::fs::write(from.join("Game.ps2"), "a card").unwrap();
+            std::fs::create_dir_all(to.join("Game.ps2/BESLES-1/empty")).unwrap();
+            place(&from, &to, "Game.ps2").unwrap();
+            assert_eq!(std::fs::read(to.join("Game.ps2")).unwrap(), b"a card");
+            std::fs::remove_file(to.join("Game.ps2")).unwrap();
+        }
+
+        // Nothing with a file in it, and nothing a link leads to.
+        std::fs::write(from.join("Game.ps2"), "a card").unwrap();
+        std::fs::create_dir_all(to.join("Game.ps2/empty")).unwrap();
+        std::fs::write(to.join("Game.ps2/notes.txt"), "kept").unwrap();
+        assert!(copy_file(&from, &to, "Game.ps2").is_err());
+        assert!(to.join("Game.ps2/notes.txt").exists() && to.join("Game.ps2/empty").exists());
+        std::fs::remove_dir_all(to.join("Game.ps2")).unwrap();
+        std::fs::create_dir_all(tmp.path().join("elsewhere/empty")).unwrap();
+        std::os::unix::fs::symlink(tmp.path().join("elsewhere"), to.join("Game.ps2")).unwrap();
+        assert!(copy_file(&from, &to, "Game.ps2").is_err());
+        assert!(tmp.path().join("elsewhere/empty").exists());
     }
 
     #[test]

@@ -307,10 +307,9 @@ pub fn prepare_launch(
     slot: Option<u8>,
 ) -> Result<(), LauncherError> {
     if let Some(saves) = saves(app) {
-        saves.settle().map_err(|e| {
-            log::error!("not launching: the last game's save files are still in place: {e}");
-            LauncherError::SavesUnavailable(e)
-        })?;
+        saves
+            .settle_for(game_id, &save_folders(app, game_id, option))
+            .map_err(LauncherError::SavesUnavailable)?;
     }
     let cards = cards_of(option);
     prepare_cards(app, game_id, cards, slot)?;
@@ -324,6 +323,30 @@ fn saves(app: &tauri::AppHandle) -> Option<Arc<crate::remote::saves::Saves>> {
     use tauri::Manager;
     app.try_state::<crate::AppState>()
         .map(|s| Arc::clone(&s.saves))
+}
+
+/// Where a launch of `option` saves, as far as the launcher knows: the
+/// emulator's own card folder and the folder of the manifest's `saves`.
+fn save_folders(app: &tauri::AppHandle, game_id: &str, option: &LaunchOption) -> Vec<PathBuf> {
+    use tauri::Manager;
+    let Some(state) = app.try_state::<crate::AppState>() else {
+        return Vec::new();
+    };
+    let cards = Emulator::of(&option.launcher).and_then(|e| state.memory_cards.card_folder(e).ok());
+    let library = state.library.snapshot();
+    let game = library.games.iter().find(|g| g.id == game_id);
+    let folder = game.and_then(|g| g.saves.as_ref()).and_then(|rules| {
+        crate::save_files::resolve_folder(
+            rules,
+            &state.games_dir.join(game_id),
+            &option.launcher,
+            &state.runners,
+            cards.as_deref(),
+        )
+        .ok()
+        .flatten()
+    });
+    cards.into_iter().chain(folder).collect()
 }
 
 /// Puts the save files in place the launch option asks for (`saves` in the

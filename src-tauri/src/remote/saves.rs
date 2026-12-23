@@ -819,6 +819,7 @@ impl Saves {
         }
         self.ensure_current(client, &owner, game, slot)?;
         let _guard = lock_or_recover(&self.lock);
+        self.check_nothing_left()?;
         self.touch(owner.player_id, game, slot);
         let dir = self.slot_dir(owner.player_id, game, slot);
         std::fs::create_dir_all(&dir).map_err(io_err("cannot create", &dir))?;
@@ -875,6 +876,7 @@ impl Saves {
         }
         let matcher = Matcher::parse(&target.rules)?;
         let _guard = lock_or_recover(&self.lock);
+        self.check_nothing_left()?;
         if let Some((_, owner)) = &owner {
             self.touch(owner.player_id, game, slot);
         }
@@ -1197,8 +1199,8 @@ impl Saves {
         Ok(())
     }
 
-    /// Before any launch: finishes a save-files mount that couldn't be taken
-    /// back when its game ended, so nobody plays on another player's files.
+    /// Finishes a save-files mount that couldn't be taken back when its game
+    /// ended, so nobody plays on another player's files.
     pub fn settle(&self) -> Result<(), String> {
         let _guard = lock_or_recover(&self.lock);
         if lock_or_recover(&self.active).is_some() {
@@ -1213,6 +1215,42 @@ impl Saves {
         self.unmount_files(&mut active, true)?;
         self.clear_mount();
         Ok(())
+    }
+
+    /// Before a launch of `game`, which saves into `folders`: [`Self::settle`].
+    /// When that fails, only a launch that would come across those files is
+    /// refused: one folder nobody can tidy up must not stop the whole station.
+    pub fn settle_for(&self, game: &str, folders: &[PathBuf]) -> Result<(), String> {
+        let Err(e) = self.settle() else {
+            return Ok(());
+        };
+        log::error!("remote: the save files of the last game are still in place: {e}");
+        let Some((left, root)) = self.left_in_place() else {
+            return Ok(());
+        };
+        let shared = folders.iter().any(|folder| {
+            let folder = folder.canonicalize().unwrap_or_else(|_| folder.clone());
+            folder.starts_with(&root) || root.starts_with(&folder)
+        });
+        if left == game || shared {
+            return Err(e);
+        }
+        Ok(())
+    }
+
+    /// The game whose save files couldn't be taken back, and where they are.
+    fn left_in_place(&self) -> Option<(String, PathBuf)> {
+        let active: ActiveSave = read_json(&self.paths.mounted_save()).ok().flatten()?;
+        Some((active.game, active.files?.root))
+    }
+
+    /// There is one record of a mount and one stash: while they are needed to
+    /// take files back, no other save is put in place. Call with `lock` held.
+    fn check_nothing_left(&self) -> Result<(), String> {
+        match self.left_in_place() {
+            Some((game, _)) => Err(format!("the save files of '{game}' are still in place")),
+            None => Ok(()),
+        }
     }
 
     /// The launch that [`Saves::prepare`] or [`Saves::prepare_files`] was

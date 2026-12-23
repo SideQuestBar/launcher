@@ -1333,6 +1333,110 @@ fn a_game_that_deletes_its_save_folder_costs_nobody_their_save() {
     assert!(platform.lock().unwrap().saves_put.is_empty());
 }
 
+// PCSX2 has memory cards in one file and as a folder of files.
+#[test]
+fn a_file_and_a_folder_of_the_same_name_are_exchanged() {
+    let file: &[(&str, &str)] = &[("Game.ps2", "one file")];
+    let folder: &[(&str, &str)] = &[("Game.ps2/BESLES-1/save", "in a folder")];
+    for (guest, ada) in [(file, folder), (folder, file)] {
+        let (url, platform) = start_platform(Platform {
+            files: Some((3, pairs(ada))),
+            ..Platform::default()
+        });
+        let s = station(&url);
+        let root = s.appdata.join("../memcards");
+        write_tree(&root, guest);
+        sign_in(&s);
+        for _ in 0..2 {
+            let target = FileTarget {
+                rules: vec!["Game.ps2".into()],
+                ..neon_target(&s.appdata, &root)
+            };
+            s.players
+                .prepare_files("neon", target, FileSource::Own)
+                .unwrap();
+            assert_eq!(tree(&root), pairs(ada));
+            s.players.session_ended("neon");
+            assert_eq!(tree(&root), pairs(guest));
+        }
+        assert!(!s.appdata.join("remote/mounted-save.json").exists());
+        assert!(platform.lock().unwrap().saves_put.is_empty());
+    }
+}
+
+#[test]
+fn a_save_folder_nobody_can_tidy_up_only_stops_its_own_game() {
+    let (url, platform) = start_platform(cloud_files());
+    let s = station(&url);
+    let root = game_folder(&s.appdata.join(".."));
+    let saves = s.players.saves();
+    sign_in(&s);
+    s.players
+        .prepare_files("neon", neon_target(&s.appdata, &root), FileSource::Own)
+        .unwrap();
+    // A folder in the place of the station's file, with a file in it that is
+    // no part of the save: it can't go back.
+    std::fs::remove_file(root.join("Saves/slot1.sav")).unwrap();
+    write_tree(
+        &root,
+        &[("Saves/slot1.sav/x.log", "?"), ("Saves/new.sav", "ada 2")],
+    );
+    s.players.session_ended("neon");
+    let record = s.appdata.join("remote/mounted-save.json");
+    let stash = s.appdata.join("remote/guest-saves");
+    assert!(record.exists());
+
+    // Launches that would come across those files.
+    let real = root.canonicalize().unwrap();
+    assert!(saves.settle_for("neon", &[]).is_err());
+    for folder in [
+        root.clone(),
+        root.join("Saves"),
+        real.parent().unwrap().into(),
+    ] {
+        assert!(saves
+            .settle_for("neon-cup", std::slice::from_ref(&folder))
+            .is_err());
+    }
+    // All others start.
+    let elsewhere = s.appdata.join("../elsewhere");
+    write_tree(&elsewhere, &[("Saves/a.sav", "guest")]);
+    saves
+        .settle_for("ico", &[elsewhere.clone(), real.with_file_name("Neon 2")])
+        .unwrap();
+
+    // But not on exchanged files: there is one record, and one stash.
+    let (left, kept) = (std::fs::read(&record).unwrap(), tree(&stash));
+    assert_eq!(kept, pairs(&GUEST[1..2]));
+    assert!(s
+        .players
+        .prepare_files(
+            "neon-2",
+            neon_target(&s.appdata, &elsewhere),
+            FileSource::New
+        )
+        .is_err());
+    s.players.launch_failed();
+    assert!(s
+        .players
+        .prepare_personal("ico", Emulator::Pcsx2, 1)
+        .is_err());
+    s.players.launch_failed();
+    assert_eq!(tree(&elsewhere), pairs(&[("Saves/a.sav", "guest")]));
+    assert_eq!(
+        (std::fs::read(&record).unwrap(), tree(&stash)),
+        (left, kept)
+    );
+
+    // Tidied up by hand.
+    std::fs::remove_dir_all(root.join("Saves/slot1.sav")).unwrap();
+    saves.settle_for("neon", &[]).unwrap();
+    assert_eq!(tree(&root), pairs(GUEST));
+    wait_for("the upload", || {
+        platform.lock().unwrap().saves_put.len() == 1
+    });
+}
+
 #[test]
 fn a_new_game_becomes_the_players_save_and_a_preset_never_does() {
     let (url, platform) = start_platform(cloud_files());
