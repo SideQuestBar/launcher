@@ -420,16 +420,7 @@ fn prepare_save_files(
             Some(_) => Err(LauncherError::SavesUnavailable(why)),
         };
     };
-    let presets: Vec<PathBuf> = game
-        .launch_options
-        .iter()
-        .filter_map(|o| match &o.save {
-            Some(SaveStart::Preset(folder) | SaveStart::Common { folder, .. }) => {
-                Some(folder.clone())
-            }
-            _ => None,
-        })
-        .collect();
+    let presets = game.preset_folders();
     let target = FileTarget {
         root,
         rules: rules.files.clone(),

@@ -300,6 +300,17 @@ impl Game {
     pub fn launch_option(&self, index: Option<usize>) -> Option<&LaunchOption> {
         self.launch_options.get(index.unwrap_or(0))
     }
+
+    /// The folders of the prepared saves its launch options start on.
+    pub fn preset_folders(&self) -> Vec<std::path::PathBuf> {
+        let of = |o: &LaunchOption| match &o.save {
+            Some(SaveStart::Preset(folder) | SaveStart::Common { folder, .. }) => {
+                Some(folder.clone())
+            }
+            _ => None,
+        };
+        self.launch_options.iter().filter_map(of).collect()
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]

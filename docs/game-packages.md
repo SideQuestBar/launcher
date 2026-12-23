@@ -468,6 +468,10 @@ Good to know:
 - Changes are uploaded when the game has ended. If the cabinet can't find out which save a player
   has (no connection), it doesn't start the game for them rather than risk their progress; after
   signing out they can play as a guest.
+- A new version replaces the whole package folder. What guests saved in there is kept, as far as
+  its rules or those of the version before name it; a file that came with the package and never
+  changed is replaced by the new version's. Without `saves`, everything a game wrote into its
+  package folder is gone.
 - At most 256 files and 256 MB per save, 64 MB per file.
 - **Steam Cloud** must be switched off for the game on the cabinet, or Steam overwrites one
   player's files with another's.

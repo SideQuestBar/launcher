@@ -60,6 +60,14 @@ impl SaveRules {
         }
         Matcher::parse(&self.files).err()
     }
+
+    /// The save folder below the package folder, when it is in there.
+    pub fn folder_in_package(&self) -> Option<PathBuf> {
+        match split_folder(&self.folder) {
+            Ok((Base::Package, folder)) => Some(folder),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

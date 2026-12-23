@@ -8,9 +8,10 @@
 //! and decided from what is on disk, so a launcher killed mid-apply finishes
 //! the same plan on the next boot (or the next sync):
 //!
-//! - **replace `id`**: if `pkgs/<id>` exists, move `games/<id>` (if any) to
-//!   `trash/<id>`, then move `pkgs/<id>` to `games/<id>`. If `pkgs/<id>` is
-//!   gone the package was already moved in.
+//! - **replace `id`**: if `pkgs/<id>` exists, copy what the station saved in
+//!   the old version into it ([`keep_station_saves`]), move `games/<id>` (if
+//!   any) to `trash/<id>`, then `pkgs/<id>` to `games/<id>`. If `pkgs/<id>`
+//!   is gone the package was already moved in.
 //! - **repair `id`**: move the files staged for it into `games/<id>` where
 //!   they are still needed; everything else in the folder stays
 //!   ([`super::repair`]).
@@ -28,14 +29,17 @@
 //! is while one of them still holds the save files of a game that was cut off
 //! ([`super::saves::files_in_package`]): what the game wrote is nowhere else.
 
+use super::client::MAX_UPLOAD_BYTES;
 use super::model::{
     io_err, now_iso, read_json, remove_dir_all_if_exists, remove_file_durable, sanitize_rel_path,
-    syncfs, write_json_atomic, AppliedDeployment, ApplyJournal, PackageEntry, RemotePaths,
-    StagedDeployment,
+    sha256_file, syncfs, write_json_atomic, AppliedDeployment, ApplyJournal, FileEntry,
+    PackageEntry, RemotePaths, StagedDeployment,
 };
 use super::repair;
 use super::saves::files_in_package;
-use std::collections::HashSet;
+use crate::games::load_game;
+use crate::save_files::{self, Matcher, OffLimits};
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 /// Result of an apply.
@@ -323,7 +327,97 @@ fn move_to_trash(paths: &RemotePaths, id: &str) -> Result<(), String> {
     }
 }
 
-fn replace_package(paths: &RemotePaths, id: &str) -> Result<(), String> {
+/// The station's own progress in a game that saves inside its package goes
+/// along into the version about to replace it: the files the save rules name,
+/// unless they are as they came. Guests play on them, and nobody else has
+/// them. After an apply that was cut off, they may be in the trash.
+///
+/// The rules are those of the next version, or of the last one if it has none.
+/// What only the last one's name is kept as well, because the game may still
+/// look for it in the old place, but not over a file of the next version.
+fn keep_station_saves(
+    paths: &RemotePaths,
+    id: &str,
+    applied: Option<&AppliedDeployment>,
+) -> Result<(), String> {
+    let next = paths.staged_pkg(id);
+    let mut last = paths.live_pkg(id);
+    if !last.is_dir() {
+        last = paths.trash_dir().join(id);
+    }
+    let came_with_it: HashMap<&Path, &FileEntry> = applied
+        .and_then(|a| a.package(id))
+        .into_iter()
+        .flat_map(|pkg| &pkg.files)
+        .map(|f| (Path::new(&f.path), f))
+        .collect();
+    let mut kept = 0;
+    let mut first = true;
+    for dir in [&next, &last] {
+        let found = dir.canonicalize().ok().and_then(|dir| {
+            let game = load_game(&dir).ok()?.game;
+            Some((game.saves.clone()?, game, dir))
+        });
+        let Some((rules, game, dir)) = found else {
+            continue;
+        };
+        let over_shipped = std::mem::take(&mut first);
+        let Some(folder) = rules.folder_in_package() else {
+            continue;
+        };
+        let (from, to) = (last.join(&folder), next.join(&folder));
+        let files = Matcher::parse(&rules.files)
+            .and_then(|matcher| save_files::scan(&from, &matcher, &OffLimits::default()))
+            .unwrap_or_else(|e| {
+                log::warn!("remote: this station's saves in '{id}' are lost: {e}");
+                Vec::new()
+            });
+        let presets = game.preset_folders();
+        let limits: Vec<OffLimits> = game
+            .launch_options
+            .iter()
+            .map(|o| OffLimits::new(&paths.dir, &dir, &o.launcher, &presets))
+            .collect();
+        for rel in &files {
+            let path = folder.join(rel);
+            let place = next.join(&path);
+            if limits.iter().any(|l| l.covers(&dir.join(&path)))
+                || (!over_shipped && place.exists())
+                || came_with_it
+                    .get(path.as_path())
+                    .is_some_and(|f| is_unchanged(&last.join(&path), f))
+            {
+                continue;
+            }
+            if let Err(e) = save_files::copy_file(&from, &to, rel) {
+                let mut folders = place.ancestors().skip(1).take_while(|p| *p != next);
+                if place.is_dir() || folders.any(Path::is_file) {
+                    log::warn!("remote: this station's save {rel} of '{id}' has no place any more");
+                    continue;
+                }
+                return Err(format!("cannot keep this station's saves of '{id}': {e}"));
+            }
+            kept += 1;
+        }
+    }
+    if kept > 0 {
+        log::info!("remote: kept {kept} file(s) this station saved in '{id}'");
+    }
+    Ok(())
+}
+
+/// Whether a file of a package is as it came. One that is too large for a
+/// save isn't read to find out.
+fn is_unchanged(path: &Path, entry: &FileEntry) -> bool {
+    std::fs::metadata(path).is_ok_and(|m| m.len() == entry.size)
+        && (entry.size > MAX_UPLOAD_BYTES || sha256_file(path).is_ok_and(|h| h == entry.sha256))
+}
+
+fn replace_package(
+    paths: &RemotePaths,
+    id: &str,
+    applied: Option<&AppliedDeployment>,
+) -> Result<(), String> {
     let staged = paths.staged_pkg(id);
     let live = paths.live_pkg(id);
     if !staged.is_dir() {
@@ -333,6 +427,7 @@ fn replace_package(paths: &RemotePaths, id: &str) -> Result<(), String> {
             Err(format!("staged tree for '{id}' is missing"))
         };
     }
+    keep_station_saves(paths, id, applied)?;
     move_to_trash(paths, id)?;
     move_into_games(paths, id, &staged, &live)
 }
@@ -343,8 +438,9 @@ pub(crate) fn execute(
     paths: &RemotePaths,
     journal: &ApplyJournal,
 ) -> Result<(AppliedDeployment, Option<String>), String> {
+    let applied: Option<AppliedDeployment> = read_json(&paths.applied_json()).unwrap_or_default();
     for id in &journal.replace {
-        replace_package(paths, id)?;
+        replace_package(paths, id, applied.as_ref())?;
     }
     // A folder that can't be written to (copied in as root) must not hold the
     // rest of the deployment back; the next sync tries again.
@@ -421,7 +517,7 @@ fn clean_up(dir: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::remote::sync::tests::{paths, FakeSource};
+    use crate::remote::sync::tests::{paths, FakeFile, FakeSource};
     use crate::remote::sync::{sync, SyncOutcome};
 
     fn write(p: &Path, data: &[u8]) {
@@ -743,6 +839,115 @@ mod tests {
             std::fs::read(p.live_pkg("g").join("manifest.yaml")).unwrap(),
             b"2"
         );
+    }
+
+    const NEON: &str = "title: Neon\ndeveloper: D\nplayers: 1\nreleaseDate: 2020\nlaunchers:\n  \
+         - type: executable\n    path: data/run.sh\n";
+    const SAVES: &str = "saves:\n  folder: data\n  files: ['*', '!*.log']\n";
+
+    /// Version `revision` of `neon`, a game that saves next to its program.
+    fn neon(revision: &str, saves: &str, files: &[FakeFile]) -> FakeSource {
+        let manifest = format!("{NEON}{saves}# {revision}\n");
+        let run = format!("#!/bin/sh\n# {revision}");
+        let mut all: Vec<FakeFile> = vec![
+            ("manifest.yaml", manifest.as_bytes(), 0o644),
+            ("data/run.sh", run.as_bytes(), 0o755),
+        ];
+        all.extend_from_slice(files);
+        FakeSource::new(revision, &[("neon", &all)])
+    }
+
+    fn read(p: &RemotePaths, rel: &str) -> String {
+        std::fs::read_to_string(p.live_pkg("neon").join(rel)).unwrap()
+    }
+
+    /// `neon` with a guest's progress in its folder, and its next version.
+    fn played_neon(p: &RemotePaths, next: &FakeSource) {
+        let first: &[FakeFile] = &[
+            ("data/untouched.ini", b"1", 0o644),
+            ("data/default.sav", b"fresh 1", 0o644),
+        ];
+        stage(&neon("r1", SAVES, first), p);
+        apply_pending(p).applied.unwrap();
+        let live = p.live_pkg("neon");
+        write(&live.join("data/default.sav"), b"played");
+        write(&live.join("data/deep/slot1.sav"), b"guest");
+        write(&live.join("data/today.log"), b"noise");
+        // Not what a game saves, whatever the rules say.
+        write(&live.join("data/run.sh"), b"changed by hand");
+        stage(next, p);
+    }
+
+    #[test]
+    fn an_update_keeps_what_the_station_saved_in_the_package() {
+        let next: &[FakeFile] = &[
+            ("data/untouched.ini", b"2", 0o644),
+            ("data/default.sav", b"fresh 2", 0o644),
+        ];
+        // A version that says nothing about saves goes by the last one.
+        for saves in [SAVES, ""] {
+            let dir = tempfile::TempDir::new().unwrap();
+            let p = paths(&dir);
+            played_neon(&p, &neon("r2", saves, next));
+            let r = apply_pending(&p);
+            assert_eq!(r.newly_applied.as_deref(), Some("r2"), "{:?}", r.error);
+            assert_eq!(read(&p, "data/deep/slot1.sav"), "guest");
+            assert_eq!(read(&p, "data/default.sav"), "played");
+            assert_eq!(read(&p, "data/untouched.ini"), "2");
+            assert_eq!(read(&p, "data/run.sh"), "#!/bin/sh\n# r2");
+            assert!(read(&p, "manifest.yaml").ends_with("# r2\n"));
+            assert!(!p.live_pkg("neon").join("data/today.log").exists());
+        }
+    }
+
+    // The new version may still look for them in the old place.
+    #[test]
+    fn an_update_that_saves_somewhere_else_keeps_them_where_they_were() {
+        for folder in ["progress", "~/.local/share/Neon"] {
+            let dir = tempfile::TempDir::new().unwrap();
+            let p = paths(&dir);
+            let saves = SAVES.replace("folder: data", &format!("folder: {folder}"));
+            let next: &[FakeFile] = &[("data/default.sav", b"fresh 2", 0o644)];
+            played_neon(&p, &neon("r2", &saves, next));
+            let r = apply_pending(&p);
+            assert_eq!(r.newly_applied.as_deref(), Some("r2"), "{:?}", r.error);
+            assert_eq!(read(&p, "data/deep/slot1.sav"), "guest", "{folder}");
+            // Not what this version saves, so its own.
+            assert_eq!(read(&p, "data/default.sav"), "fresh 2", "{folder}");
+            assert_eq!(read(&p, "data/run.sh"), "#!/bin/sh\n# r2");
+        }
+    }
+
+    #[test]
+    fn an_update_that_was_cut_off_keeps_them_too() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let p = paths(&dir);
+        played_neon(&p, &neon("r2", SAVES, &[]));
+        let staged = read_json(&p.staged_json()).unwrap().unwrap();
+        let applied: AppliedDeployment = read_json(&p.applied_json()).unwrap().unwrap();
+        write_json_atomic(&p.journal_json(), &plan(&p, Some(&applied), staged)).unwrap();
+        move_to_trash(&p, "neon").unwrap();
+
+        let r = apply_pending(&p);
+        assert_eq!(r.newly_applied.as_deref(), Some("r2"), "{:?}", r.error);
+        assert_eq!(read(&p, "data/deep/slot1.sav"), "guest");
+        assert_eq!(read(&p, "data/default.sav"), "played");
+    }
+
+    // An update must never be stuck on a save.
+    #[test]
+    fn a_save_whose_place_the_next_version_takes_goes_with_the_old_one() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let p = paths(&dir);
+        let next: &[FakeFile] = &[
+            ("data/default.sav/readme.txt", b"a folder now", 0o644),
+            ("data/deep", b"a file now", 0o644),
+        ];
+        played_neon(&p, &neon("r2", SAVES, next));
+        let r = apply_pending(&p);
+        assert_eq!(r.newly_applied.as_deref(), Some("r2"), "{:?}", r.error);
+        assert_eq!(read(&p, "data/default.sav/readme.txt"), "a folder now");
+        assert_eq!(read(&p, "data/deep"), "a file now");
     }
 
     #[test]
