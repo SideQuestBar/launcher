@@ -445,6 +445,10 @@ impl GameProcessManager {
     /// out of that group. For Steam games, stops the reaper (best-effort; the
     /// reaper may not propagate to child games).
     pub fn pause(&self) -> Result<(), LauncherError> {
+        // A game that is being closed has to run on for its last save.
+        if self.stop_requested.load(Ordering::SeqCst) {
+            return Ok(());
+        }
         if let Some(pgid) = *self
             .process_group
             .lock()
@@ -1040,6 +1044,40 @@ mod tests {
         assert!(frozen, "the game kept running behind the menu");
         assert_eq!(window_owner, Some(starter.id()));
         assert!(running && paused_alone);
+    }
+
+    // Guide, or a lock, in the seconds a game takes to close: frozen, it could
+    // not save any more and was killed.
+    #[test]
+    fn a_game_being_closed_is_not_frozen() {
+        use std::os::unix::process::CommandExt;
+        let m = dummy_manager();
+        let tag = game_tag_entry();
+        let dir = tempfile::TempDir::new().unwrap();
+        let saved = dir.path().join("saved");
+        let _game = Escaped::spawn(
+            &tag,
+            &format!(
+                "(sh -c 'trap \"sleep 0.3; echo yes > {}; exit\" TERM; echo $$ > $PIDFILE; \
+                 while :; do sleep 0.05; done' &); exit 0",
+                saved.display()
+            ),
+        );
+        let mut starter = std::process::Command::new("sleep")
+            .arg("30")
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        *m.game_tag.lock().unwrap() = Some(tag);
+        *m.process_group.lock().unwrap() = Some(starter.id());
+
+        m.stop().unwrap();
+        m.pause().unwrap();
+        let has_saved = becomes(|| saved.exists());
+        let _ = starter.kill();
+        let _ = starter.wait();
+        assert!(!m.is_paused());
+        assert!(has_saved);
     }
 
     // Steam takes its time to start a game: until then the launcher is what is
