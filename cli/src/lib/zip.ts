@@ -245,14 +245,21 @@ export async function writeZip(
     }
   }
 
-  const sink = Bun.file(outPath).writer();
+  // Under another name first: an earlier zip stays as it is until this one is
+  // whole, and a shorter one written over it would keep the earlier one's end.
+  const temp = `${outPath}.${process.pid}.tmp`;
   try {
-    for await (const chunk of createZipArchive(entries())) await sink.write(chunk);
+    fs.rmSync(temp, { force: true });
+    const sink = Bun.file(temp).writer();
+    try {
+      for await (const chunk of createZipArchive(entries())) await sink.write(chunk);
+    } finally {
+      await sink.end();
+    }
+    fs.renameSync(temp, outPath);
   } catch (err) {
-    await sink.end();
-    fs.rmSync(outPath, { force: true });
+    fs.rmSync(temp, { force: true });
     throw err;
   }
-  await sink.end();
   return items.length;
 }

@@ -73,6 +73,18 @@ describe('zip', () => {
     expect(fs.readFileSync(path.join(dest, 'p/a.bin')).length).toBe(1000);
   });
 
+  it('leaves nothing of a larger zip it replaces', async () => {
+    const src = path.join(root, 'src');
+    touch(src, 'a.txt');
+    const big = touch(src, 'big.bin', new Uint8Array(50_000));
+    const out = path.join(root, 'out.zip');
+    await writeZip(src, out, { prefix: 'g', store: true });
+    fs.rmSync(big);
+    await writeZip(src, out, { prefix: 'g', store: true });
+    expect(fs.statSync(out).size).toBeLessThan(1000);
+    expect((await listZip(out)).map((e) => e.name)).toEqual(['g/a.txt']);
+  });
+
   posixOnly('keeps executable bits and in-package symlinks', async () => {
     const src = path.join(root, 'src');
     const exe = touch(src, 'bin/game', '#!/bin/sh\n');

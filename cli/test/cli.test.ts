@@ -166,6 +166,16 @@ describe('side-launcher-cli', () => {
     expect(fs.readdirSync(root)).toEqual(['celeste']);
   });
 
+  posixOnly('pack: keeps the zip it was to replace when that fails', async () => {
+    const dir = makePackage(root, 'celeste', MINIMAL);
+    touch(dir, 'zz-last.iso', new Uint8Array(100_000));
+    const out = touch(root, 'celeste.zip', 'the zip before');
+    const args = ['pack', dir, '--out', out, '--store', '--force'];
+    expect((await runCli(args, { maxFileKiB: 64 })).code).toBe(1);
+    expect(fs.readFileSync(out, 'utf8')).toBe('the zip before');
+    expect(fs.readdirSync(root).sort()).toEqual(['celeste', 'celeste.zip']);
+  });
+
   it('pack: refuses to write inside the package or over an existing zip', async () => {
     const pkgDir = makePackage(root, 'celeste', MINIMAL);
     const inside = await runCli(['pack', pkgDir, '--out', path.join(pkgDir, 'x.zip')]);
