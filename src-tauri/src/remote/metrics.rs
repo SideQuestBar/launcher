@@ -193,7 +193,7 @@ fn read(path: impl AsRef<Path>) -> Option<String> {
 
 /// Total and available bytes of the filesystem holding `path`, and its
 /// device (to report each filesystem once).
-fn filesystem(path: &Path) -> Option<(u64, u64, u64)> {
+pub(super) fn filesystem(path: &Path) -> Option<(u64, u64, u64)> {
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::MetadataExt;
     let dev = std::fs::metadata(path).ok()?.dev();

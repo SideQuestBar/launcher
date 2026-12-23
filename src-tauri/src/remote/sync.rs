@@ -29,6 +29,10 @@ use std::os::fd::AsRawFd;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
+/// What a deployment leaves free on the disk of the games. Players' saves,
+/// recorded sessions and logs usually have to fit there as well.
+const RESERVE: u64 = 1 << 30;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SyncOutcome {
     /// `304`, or the staged deployment already matches the server's.
@@ -68,6 +72,18 @@ pub fn sync(
     paths: &RemotePaths,
     applied: Option<&AppliedDeployment>,
     progress: &mut dyn FnMut(u64, u64),
+) -> Result<SyncOutcome, String> {
+    let free = || super::metrics::filesystem(&paths.games).map(|(_, free, _)| free);
+    sync_into(src, paths, applied, progress, &free)
+}
+
+/// [`sync`], with what is free on the disk of the games.
+fn sync_into(
+    src: &dyn SyncSource,
+    paths: &RemotePaths,
+    applied: Option<&AppliedDeployment>,
+    progress: &mut dyn FnMut(u64, u64),
+    free: &dyn Fn() -> Option<u64>,
 ) -> Result<SyncOutcome, String> {
     // An apply that failed left its journal; it refers to the staged
     // trees, so they must stay exactly as they are until it is finished.
@@ -128,7 +144,16 @@ pub fn sync(
         }
         0
     } else {
-        stage_packages(src, paths, applied, &sources, progress)?
+        stage_packages(src, paths, applied, &sources, progress, free).inspect_err(|_| {
+            // What was downloaded so far is there for the next try, unless
+            // the station needs the space more.
+            if free().is_some_and(|free| free < RESERVE) {
+                log::warn!("remote: the disk is full - deleting what was downloaded so far");
+                if let Err(e) = discard_staged(paths) {
+                    log::warn!("remote: {e}");
+                }
+            }
+        })?
     };
 
     let staged = StagedDeployment {
@@ -214,12 +239,73 @@ struct Pending {
     mode: u32,
 }
 
+/// Refuses to write `bytes` when that would eat into the [`RESERVE`].
+fn check_space(bytes: u64, free: Option<u64>) -> Result<(), String> {
+    let Some(free) = free.filter(|_| bytes > 0) else {
+        return Ok(());
+    };
+    if bytes <= free.saturating_sub(RESERVE) {
+        return Ok(());
+    }
+    let size = |n: u64| match n {
+        ..1_000_000_000 => format!("{} MB", n.div_ceil(1_000_000)),
+        _ => format!("{:.1} GB", n as f64 / 1e9),
+    };
+    Err(format!(
+        "not enough disk space: the deployment needs {} more, {} are free and {} have to stay free",
+        size(bytes),
+        size(free),
+        size(RESERVE)
+    ))
+}
+
+/// What staging these packages will write: downloads, and the copies that
+/// take space. Goes by names and sizes, so that a deployment which doesn't
+/// fit isn't found out by reading every file, again at every try.
+fn bytes_to_write(
+    paths: &RemotePaths,
+    applied: Option<&AppliedDeployment>,
+    to_stage: &[Source],
+    shared: bool,
+) -> u64 {
+    let len = |path: &Path| std::fs::symlink_metadata(path).map_or(0, |m| m.len());
+    let installed = |pkg: &PackageEntry, f: &FileEntry| {
+        let path = paths.live_pkg(&pkg.id).join(&f.path);
+        std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && m.len() == f.size)
+    };
+    // The packages that have the content of a blob, installed or by then.
+    let mut here: HashMap<&str, Vec<&str>> = HashMap::new();
+    for pkg in applied.map(|a| a.games.as_slice()).unwrap_or_default() {
+        for f in pkg.files.iter().filter(|f| installed(pkg, f)) {
+            here.entry(&f.sha256).or_default().push(&pkg.id);
+        }
+    }
+    let mut total: u64 = 0;
+    for Source { pkg, link } in to_stage {
+        for f in &pkg.files {
+            let staged = paths.staged_pkg(&pkg.id).join(&f.path);
+            let part = paths.downloads_dir().join(format!("{}.part", f.sha256));
+            let bytes = match here.get(f.sha256.as_str()) {
+                _ if std::fs::symlink_metadata(&staged).is_ok_and(|m| m.len() == f.size) => 0,
+                None => f.size.saturating_sub(len(&part)),
+                Some(_) if shared => 0,
+                Some(ids) if *link && f.size > COPY_BELOW && ids.contains(&pkg.id.as_str()) => 0,
+                Some(_) => f.size,
+            };
+            here.entry(&f.sha256).or_default();
+            total = total.saturating_add(bytes);
+        }
+    }
+    total
+}
+
 fn stage_packages(
     src: &dyn SyncSource,
     paths: &RemotePaths,
     applied: Option<&AppliedDeployment>,
     to_stage: &[Source],
     progress: &mut dyn FnMut(u64, u64),
+    free: &dyn Fn() -> Option<u64>,
 ) -> Result<u64, String> {
     let pkgs = paths.pkgs_dir();
     let downloads = paths.downloads_dir();
@@ -241,6 +327,21 @@ fn stage_packages(
             remove_path(&p).map_err(io_err("cannot remove", &p))?;
         }
     }
+    // Partial downloads nobody needs any more.
+    let blobs: HashSet<String> = to_stage
+        .iter()
+        .flat_map(|s| &s.pkg.files)
+        .map(|f| format!("{}.part", f.sha256))
+        .collect();
+    for entry in std::fs::read_dir(&downloads).map_err(io_err("cannot read", &downloads))? {
+        let entry = entry.map_err(io_err("cannot read", &downloads))?;
+        if !blobs.contains(&*entry.file_name().to_string_lossy()) {
+            let p = entry.path();
+            remove_path(&p).map_err(io_err("cannot remove", &p))?;
+        }
+    }
+    let shared = shares_blocks(&downloads);
+    check_space(bytes_to_write(paths, applied, to_stage, shared), free())?;
 
     // sha256 → the live files of the applied deployment with that content,
     // each with its package.
@@ -253,7 +354,6 @@ fn stage_packages(
             }
         }
     }
-    let shared = shares_blocks(&downloads);
 
     let mut placed: HashMap<String, PathBuf> = HashMap::new();
     let mut pending: HashMap<String, (u64, Vec<Pending>)> = HashMap::new();
@@ -306,25 +406,14 @@ fn stage_packages(
         trees.push((root, expected));
     }
 
-    // Partial downloads nobody needs any more.
-    for entry in std::fs::read_dir(&downloads).map_err(io_err("cannot read", &downloads))? {
-        let entry = entry.map_err(io_err("cannot read", &downloads))?;
-        let name = entry.file_name().to_string_lossy().into_owned();
-        let needed = name
-            .strip_suffix(".part")
-            .is_some_and(|sha| pending.contains_key(sha));
-        if !needed {
-            let p = entry.path();
-            remove_path(&p).map_err(io_err("cannot remove", &p))?;
-        }
-    }
-
     let total: u64 = pending.values().map(|(size, _)| *size).sum();
     let mut done: u64 = 0;
     progress(0, total);
     for sha in &pending_order {
         let (size, targets) = &pending[sha];
         let part = downloads.join(format!("{sha}.part"));
+        let left = size.saturating_sub(std::fs::metadata(&part).map_or(0, |m| m.len()));
+        check_space(left, free())?;
         src.fetch_blob(sha, &part, *size, &mut |cur| progress(done + cur, total))
             .map_err(|e| format!("download of blob {sha} failed: {e}"))?;
         let got = sha256_file(&part).map_err(io_err("cannot read", &part))?;
@@ -352,6 +441,7 @@ fn stage_packages(
     for (root, expected) in &trees {
         prune_tree(root, Path::new(""), expected).map_err(io_err("cannot clean up", root))?;
     }
+    remove_dir_all_if_exists(&downloads).map_err(io_err("cannot remove", &downloads))?;
     Ok(total)
 }
 
@@ -766,6 +856,109 @@ pub(crate) mod tests {
         let preview = p.staged_pkg("a.preview").join("data.bin");
         assert_eq!(std::fs::read(&preview).unwrap(), big);
         assert_ne!(ino(&preview), ino(&live.join("data.bin")));
+    }
+
+    #[test]
+    fn a_deployment_that_does_not_fit_is_not_downloaded() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let p = paths(&dir);
+        let src = FakeSource::new(
+            "r1",
+            &[
+                ("g", &[("a", b"12345", 0o644), ("b", b"123", 0o644)]),
+                ("h", &[("a", b"12345", 0o644)]),
+            ],
+        );
+        // "12345" is needed twice; on btrfs and XFS that takes no space.
+        std::fs::create_dir_all(&p.staging).unwrap();
+        let needs = if shares_blocks(&p.staging) { 8 } else { 13 };
+        let sync = |free: u64| sync_into(&src, &p, None, &mut |_, _| {}, &|| Some(free));
+
+        let err = sync(RESERVE + needs - 1).unwrap_err();
+        assert_eq!(
+            err,
+            "not enough disk space: the deployment needs 1 MB more, 1.1 GB are free and 1.1 GB \
+             have to stay free"
+        );
+        assert!(src.fetched.borrow().is_empty());
+        assert!(!p.staged_json().exists());
+        sync(RESERVE + needs).unwrap();
+        assert!(p.staged_json().exists());
+
+        // What needs no space always gets through: it may make some.
+        let empty = FakeSource::new("r2", &[]);
+        sync_into(&empty, &p, None, &mut |_, _| {}, &|| Some(0)).unwrap();
+        assert!(p.staged_json().exists());
+    }
+
+    #[test]
+    fn only_what_is_missing_has_to_fit() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let p = paths(&dir);
+        let big = vec![7u8; COPY_BELOW as usize + 1];
+        let v1 = FakeSource::new("r1", &[("g", &[("data.bin", &big, 0o644)])]);
+        std::fs::create_dir_all(p.live_pkg("g")).unwrap();
+        std::fs::write(p.live_pkg("g").join("data.bin"), &big).unwrap();
+        let v2 = FakeSource::new(
+            "r2",
+            &[(
+                "g",
+                &[
+                    ("data.bin", &big, 0o644),
+                    ("half.bin", b"123456", 0o644),
+                    ("new.bin", b"1234", 0o644),
+                ],
+            )],
+        );
+        // Downloaded earlier: a whole file, and a part of another one.
+        std::fs::create_dir_all(p.staged_pkg("g")).unwrap();
+        std::fs::write(p.staged_pkg("g").join("new.bin"), "1234").unwrap();
+        std::fs::create_dir_all(p.downloads_dir()).unwrap();
+        let part = p.downloads_dir().join(format!("{}.part", sha(b"123456")));
+        std::fs::write(&part, "1234").unwrap();
+        let stale = p.downloads_dir().join(format!("{}.part", sha(b"gone")));
+        std::fs::write(&stale, "a game that was taken out again").unwrap();
+
+        let sync = |free: u64| {
+            let free = || {
+                assert!(!stale.exists(), "nobody needs it, so it has to go first");
+                Some(free)
+            };
+            sync_into(&v2, &p, Some(&applied(&v1.dep)), &mut |_, _| {}, &free)
+        };
+        assert!(sync(RESERVE + 1).is_err());
+        assert!(part.exists(), "kept for the next try");
+        sync(RESERVE + 2).unwrap();
+        assert_eq!(*v2.fetched.borrow(), vec![sha(b"123456")]);
+        assert!(!p.downloads_dir().exists());
+    }
+
+    // The disk may fill up while a deployment is downloaded, too.
+    #[test]
+    fn a_failed_sync_does_not_keep_the_disk_full() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let p = paths(&dir);
+        let src = FakeSource::new(
+            "r1",
+            &[("g", &[("a", b"12345", 0o644), ("b", b"123", 0o644)])],
+        );
+        let free = std::cell::Cell::new(RESERVE + 100);
+        let sync = || sync_into(&src, &p, None, &mut |_, _| {}, &|| Some(free.get()));
+
+        // Enough space, but the second file arrives broken.
+        *src.corrupt.borrow_mut() = Some(sha(b"123"));
+        sync().unwrap_err();
+        assert!(p.staged_pkg("g").join("a").exists(), "kept to go on from");
+
+        // Something else needed the space meanwhile.
+        free.set(RESERVE);
+        let err = sync().unwrap_err();
+        assert!(err.contains("not enough disk space"), "{err}");
+        assert_eq!(src.fetched.borrow().len(), 2);
+        assert!(p.staged_pkg("g").exists());
+        free.set(RESERVE - 1);
+        sync().unwrap_err();
+        assert!(!p.staging.exists());
     }
 
     // Older launchers linked the same file into two packages.

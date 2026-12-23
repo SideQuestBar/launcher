@@ -20,8 +20,8 @@
 //! in `games/.remote-staging`); on `EXDEV` they fall back to copy + rename.
 //! Each package is swapped as one directory rename, so `games/<id>` is always
 //! either the complete old or the complete new package. Only once every step
-//! is done (and flushed) is `applied.json` written; then `staged.json`, the
-//! journal and the trash are removed.
+//! is done (and flushed) is the trash deleted and `applied.json` written;
+//! then `staged.json` and the journal are removed.
 //!
 //! Packages not listed in the previous `applied.json` are never touched,
 //! except for a folder without a manifest that a repair completes. And nothing
@@ -367,6 +367,9 @@ pub(crate) fn execute(
         move_to_trash(paths, id)?;
     }
     syncfs(&paths.games);
+    // Nothing goes back to the old versions from here, and on a full disk the
+    // record can't be written before they are gone.
+    clean_up(&paths.trash_dir());
 
     let dep = &journal.staged.deployment;
     let games: Vec<PackageEntry> = dep
@@ -404,13 +407,15 @@ pub(crate) fn execute(
     let journal_json = paths.journal_json();
     remove_file_durable(&journal_json).map_err(io_err("cannot remove", &journal_json))?;
 
-    // Best-effort cleanup; leftovers are removed by the next sync.
-    for dir in [paths.trash_dir(), paths.pkgs_dir()] {
-        if let Err(e) = remove_dir_all_if_exists(&dir) {
-            log::warn!("remote: cannot clean up {}: {e}", dir.display());
-        }
-    }
+    clean_up(&paths.pkgs_dir());
     Ok((applied, failed))
+}
+
+/// Best effort; leftovers are removed by the next sync.
+fn clean_up(dir: &Path) {
+    if let Err(e) = remove_dir_all_if_exists(dir) {
+        log::warn!("remote: cannot clean up {}: {e}", dir.display());
+    }
 }
 
 #[cfg(test)]
@@ -706,6 +711,38 @@ mod tests {
         std::fs::create_dir_all(&home).unwrap();
         cut_off_game(&p, "other", &home);
         assert_eq!(revision("r3").as_deref(), Some("r3"));
+    }
+
+    // On a full disk the record can only be written once the old versions
+    // are gone.
+    #[test]
+    fn the_old_versions_are_deleted_before_the_result_is_recorded() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let p = paths(&dir);
+        stage(
+            &FakeSource::new("r1", &[("g", &[("manifest.yaml", b"1", 0o644)])]),
+            &p,
+        );
+        apply_pending(&p).applied.unwrap();
+        stage(
+            &FakeSource::new("r2", &[("g", &[("manifest.yaml", b"2", 0o644)])]),
+            &p,
+        );
+        let staged = read_json(&p.staged_json()).unwrap().unwrap();
+        let applied: AppliedDeployment = read_json(&p.applied_json()).unwrap().unwrap();
+        let journal = plan(&p, Some(&applied), staged);
+        // Stands in for a disk without space.
+        std::fs::remove_file(p.applied_json()).unwrap();
+        std::fs::create_dir(p.applied_json()).unwrap();
+        execute(&p, &journal).unwrap_err();
+        assert!(!p.trash_dir().exists());
+
+        std::fs::remove_dir(p.applied_json()).unwrap();
+        assert_eq!(execute(&p, &journal).unwrap().0.revision, "r2");
+        assert_eq!(
+            std::fs::read(p.live_pkg("g").join("manifest.yaml")).unwrap(),
+            b"2"
+        );
     }
 
     #[test]
