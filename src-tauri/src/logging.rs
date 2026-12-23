@@ -347,7 +347,7 @@ pub fn build_plugin(
         let (dir, stem, base_stem) = timestamp_log_target(path, app_data_dir);
         let file = format!("{stem}.log");
         match check_writable(&dir, &file) {
-            Ok(()) => Some((dir, stem, base_stem)),
+            Ok(()) => Some((dir, file, base_stem)),
             Err(e) => {
                 let file = dir.join(file);
                 problem.get_or_insert(format!("cannot write the log {}: {e}", file.display()));
@@ -360,7 +360,7 @@ pub fn build_plugin(
         Target::new(TargetKind::Stderr),
         Target::new(TargetKind::Dispatch(crate::remote::incidents::log_target())),
     ];
-    if let Some((log_dir, stem, base_stem)) = target {
+    if let Some((log_dir, file, base_stem)) = target {
         if let Some(problem) = &mut problem {
             problem.push_str(&format!(" - logging to {} instead", log_dir.display()));
         }
@@ -376,7 +376,9 @@ pub fn build_plugin(
         );
         targets.push(Target::new(TargetKind::Folder {
             path: log_dir,
-            file_name: Some(stem),
+            // With its extension: the plugin replaces what follows the last
+            // dot, which would cut the timestamp off `side.quest-<ts>`.
+            file_name: Some(file),
         }));
     }
 
@@ -701,6 +703,15 @@ mod tests {
         assert_eq!(stem, "sidequest-launcher");
         assert!(text.len() > 45_000);
         assert!(text.contains("test: the start"));
+    }
+
+    #[test]
+    fn a_log_file_name_may_contain_dots() {
+        let dir = tempfile::tempdir().unwrap();
+        let logs = dir.path().join("logs");
+        let problem = log_lines(dir.path(), logs.join("side.quest.log").to_str(), &["x"]);
+        assert_eq!(problem, None);
+        assert_eq!(only_log(&logs).0, "side.quest");
     }
 
     // Regression: the plugin's error for a file it can't open ends the
