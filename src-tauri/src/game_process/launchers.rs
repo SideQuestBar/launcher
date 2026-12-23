@@ -516,6 +516,28 @@ fn end_steam_app(app_id: u64, stopping: &Mutex<Vec<u32>>) {
     }
 }
 
+/// Steam's note that a game runs (`steam::read_app_running`) during a launch.
+/// It stays set when the machine loses power or Steam is killed during the
+/// game, so one from before the launch counts only once Steam has cleared it.
+struct RunningFlag {
+    stale: bool,
+}
+
+impl RunningFlag {
+    fn before_launch(flag: Option<bool>) -> Self {
+        Self {
+            stale: flag == Some(true),
+        }
+    }
+
+    fn says_running(&mut self, flag: Option<bool>) -> bool {
+        if flag == Some(false) {
+            self.stale = false;
+        }
+        flag == Some(true) && !self.stale
+    }
+}
+
 /// How long, and how often, the launcher looks for a Steam game whose launch
 /// was called off before it came up.
 const CALLED_OFF_WATCH: Duration = Duration::from_secs(30 * 60);
@@ -681,7 +703,8 @@ impl GameProcessManager {
     /// **Discovery (unbounded):** poll for either
     /// 1. any `/proc` entry whose cmdline contains `AppId=<id>\0` (Steam
     ///    reaper, `pressure-vessel-wrap`, etc.), **or**
-    /// 2. Steam flipping `StateAppRunning` in `appmanifest_<id>.acf`.
+    /// 2. Steam flipping `StateAppRunning` in `appmanifest_<id>.acf` (one
+    ///    that was set before the launch is stale, see [`RunningFlag`]).
     ///
     /// Either is sufficient to declare the game launched. There is
     /// deliberately no deadline: Steam may cold-boot or sit installing an
@@ -749,6 +772,13 @@ impl GameProcessManager {
         // `game_started_at` is deliberately NOT set here - see the discovery
         // phase below.
 
+        let manifest_path = crate::steam::find_appmanifest(app_id);
+        let mut running_flag = RunningFlag::before_launch(
+            manifest_path
+                .as_deref()
+                .and_then(crate::steam::read_app_running),
+        );
+
         let (program, argv) = steam_command(app_id, args);
         let mut opener = Command::new(program);
         // When Steam isn't running yet, it (and every game it starts) is a
@@ -799,7 +829,6 @@ impl GameProcessManager {
                     crate::launch::on_game_up(&app_handle);
                 }
             };
-            let manifest_path = crate::steam::find_appmanifest(app_id);
             if manifest_path.is_none() {
                 log::warn!(
                     "Steam appmanifest_{app_id}.acf not found in any known library - \
@@ -834,7 +863,7 @@ impl GameProcessManager {
                     break;
                 }
                 if let Some(path) = manifest_path.as_ref() {
-                    if crate::steam::read_app_running(path) == Some(true) {
+                    if running_flag.says_running(crate::steam::read_app_running(path)) {
                         detected_via = Some("acf");
                         log::info!(
                             "Steam game '{gid}' discovered via appmanifest StateAppRunning bit"
@@ -1658,6 +1687,28 @@ mod tests {
         assert!(has_saved, "its save would have been collected too early");
         // It stays a zombie until its parent reaps it, which can take forever.
         assert!(took < Duration::from_secs(2), "{took:?}");
+    }
+
+    // After a power cut during the game Steam's flag still said that it runs.
+    // The launcher took that for its launch, found no process for 5 s and gave
+    // it up while Steam was still starting.
+    #[test]
+    fn a_running_flag_from_before_the_launch_does_not_count() {
+        let mut flag = RunningFlag::before_launch(Some(true));
+        assert!(!flag.says_running(Some(true)));
+        assert!(!flag.says_running(None));
+        assert!(!flag.says_running(Some(true)), "still the old one");
+        assert!(!flag.says_running(Some(false)));
+        assert!(flag.says_running(Some(true)));
+    }
+
+    #[test]
+    fn a_running_flag_that_appears_after_the_launch_counts() {
+        for before in [None, Some(false)] {
+            let mut flag = RunningFlag::before_launch(before);
+            assert!(!flag.says_running(before));
+            assert!(flag.says_running(Some(true)));
+        }
     }
 
     /// Steam bringing up the game `app_id`, a moment after its launch was called
