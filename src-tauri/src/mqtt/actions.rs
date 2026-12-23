@@ -220,9 +220,7 @@ pub(super) fn dispatch_action(
                 .ok_or_else(|| "open_url needs a url".to_string())
                 .and_then(|raw| crate::browser::validate_url(&raw));
             let opened = url.and_then(|url| {
-                if game_process.is_running() {
-                    return Err("a game is running - close it first".to_string());
-                }
+                page_allowed(game_process)?;
                 let dir = app_handle
                     .try_state::<crate::AppState>()
                     .map(|s| s.app_data_dir.clone())
@@ -404,6 +402,8 @@ pub(super) fn dispatch_action(
                         asked_at: std::time::Instant::now(),
                     };
                     let launched = launch_with_status_rollback(shared, || {
+                        // It is kept in front of everything, the game included.
+                        crate::browser::close(app_handle, shared);
                         crate::launch::start(app_handle, game_process, shared, runners, &request)
                     });
                     match launched {
@@ -592,6 +592,13 @@ pub(super) fn dispatch_action(
             publish_result(false, "unknown action");
         }
     }
+}
+
+fn page_allowed(game_process: &GameProcessManager) -> Result<(), String> {
+    if game_process.is_running_or_launching() {
+        return Err("a game is running - close it first".to_string());
+    }
+    Ok(())
 }
 
 /// Locks or unlocks the launcher for somebody who asked for it.
@@ -901,6 +908,25 @@ mod tests {
         shared.set_status(LauncherStatus::Menu);
         assert!(launch_with_status_rollback(&shared, || Ok(())).is_ok());
         assert_eq!(shared.status_snapshot(), LauncherStatus::Launching);
+    }
+
+    // Firefox came up and stayed in front of the game.
+    #[test]
+    fn no_page_is_opened_over_a_game_that_is_being_started() {
+        let dir = tempfile::tempdir().unwrap();
+        let playtime = crate::playtime::PlaytimeStore::load(dir.path().join("playtime.json"));
+        let game_process = GameProcessManager::new(Arc::new(playtime));
+        assert_eq!(page_allowed(&game_process), Ok(()));
+
+        let refused = || {
+            assert!(page_allowed(&game_process).is_err());
+            Ok(())
+        };
+        let launched = game_process.launch_exclusive(refused, refused, || {});
+        assert!(launched.is_ok());
+
+        game_process.pretend_launched("celeste", std::time::Instant::now());
+        assert!(page_allowed(&game_process).is_err());
     }
 
     // ── close_game gating (MQTT-37) ─────────────────────────────────────────
