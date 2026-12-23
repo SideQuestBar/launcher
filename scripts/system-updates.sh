@@ -22,6 +22,8 @@
 
 set -Eeuo pipefail
 export LC_ALL=C
+# For the packages' own scripts: a service has no HOME, and nobody to ask.
+export HOME=/root DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1
 
 HELPER=/usr/local/libexec/sidelauncher-system-updates
 UNIT_DIR=/etc/systemd/system
@@ -131,7 +133,12 @@ download_fedora() {
 # `--with-new-pkgs`: a new kernel is a new package. Nothing is ever removed.
 APT=(apt-get -y -o DPkg::Lock::Timeout=600 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold)
 
+# Finishes what a power cut interrupted: apt refuses to work before that.
+configure_debian() { dpkg --configure -a --force-confdef --force-confold; }
+
 download_debian() {
+  # `check` waits for another package manager to finish, which dpkg doesn't.
+  "${APT[@]}" check 2>/dev/null || configure_debian
   "${APT[@]}" update
   PACKAGES=$("${APT[@]}" -s upgrade --with-new-pkgs | sed -n '/^Inst /p' | wc -l)
   (( PACKAGES )) || return 0
@@ -208,7 +215,7 @@ offline_arch() {
 offline_fedora() { dnf -y --cacheonly upgrade; }
 
 offline_debian() {
-  dpkg --configure -a --force-confdef --force-confold
+  configure_debian
   "${APT[@]}" --no-download upgrade --with-new-pkgs
   apt-get -y autoclean || true
 }
@@ -259,7 +266,6 @@ cmd_offline() {
   touch "$STATE_DIR/.offline-started"
   exec >>"$LOG" 2>&1 </dev/null
   trap offline_done EXIT
-  export HOME=/root DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1
   plymouth change-mode --updates || true
   say "Installing system updates. Do not turn the machine off."
   "offline_$(family)"

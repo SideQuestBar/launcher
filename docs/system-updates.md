@@ -66,7 +66,7 @@ The launcher runs as the kiosk user and has no privileges. `system-updates.sh in
 The services take no arguments: the most somebody who got into the launcher can do with them is install the distribution's own updates.
 
 - **pacman** works on a copy of its databases (`/var/lib/sidelauncher/pacman-db`), so a download that is never installed doesn't turn the next `pacman -S` into a partial upgrade. Keyring packages are updated first, during the download. Questions are answered with their default, so a conflict stops the update instead of removing a package.
-- **apt** runs `upgrade --with-new-pkgs`: new kernels are installed, nothing is removed. Changed configuration files are kept.
+- **apt** runs `upgrade --with-new-pkgs`: new kernels are installed, nothing is removed. Changed configuration files are kept. An installation that a power cut interrupted is finished before the next download.
 - **dnf** runs `upgrade`.
 
 On the launcher's side, `src-tauri/src/system_updates/` holds the schedule (`mod.rs`) and the unprivileged check (`check.rs`), which keeps its metadata in `<appdata>/cache/system-updates/`. The last check and the last result are in `<appdata>/system-updates.json`.
