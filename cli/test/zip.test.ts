@@ -106,15 +106,24 @@ describe('zip', () => {
     expect(fs.readlinkSync(path.join(dest, 'g/bin/alias'))).toBe('game');
   });
 
-  posixOnly('refuses symlinks that escape the package', async () => {
-    const src = path.join(root, 'src');
-    touch(src, 'manifest.yaml');
-    fs.symlinkSync('../../etc/passwd', path.join(src, 'evil'));
-    const out = path.join(root, 'out.zip');
-    await writeZip(src, out, { prefix: 'g' });
-    await expect(extractZip(out, path.join(root, 'dest'))).rejects.toThrow(/points outside/);
+  it('refuses symlinks that escape the package', async () => {
+    const zip = craft(file('g/manifest.yaml'), link('g/evil', '../../etc/passwd'));
+    await expect(extractZip(zip, path.join(root, 'dest'))).rejects.toThrow(/points outside/);
     expect(fs.existsSync(path.join(root, 'dest', 'g', 'manifest.yaml'))).toBe(false);
   });
+
+  posixOnly.each(['/usr/bin/python3', '../../src/bin/game', 'python3'])(
+    "doesn't pack a symlink nobody can install: %s",
+    async (target) => {
+      const src = path.join(root, 'src');
+      touch(src, 'bin/game');
+      fs.symlinkSync(target, path.join(src, 'bin/python3'));
+      await expect(writeZip(src, path.join(root, 'out.zip'), { prefix: 'g' })).rejects.toThrow(
+        `refusing symlink 'bin/python3' -> '${target}'`,
+      );
+      expect(fs.readdirSync(root)).toEqual(['src']);
+    },
+  );
 
   it('refuses a symlink that leaves the package through another symlink', async () => {
     // `g/d/up` is the folder `g`, so `g/d/up/../..` is the one above `dest`,

@@ -97,8 +97,10 @@ Validates the folder, then writes `<id>.zip` with everything under a
 single top-level `<id>/` folder - the layout the launcher operators expect.
 Archiver junk (`.DS_Store`, `Thumbs.db`, `__MACOSX`) and `.git` are left
 out; Unix permission bits and symlinks are kept, so pack on Linux or macOS
-when your game needs an executable bit. `--out <file>` renames the zip,
-`--store` skips compression for already-compressed data.
+when your game needs an executable bit. A symlink that leads out of the
+package is refused, as `check` and `install` refuse a zip with one: put the
+file itself in its place. `--out <file>` renames the zip, `--store` skips
+compression for already-compressed data.
 
 ### `install`
 

@@ -224,13 +224,20 @@ function walk(root: string, include: PackOptions['include']): Walked[] {
   return out;
 }
 
-/** Zips `root` into `outPath`, keeping Unix modes and symlinks. */
+/**
+ * Zips `root` into `outPath`, keeping Unix modes and symlinks. Refuses the
+ * symlinks `extractZip` would refuse: nobody could install the zip.
+ */
 export async function writeZip(
   root: string,
   outPath: string,
   options: PackOptions,
 ): Promise<number> {
   const items = walk(root, options.include);
+  const links = new Map<string, string>();
+  for (const { rel, full, kind } of items)
+    if (kind === 'link') links.set(rel, fs.readlinkSync(full).split(path.sep).join('/'));
+  for (const link of links.keys()) checkSymlink(links, link);
   const prefix = options.prefix ? `${options.prefix.replace(/\/+$/, '')}/` : '';
   const method = options.store ? 'store' : 'deflate';
 
@@ -240,7 +247,7 @@ export async function writeZip(
       const meta = { mode: item.stat.mode & 0o777, modified: item.stat.mtime };
       if (item.kind === 'dir') yield ZipEntry.createSync(`${name}/`, new Uint8Array(0), meta);
       else if (item.kind === 'link')
-        yield ZipEntry.createSymlink(name, fs.readlinkSync(item.full).replace(/\\/g, '/'), meta);
+        yield ZipEntry.createSymlink(name, links.get(item.rel) ?? '', meta);
       else yield ZipEntry.createStream(name, Bun.file(item.full).stream(), { ...meta, method });
     }
   }
