@@ -156,16 +156,13 @@ fn end_session_state(handles: &SessionHandles) -> (String, u64) {
         handles.playtime.add(&gid, unbilled);
     }
     *credited = 0;
-    drop(credited);
-
-    *lock_or_recover(&handles.running) = false;
     (gid, elapsed_secs)
 }
 
 /// Takes the launch of the session that is ending; returns it when the game
 /// was closed to be started again, holding off other launches from here on.
-/// Call before [`end_session_state`]: once the game no longer counts as
-/// running, only `restarting` keeps them out.
+/// Call while the game still counts as running: after that, only `restarting`
+/// keeps them out.
 fn take_restart(handles: &SessionHandles) -> Option<LaunchRequest> {
     let mut launch = lock_or_recover(&handles.launch);
     let launch = launch.take().filter(|l| l.restart)?;
@@ -215,8 +212,24 @@ fn after_session(
     crate::launch::restart(app_handle, shared, &request);
 }
 
-/// Shared cleanup tail for every watcher thread: resets the session state (see
-/// [`end_session_state`]), flips the launcher back to Menu, and emits
+/// Resets the session state and has `put_away` take care of what belongs to
+/// the session (its record, saves and memory cards), given the game, its
+/// seconds and whether it is being restarted. The game counts as running until
+/// that is done: a launch in between would have its cards and files swapped
+/// under it.
+fn end_session(
+    handles: &SessionHandles,
+    put_away: impl FnOnce(&str, u64, bool),
+) -> (String, u64, Option<LaunchRequest>) {
+    let restart = take_restart(handles);
+    let (gid, elapsed_secs) = end_session_state(handles);
+    put_away(&gid, elapsed_secs, restart.is_some());
+    *lock_or_recover(&handles.running) = false;
+    (gid, elapsed_secs, restart)
+}
+
+/// Shared cleanup tail for every watcher thread: ends the session (see
+/// [`end_session`]), flips the launcher back to Menu, and emits
 /// `game_stopped`. Returns the game id and elapsed seconds so each watcher can
 /// add its own context to the exit log line, and the launch to repeat when the
 /// game is being restarted (for [`after_session`]). The three watcher tails had
@@ -233,23 +246,24 @@ fn finish_session(
     exit: GameExit,
     output: &OutputTail,
 ) -> (String, u64, Option<LaunchRequest>) {
-    let restart = take_restart(handles);
-    let (gid, elapsed_secs) = end_session_state(handles);
-    let exit = GameExit {
-        duration_secs: elapsed_secs,
-        ..exit
-    };
-    crate::remote::on_game_exit(app_handle, &gid, &exit, || {
-        // The output readers can be a few lines behind the exit, and those
-        // last lines are the ones that say why.
-        std::thread::sleep(std::time::Duration::from_millis(100));
-        output.lines()
+    let exit_code = exit.exit_code;
+    let (gid, elapsed_secs, restart) = end_session(handles, |gid, duration_secs, restarting| {
+        let exit = GameExit {
+            duration_secs,
+            ..exit
+        };
+        crate::remote::on_game_exit(app_handle, gid, &exit, || {
+            // The output readers can be a few lines behind the exit, and those
+            // last lines are the ones that say why.
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            output.lines()
+        });
+        // Remote management's session log uses the same clock as playtime. A
+        // local append only - never waits on the network.
+        crate::remote::on_session_end(app_handle, gid, duration_secs, restarting);
+        // After the remote hook, which reads a player's cards for upload.
+        crate::memory_cards::on_session_end(app_handle, gid);
     });
-    // Remote management's session log uses the same clock as playtime. A
-    // local append only - never waits on the network.
-    crate::remote::on_session_end(app_handle, &gid, elapsed_secs, restart.is_some());
-    // After the remote hook, which reads a player's cards for upload.
-    crate::memory_cards::on_session_end(app_handle, &gid);
 
     match &restart {
         Some(_) => shared.set_status_and_game(LauncherStatus::Launching, Some(gid.clone())),
@@ -259,7 +273,7 @@ fn finish_session(
         "game_stopped",
         GameStoppedPayload {
             game_id: gid.clone(),
-            exit_code: exit.exit_code,
+            exit_code,
             restarting: restart.is_some(),
         },
     );
@@ -1460,11 +1474,29 @@ mod tests {
         end_session_state(&handles);
 
         assert!(!*lock_or_recover(&handles.paused));
-        assert!(!*lock_or_recover(&handles.running));
         assert!(lock_or_recover(&handles.watched).is_none());
         assert!(lock_or_recover(&handles.process_group).is_none());
         assert!(lock_or_recover(&handles.game_tag).is_none());
         assert!(lock_or_recover(&handles.game_id).is_none());
+    }
+
+    // A launch in between got its memory cards and save files swapped under it.
+    #[test]
+    fn a_game_counts_as_running_until_its_saves_are_put_away() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let handles = test_handles(&dir);
+        *lock_or_recover(&handles.launch) = Some(session_launch(true));
+        let running = || *lock_or_recover(&handles.running);
+
+        let mut meanwhile = None;
+        let (gid, _, restart) = end_session(&handles, |gid, _, restarting| {
+            assert_eq!((gid, restarting), ("celeste", true));
+            meanwhile = Some(running());
+        });
+        assert_eq!(meanwhile, Some(true));
+        assert!(!running());
+        assert_eq!(gid, "celeste");
+        assert!(restart.is_some());
     }
 
     #[test]
