@@ -281,7 +281,7 @@ player is asked to confirm first, with *Cancel* pre-selected.
   a `preset`, `memoryCards` or `save: new` start is fresh again, a player's own save continues from
   what the game last saved.
 - All tries together are one session: in the menu's *This session* and in the statistics of the
-  SideQuest platform.
+  SideQuest platform, which also show how often the game was restarted and after how long.
 - Any value but `true` or `false` is ignored with a warning.
 
 ### `type: executable` - a native Linux binary or script

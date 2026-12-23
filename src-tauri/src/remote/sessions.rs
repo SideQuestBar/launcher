@@ -15,7 +15,8 @@
 //! three fields always agree.
 //!
 //! A game restarted from the in-game menu stays one session: its tries add up
-//! ([`SessionTracker::carry_over`]), the seconds between them don't count.
+//! ([`SessionTracker::carry_over`]), the seconds between them don't count. The
+//! record lists how long each one lasted (`tries`).
 
 use super::outbox::{JsonlOutbox, OutboxRecord};
 use crate::util::lock_or_recover;
@@ -42,6 +43,11 @@ pub struct SessionRecord {
     /// Absent from lines written before players existed.
     #[serde(default)]
     pub session_id: Option<String>,
+    /// Seconds of every try, in the order they were played; together
+    /// `duration_secs`. One entry when the game was never restarted. Absent
+    /// from lines written before games could be.
+    #[serde(default)]
+    pub tries: Vec<u64>,
 }
 
 #[derive(Debug, Clone)]
@@ -51,8 +57,8 @@ struct Pending {
     controllers_at_start: u32,
     controllers_max: u32,
     session_id: Option<String>,
-    /// Seconds played before the game was last restarted.
-    played_secs: u64,
+    /// Seconds of each try that ended with a restart.
+    tries: Vec<u64>,
 }
 
 /// The session in progress, if any. One at a time - the launcher only ever
@@ -95,7 +101,7 @@ impl SessionTracker {
             controllers_at_start: controllers,
             controllers_max: controllers,
             session_id,
-            played_secs: 0,
+            tries: Vec::new(),
         });
     }
 
@@ -106,7 +112,7 @@ impl SessionTracker {
             .as_mut()
             .filter(|p| p.game_id == game_id)
         {
-            p.played_secs = p.played_secs.saturating_add(duration_secs);
+            p.tries.push(duration_secs);
         }
     }
 
@@ -136,7 +142,12 @@ impl SessionTracker {
         ended_at: chrono::DateTime<chrono::Utc>,
     ) -> Option<SessionRecord> {
         let pending = lock_or_recover(&self.current).take()?;
-        let duration_secs = duration_secs.saturating_add(pending.played_secs);
+        let mut tries = pending.tries;
+        // Zero: the restarted game never came up, or was gone at once.
+        if duration_secs > 0 {
+            tries.push(duration_secs);
+        }
+        let duration_secs = tries.iter().fold(0, |sum: u64, t| sum.saturating_add(*t));
         if pending.game_id != game_id || duration_secs == 0 || game_id.is_empty() {
             return None;
         }
@@ -156,6 +167,7 @@ impl SessionTracker {
             controllers_max: pending.controllers_max,
             revision: lock_or_recover(&self.revision).clone(),
             session_id: pending.session_id,
+            tries,
         })
     }
 }
@@ -186,6 +198,7 @@ mod tests {
             controllers_max: 3,
             revision: Some("r1".into()),
             session_id: None,
+            tries: vec![1450],
         }
     }
 
@@ -248,6 +261,7 @@ mod tests {
             "controllersMax",
             "revision",
             "sessionId",
+            "tries",
         ] {
             assert!(v.get(key).is_some(), "missing {key}");
         }
@@ -273,6 +287,7 @@ mod tests {
         let pending = ob.pending(10).unwrap();
         assert_eq!(pending.len(), 2);
         assert_eq!(pending[0].session_id, None);
+        assert!(pending[0].tries.is_empty());
         assert_eq!(pending[1].session_id.as_deref(), Some("0b5d"));
     }
 
@@ -291,6 +306,7 @@ mod tests {
         assert_eq!(r.launch_option, 2);
         assert_eq!(r.controllers_at_start, 2);
         assert_eq!(r.controllers_max, 4);
+        assert_eq!(r.tries, [1450]);
         assert_eq!(r.started_at, "2026-10-23T19:00:00.000Z");
         assert_eq!(r.ended_at, "2026-10-23T19:24:10.000Z");
         assert_eq!(r.revision.as_deref(), Some("rev"));
@@ -313,6 +329,7 @@ mod tests {
             .with_timezone(&chrono::Utc);
         let r = t.finish("celeste", 10, end).unwrap();
         assert_eq!((r.duration_secs, r.launch_option), (70, 2));
+        assert_eq!(r.tries, [40, 20, 10]);
         assert_eq!((r.controllers_at_start, r.controllers_max), (1, 2));
         assert_eq!(r.started_at, "2026-10-23T19:23:00.000Z");
         assert_eq!(r.session_id.as_deref(), Some("player-session"));
@@ -321,6 +338,7 @@ mod tests {
         t.carry_over("celeste", 5);
         let r = t.finish("celeste", 0, end).unwrap();
         assert_eq!(r.duration_secs, 5, "it never came back up");
+        assert_eq!(r.tries, [5], "so that was no restart");
 
         t.carry_over("celeste", 5);
         assert!(

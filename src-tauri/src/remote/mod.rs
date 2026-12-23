@@ -70,6 +70,8 @@ const MAX_GAME_ID_CHARS: usize = 255;
 const MAX_CONTROLLERS: u32 = 64;
 const MAX_DURATION_SECS: u64 = 7 * 24 * 3600;
 const MAX_LAUNCH_OPTION: u32 = 1000;
+/// Tries listed per session; the restarts after that aren't counted.
+const MAX_TRIES: usize = 1000;
 
 const RETRY_MIN: Duration = Duration::from_secs(30);
 const RETRY_MAX: Duration = Duration::from_secs(30 * 60);
@@ -359,6 +361,10 @@ fn clamp_session(mut r: SessionRecord) -> SessionRecord {
     r.controllers_max = r.controllers_max.min(MAX_CONTROLLERS);
     r.duration_secs = r.duration_secs.min(MAX_DURATION_SECS);
     r.launch_option = r.launch_option.clamp(1, MAX_LAUNCH_OPTION);
+    r.tries.truncate(MAX_TRIES);
+    for secs in &mut r.tries {
+        *secs = (*secs).min(MAX_DURATION_SECS);
+    }
     r
 }
 
@@ -1701,7 +1707,9 @@ mod tests {
             controllers_max: 200,
             revision: None,
             session_id: None,
+            tries: vec![u64::MAX; MAX_TRIES + 1],
         });
+        assert_eq!(r.tries, vec![MAX_DURATION_SECS; MAX_TRIES]);
         assert_eq!(r.launch_option, MAX_LAUNCH_OPTION);
         assert_eq!(r.duration_secs, MAX_DURATION_SECS);
         assert_eq!(r.controllers_at_start, MAX_CONTROLLERS);

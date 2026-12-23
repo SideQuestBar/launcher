@@ -163,8 +163,8 @@ From the end of the first session to the end of the second launch `restarting` i
 launches are refused and packages don't change on disk. Closing the game for good (`stop()`, e.g.
 MQTT `close_game`) before it has ended calls the restart off.
 
-All tries are one session: `SessionTracker::carry_over` adds up their play time for the record the
-platform gets when the game is closed for good (or doesn't come back), `usePlaytime` does it for
+All tries are one session: `SessionTracker::carry_over` collects their play times for the record
+(`durationSecs` is their sum, `tries` lists them) the platform gets when the game is closed for good (or doesn't come back), `usePlaytime` does it for
 the in-game menu.
 
 ### Controller input

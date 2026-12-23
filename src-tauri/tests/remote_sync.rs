@@ -349,6 +349,7 @@ fn status_and_sessions_are_uploaded() {
         controllers_max: 3,
         revision: None,
         session_id: None,
+        tries: vec![1000, 450],
     };
     assert_eq!(
         client.post_sessions(&[session.clone(), session]).unwrap(),
@@ -364,6 +365,7 @@ fn status_and_sessions_are_uploaded() {
     let body: serde_json::Value = serde_json::from_slice(&st.requests[1].body).unwrap();
     assert_eq!(body["sessions"][0]["gameId"], "celeste");
     assert_eq!(body["sessions"][0]["durationSecs"], 1450);
+    assert_eq!(body["sessions"][0]["tries"], serde_json::json!([1000, 450]));
 }
 
 // INT-REMOTE-03: a revoked token surfaces as a 401 error without the token.
