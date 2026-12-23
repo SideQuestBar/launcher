@@ -28,6 +28,15 @@ export interface LaunchTile {
 }
 
 /**
+ * Whether `games` still has the launch options of `game`. A launch that waits,
+ * for its countdown or for a sign-in, only has the number of its option.
+ */
+export function hasSameLaunchOptions(games: Game[], game: Game): boolean {
+  const now = games.find((g) => g.id === game.id);
+  return JSON.stringify(now?.launchOptions) === JSON.stringify(game.launchOptions);
+}
+
+/**
  * The picker's tiles: one per launch option, except that a personal-save
  * option becomes one tile per slot for a signed-in player, in front of the
  * others. It is hidden from guests, unless the game would have nothing else

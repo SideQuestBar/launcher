@@ -2,7 +2,7 @@
 import { createContext, createMemo, type JSX, useContext } from 'solid-js';
 import { createStore, produce, type SetStoreFunction } from 'solid-js/store';
 import { applyLanguage, t } from '../i18n';
-import { type LaunchTile, launchTiles } from '../lib/launchTiles';
+import { hasSameLaunchOptions, type LaunchTile, launchTiles } from '../lib/launchTiles';
 import {
   type Category,
   DEFAULT_PLAYER_STATE,
@@ -472,10 +472,12 @@ export function LauncherStoreProvider(props: { children: JSX.Element }) {
     reloadData(games, categories) {
       const keptGameId = currentGame()?.id;
       const keptTiles = currentLaunchTiles().length;
+      const waiting = state.games.find((g) => g.id === state.signInToLaunch?.gameId);
       baseCategories = loadedCategories(games, categories);
       setState(
         produce((s) => {
           s.games = games;
+          if (waiting && !hasSameLaunchOptions(games, waiting)) s.signInToLaunch = null;
           applyFavorites(s);
           if (s.lockedCategoryId && !s.categories.some((c) => c.id === s.lockedCategoryId)) {
             s.lockedCategoryId = null;

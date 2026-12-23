@@ -51,6 +51,7 @@ import {
   dispatchAction,
   startSignInLaunch,
 } from './lib/dispatchAction';
+import { hasSameLaunchOptions } from './lib/launchTiles';
 import { createLibraryReloader } from './lib/libraryReload';
 import { log, logError } from './lib/log';
 import { renderMarkdown } from './lib/markdown';
@@ -375,7 +376,13 @@ function LauncherApp() {
           invoke<Category[]>('get_categories'),
         ]);
         const games = rawGames.map((g) => resolveGameAssetUrls(g));
+        const cancelOutdatedLaunch = () => {
+          const game = state.launchingGame;
+          if (game && !hasSameLaunchOptions(games, game)) cancelPreLaunch();
+        };
+        cancelOutdatedLaunch();
         await preloadImages(games);
+        cancelOutdatedLaunch();
         // The first load failed: this one takes its place.
         if (state.view === 'loading') {
           actions.setData(games, categories);

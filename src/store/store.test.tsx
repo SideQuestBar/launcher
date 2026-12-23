@@ -710,6 +710,22 @@ describe('LauncherStore reloadData', () => {
     expect(state.launchPickerOpen).toBe(false);
   });
 
+  it('forgets a launch waiting for a sign-in when its option may be another one now', () => {
+    const [state, actions] = mountStore();
+    const two = [launchOption(), launchOption()];
+    const launch = { gameId: 'a', optionIndex: 1, slot: null, guest: true };
+    actions.setData([makeGame({ id: 'a', launchOptions: two })], []);
+    actions.askSignInToLaunch(launch);
+
+    actions.reloadData([makeGame({ id: 'a', launchOptions: [...two] }), makeGame({ id: 'b' })], []);
+    expect(state.signInToLaunch).toEqual(launch);
+
+    actions.reloadData([makeGame({ id: 'a', launchOptions: [launchOption(), ...two] })], []);
+    expect(state.signInToLaunch).toBeNull();
+    // The sign-in goes on.
+    expect(state.view).toBe('account');
+  });
+
   it('shows the other games while the only game allowed is gone', () => {
     const [state, actions] = mountStore();
     const [a, b, c] = ['a', 'b', 'c'].map((id) => makeGame({ id }));

@@ -18,7 +18,13 @@ import App, { preloadImages } from './App';
 import { t } from './i18n';
 import { logError } from './lib/log';
 import type { LauncherActions, LauncherState } from './store';
-import { type Category, type ControllerInputPayload, DEFAULT_UI_CONFIG, type Game } from './types';
+import {
+  type Category,
+  type ControllerInputPayload,
+  DEFAULT_UI_CONFIG,
+  type Game,
+  type LaunchOption,
+} from './types';
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
 vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn() }));
@@ -431,6 +437,74 @@ describe('per-game help', () => {
       expect(getByAltText('Map')).toHaveAttribute('src', 'game-asset://games/celeste/help/map.png'),
     );
     expect(getByAltText('Other')).not.toHaveAttribute('src');
+  });
+});
+
+describe('a library change during the launch countdown', () => {
+  const [single] = games;
+  const options = ['versus', 'coop'].map((label) => ({ ...single.launchOptions[0], label }));
+  const story = { ...options[0], label: 'story' };
+  /** `celeste` with these launch options, or without it. */
+  const library = (launchOptions: LaunchOption[] | null) => [
+    ...(launchOptions ? [{ ...single, launchOptions }] : []),
+    ...games.slice(1),
+  ];
+
+  /** Boot, then have the library change to `changed` with pictures that take `images` to load. */
+  async function change(changed: Game[], images: Promise<void>, during: () => void = () => {}) {
+    let current = library(options);
+    const answer = vi.mocked(invoke).getMockImplementation();
+    vi.mocked(invoke).mockImplementation(async (cmd, args) =>
+      cmd === 'get_games' ? current : answer?.(cmd, args),
+    );
+    await boot();
+    appActions().setUiConfig({ ...DEFAULT_UI_CONFIG, launchDelaySecs: 60 });
+    vi.stubGlobal(
+      'Image',
+      class {
+        onload: (() => void) | null = null;
+        set src(_url: string) {
+          void images.then(() => this.onload?.());
+        }
+      },
+    );
+    current = changed;
+    during();
+    vi.mocked(invoke).mockClear();
+    handlers.get('library_changed')?.({ payload: null });
+    await waitFor(() => expect(vi.mocked(invoke)).toHaveBeenCalledWith('get_categories'));
+  }
+  const countDown = () => appActions().setLaunchingGame(appState().games[0], 1);
+
+  it.each([
+    ['an option was put before it', library([story, ...options])],
+    ['the game is gone', library(null)],
+  ])('cancels it before the new pictures are there: %s', async (_, changed) => {
+    await change(changed, new Promise(() => {}), countDown);
+    await waitFor(() => expect(appState().launchingGame).toBeNull());
+    expect(vi.mocked(invoke)).toHaveBeenCalledWith('cancel_pre_launching');
+  });
+
+  it('cancels one that began while the new pictures were loading', async () => {
+    let loaded = () => {};
+    const images = new Promise<void>((resolve) => {
+      loaded = resolve;
+    });
+    await change(library([story, ...options]), images);
+    countDown();
+    loaded();
+    await waitFor(() => expect(appState().games[0].launchOptions).toHaveLength(3));
+    expect(appState().launchingGame).toBeNull();
+    expect(vi.mocked(invoke)).toHaveBeenCalledWith('cancel_pre_launching');
+  });
+
+  it('leaves it alone when the launch options stay as they were', async () => {
+    const [celeste, ...others] = library(options);
+    const changed = [{ ...celeste, title: 'Celeste 2' }, ...others];
+    await change(changed, Promise.resolve(), countDown);
+    await waitFor(() => expect(appState().games[0].title).toBe('Celeste 2'));
+    expect(appState().launchingGame?.id).toBe('celeste');
+    expect(vi.mocked(invoke)).not.toHaveBeenCalledWith('cancel_pre_launching');
   });
 });
 

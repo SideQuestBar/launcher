@@ -111,7 +111,9 @@ listeners          frontend `library_changed`, MQTT discovery republished,
                    remote status report + players' personal games
   ↓
 App.tsx            get_games / get_categories, preload the new artwork,
-                   reloadData() - the selected tab, game and picker stay
+                   reloadData() - the selected tab, game and picker stay.
+                   A launch countdown is cancelled if the launch options
+                   of its game changed: a launch goes by their numbers
 ```
 
 Asset URLs carry `?v=<size>-<mtime>` (`games.rs::asset_url`), so an image
