@@ -112,6 +112,21 @@ export default function EasterEggOverlay() {
     invoke('set_vibration_suppressed', { suppressed: true }).catch((err) =>
       logError('set_vibration_suppressed(true) failed', err),
     );
+    onCleanup(() => {
+      invoke('set_vibration_suppressed', { suppressed: false }).catch((err) =>
+        logError('set_vibration_suppressed(false) failed', err),
+      );
+    });
+
+    // Throws where there is no WebGL, for example with `ui.softwareRendering`:
+    // the stage stays empty then, and B still leaves it.
+    let renderer: THREE.WebGLRenderer;
+    try {
+      renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false });
+    } catch (err) {
+      logError('EasterEggOverlay: cannot draw in 3D', err);
+      return;
+    }
 
     const scene = new THREE.Scene();
     scene.background = new THREE.Color(0x000000);
@@ -124,7 +139,6 @@ export default function EasterEggOverlay() {
     );
     camera.position.set(0, 0, CAMERA_DISTANCE);
 
-    const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false });
     renderer.setPixelRatio(window.devicePixelRatio);
     renderer.setSize(container.clientWidth, container.clientHeight);
     container.appendChild(renderer.domElement);
@@ -250,9 +264,6 @@ export default function EasterEggOverlay() {
       if (renderer.domElement.parentNode) {
         renderer.domElement.parentNode.removeChild(renderer.domElement);
       }
-      invoke('set_vibration_suppressed', { suppressed: false }).catch((err) =>
-        logError('set_vibration_suppressed(false) failed', err),
-      );
     });
   });
 

@@ -15,6 +15,8 @@ vi.mock('../lib/log', () => ({
   logError: vi.fn(),
 }));
 
+const { webgl } = vi.hoisted(() => ({ webgl: { missing: false } }));
+
 // Minimal Three.js doubles - just enough surface for the mount path to run
 // without a real WebGL context.
 vi.mock('three', () => {
@@ -53,6 +55,9 @@ vi.mock('three', () => {
     },
     WebGLRenderer: class {
       domElement = document.createElement('canvas');
+      constructor() {
+        if (webgl.missing) throw new Error('Error creating WebGL context.');
+      }
       setPixelRatio() {}
       setSize() {}
       render() {}
@@ -126,6 +131,19 @@ describe('EasterEggOverlay', () => {
     vi.mocked(invoke).mockClear();
     unmount();
     expect(invoke).toHaveBeenCalledWith('set_vibration_suppressed', { suppressed: false });
+  });
+
+  it('restores it where nothing can be drawn in 3D, too', () => {
+    webgl.missing = true;
+    try {
+      const { container, unmount } = render(() => <EasterEggOverlay />);
+      expect(container.querySelector('div > div')).not.toBeNull();
+      expect(container.querySelector('canvas')).toBeNull();
+      unmount();
+      expect(invoke).toHaveBeenLastCalledWith('set_vibration_suppressed', { suppressed: false });
+    } finally {
+      webgl.missing = false;
+    }
   });
 
   it('disposes geometry, material AND every texture the material references', () => {
