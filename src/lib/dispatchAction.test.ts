@@ -13,8 +13,8 @@
 // coverage (INPUT-70) lives in `App.test.tsx`, against the code that
 // actually runs.
 
-import { describe, expect, it, vi } from 'vitest';
-import type { LauncherActions, LauncherState } from '../store';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { type LauncherActions, type LauncherState, PREVIEW_CATEGORY_ID } from '../store';
 import {
   DEFAULT_PLAYER_STATE,
   DEFAULT_UI_CONFIG,
@@ -24,8 +24,15 @@ import {
   type PlayingSubView,
   type UiConfig,
 } from '../types';
-import { type DispatchContext, dispatchAction } from './dispatchAction';
+import {
+  type DispatchContext,
+  dispatchAction,
+  startSignInLaunch,
+  switchCategory,
+} from './dispatchAction';
 import { subscribe } from './eventBus';
+import { signInFunnel } from './signInFunnel';
+import { configureUsage, flushUsage } from './usage';
 
 const makeUiConfig = (): UiConfig => ({ ...DEFAULT_UI_CONFIG });
 
@@ -1016,5 +1023,56 @@ describe('player buttons', () => {
       dispatchAction('x', 'pad', plain.ctx);
       expect(plain.startLaunchOrCountdown).not.toHaveBeenCalled();
     });
+  });
+});
+
+describe('usage counters', () => {
+  let counted: string[];
+  beforeEach(() => {
+    counted = [];
+    configureUsage((counts) => {
+      for (const c of counts) counted.push(c.dim ? `${c.kind}:${c.dim}` : c.kind);
+    });
+  });
+  afterEach(() => configureUsage(null));
+
+  it('counts a category switch that happened, by its id, but never the Preview tab', () => {
+    const state = makeState();
+    switchCategory(state, () => {
+      state.selectedCategoryId = 'retro';
+    });
+    // Locked to its category: the bumper changes nothing.
+    switchCategory(state, () => {});
+    switchCategory(state, () => {
+      state.selectedCategoryId = PREVIEW_CATEGORY_ID;
+    });
+    flushUsage();
+    expect(counted).toEqual(['category_open:retro']);
+  });
+
+  it('counts the favourite button of a guest, and the in-game menu being opened', () => {
+    dispatchAction('rt', 'pad', makeCtx().ctx);
+    dispatchAction(
+      'home',
+      'pad',
+      makeCtx({ state: { gameRunning: true, runningGameId: 'celeste' } }).ctx,
+    );
+    flushUsage();
+    expect(counted).toEqual(['favorite:guest', 'ingame_menu:opened']);
+  });
+
+  it('counts playing as a guest instead of signing in as that, not as leaving', () => {
+    const { ctx } = makeCtx({
+      state: {
+        view: 'account',
+        signInToLaunch: { gameId: 'celeste', optionIndex: 0, slot: null, guest: true },
+      },
+    });
+    signInFunnel.opened(true);
+    startSignInLaunch(ctx);
+    // The panel closes right after.
+    signInFunnel.closed();
+    flushUsage();
+    expect(counted).toEqual(['signin:opened_for_launch', 'signin:guest']);
   });
 });

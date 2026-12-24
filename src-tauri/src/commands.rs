@@ -346,6 +346,29 @@ pub async fn easter_egg_found(app_handle: tauri::AppHandle) -> Result<(), Launch
     .await
 }
 
+/// What the frontend counted on its screens since it last said so
+/// (`src/lib/usage.ts`). `urgent`: written down before this returns, because
+/// the launcher is about to restart or shut down. Goes nowhere without remote
+/// management.
+#[tauri::command]
+pub async fn usage_count(
+    counts: Vec<crate::remote::usage::UsageCount>,
+    urgent: Option<bool>,
+    app_handle: tauri::AppHandle,
+) -> Result<(), LauncherError> {
+    let Some(usage) = crate::remote::usage(&app_handle) else {
+        return Ok(());
+    };
+    blocking(move || {
+        usage.add_all(&counts);
+        if urgent.unwrap_or(false) {
+            usage.save();
+        }
+        Ok(())
+    })
+    .await
+}
+
 #[tauri::command]
 pub async fn player_toggle_favorite(
     game_id: String,

@@ -2,6 +2,7 @@
 import { Star } from 'lucide-solid';
 import { createMemo, createSelector, For, Show } from 'solid-js';
 import { useCarouselWindow } from '../hooks/useCarouselWindow';
+import { switchCategory } from '../lib/dispatchAction';
 import { tileImageUrl } from '../lib/media';
 import { onlyGame, useLauncherStore } from '../store';
 import ControlHint from './ControlHint';
@@ -51,7 +52,7 @@ export default function GameCarousel() {
                     class={s.categoryTab}
                     classList={{ [s.active]: state.selectedCategoryId === cat.id }}
                     aria-pressed={state.selectedCategoryId === cat.id}
-                    onClick={() => actions.setSelectedCategory(cat.id)}
+                    onClick={() => switchCategory(state, () => actions.setSelectedCategory(cat.id))}
                   >
                     {cat.label}
                   </button>

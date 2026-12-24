@@ -17,6 +17,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App, { preloadImages } from './App';
 import { t } from './i18n';
 import { logError } from './lib/log';
+import { configureUsage, flushUsage } from './lib/usage';
 import type { LauncherActions, LauncherState } from './store';
 import {
   type Category,
@@ -757,5 +758,95 @@ describe('restarting a game from the in-game menu', () => {
   it('is not offered for any other launch option', async () => {
     const { queryByRole } = await start(false);
     expect(queryByRole('button', { name: t('playing.restartGame') })).toBeNull();
+  });
+});
+
+describe('usage counters', () => {
+  let counted: string[];
+  const flushed = async () => {
+    // The dialogs know how they were answered a moment after they close.
+    await Promise.resolve();
+    flushUsage();
+    return counted;
+  };
+  beforeEach(() => {
+    counted = [];
+    configureUsage((counts) => {
+      for (const c of counts) counted.push(c.dim ? `${c.kind}:${c.dim}` : c.kind);
+    });
+  });
+  afterEach(() => configureUsage(null));
+
+  it('counts a visit, the inputs it used, a category switch and a launch', async () => {
+    const base = vi.mocked(invoke).getMockImplementation();
+    vi.mocked(invoke).mockImplementation(async (cmd: string, args?: unknown) => {
+      if (cmd === 'get_ui_config') return { ...DEFAULT_UI_CONFIG, launchDelaySecs: 0 };
+      return base?.(cmd, args as never);
+    });
+    await boot();
+    expect(await flushed()).toEqual([]);
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight' }));
+    pad('rb');
+    expect(appActions().currentGame()?.id).toBe('hk');
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+    expect(invoke).toHaveBeenCalledWith('launch_game', { id: 'hk', option: 0, slot: null });
+    expect(await flushed()).toEqual([
+      'visit',
+      'input_used:keyboard',
+      'input_used:gamepad',
+      'category_open:rpg',
+      'game_view:hk',
+      'game_launch:hk',
+    ]);
+    // Nothing of it names anybody, and none of it reaches the backend's other commands.
+    expect(invoke).not.toHaveBeenCalledWith('usage_count', expect.anything());
+  });
+
+  it('counts a game that was only looked at, once it stayed selected for a while', async () => {
+    await boot();
+    vi.useFakeTimers();
+    try {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight' }));
+      vi.advanceTimersByTime(1000);
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft' }));
+      vi.advanceTimersByTime(5000);
+      vi.advanceTimersByTime(5000);
+      expect(await flushed()).toEqual(['visit', 'input_used:keyboard', 'game_view:celeste']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('counts how "Restart game?" and "Exit game?" were answered', async () => {
+    await boot();
+    vi.stubEnv('DEV', false);
+    await waitFor(() => expect(handlers.has('game_restart_failed')).toBe(true));
+    handlers.get('game_started')?.({ payload: { gameId: 'celeste', restartable: true } });
+    await waitFor(() => expect(appState().view).toBe('playing'));
+    pad('home');
+    await waitFor(() => expect(appState().ingameMenuActive).toBe(true));
+    // Restart game → Cancel, which is pre-selected.
+    pad('nav_down');
+    pad('a');
+    pad('a');
+    await Promise.resolve();
+    // Exit game → Close game.
+    pad('nav_up');
+    pad('nav_up');
+    pad('a');
+    pad('nav_left');
+    pad('a');
+    expect(await flushed()).toEqual([
+      'visit',
+      'input_used:gamepad',
+      'ingame_menu:opened',
+      'ingame_menu:restart',
+      'restart_dialog:shown',
+      'restart_dialog:cancelled',
+      'ingame_menu:exit',
+      'exit_dialog:shown',
+      'exit_dialog:confirmed',
+    ]);
   });
 });

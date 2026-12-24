@@ -16,11 +16,13 @@ import type { PlayingMenuItem } from '../components/PlayingView';
 import { dispatchPanelInput } from '../panelEvents';
 import { dispatchPlayingSubViewInput } from '../playingViewEvents';
 import { dispatchSettingsInput } from '../settingsEvents';
-import type { LauncherActions, LauncherState } from '../store';
+import { type LauncherActions, type LauncherState, PREVIEW_CATEGORY_ID } from '../store';
 import type { ControllerAction, Game, PlayerUiState, PlayingPhase, PlayingSubView } from '../types';
 import { dispatch } from './eventBus';
 import { type LaunchTile, launchTiles } from './launchTiles';
 import { log } from './log';
+import { signInFunnel } from './signInFunnel';
+import { countUsage } from './usage';
 
 /**
  * Where the action originated.
@@ -372,11 +374,11 @@ export function dispatchAction(
       // Keyboard's existing Tab behaviour navigates categories in any view
       // except settings; controller's lb/rb additionally excludes media.
       if (state.view !== 'settings' && (source === 'kb' || state.view !== 'media'))
-        actions.navigateCategory('prev');
+        switchCategory(state, () => actions.navigateCategory('prev'));
       break;
     case 'rb':
       if (state.view !== 'settings' && (source === 'kb' || state.view !== 'media'))
-        actions.navigateCategory('next');
+        switchCategory(state, () => actions.navigateCategory('next'));
       break;
     case 'a':
       if (state.view === 'settings') {
@@ -431,6 +433,7 @@ export function dispatchAction(
       if (state.view !== 'main') break;
       if (!state.player.info) {
         log.info('favourite: trigger ignored - nobody is signed in');
+        countUsage('favorite', 'guest');
         break;
       }
       {
@@ -444,6 +447,7 @@ export function dispatchAction(
       // event is emitted, so we only need to update frontend state here.
       // Only meaningful from the controller - keyboard never produces 'home'.
       if (state.gameRunning && !state.ingameMenuActive && ctx.playingPhase() !== 'exiting') {
+        countUsage('ingame_menu', 'opened');
         actions.setIngameMenuActive(true);
         ctx.setPlayingMenuIndex(0);
         ctx.setPlayingSubView(null);
@@ -493,12 +497,25 @@ export function startSignInLaunch(
 ): void {
   const { state, actions } = ctx;
   const pending = state.signInToLaunch;
+  // Before the panel closes, which would otherwise count as leaving it.
+  if (pending && !state.player.info) signInFunnel.guest();
   actions.setView('main');
   if (!pending) return;
   const game = state.games.find((g) => g.id === pending.gameId);
   if (!game) return;
   actions.closeLaunchPicker();
   ctx.startLaunchOrCountdown(game, pending.optionIndex, pending.slot);
+}
+
+/**
+ * A category switch somebody asked for, with its usage counter. The Preview
+ * tab is an admin's and isn't counted.
+ */
+export function switchCategory(state: LauncherState, change: () => void): void {
+  const before = state.selectedCategoryId;
+  change();
+  const now = state.selectedCategoryId;
+  if (now !== before && now !== PREVIEW_CATEGORY_ID) countUsage('category_open', now);
 }
 
 /** A game with several picker tiles goes through the picker. */

@@ -8,6 +8,7 @@ import {
   createMemo,
   createSignal,
   lazy,
+  on,
   onCleanup,
   onMount,
   Show,
@@ -57,6 +58,8 @@ import { log, logError } from './lib/log';
 import { renderMarkdown } from './lib/markdown';
 import { resolveGameAssetUrls, resolveUiConfigAssetUrls, tileImageUrl } from './lib/media';
 import { describeActivity } from './lib/uiActivity';
+import { addUsage, countGame, countUsage } from './lib/usage';
+import { createVisitTracker } from './lib/visits';
 import { isPanelScrolledToBottom } from './panelEvents';
 import { setSettingsInitialSubView } from './settingsEvents';
 import { LauncherStoreProvider, slideshowGames, useLauncherStore } from './store';
@@ -109,6 +112,9 @@ const PRELOAD_TIMEOUT_MS = 10_000;
  * crashed or hung web process otherwise leaves a frozen picture forever.
  */
 const HEARTBEAT_MS = 5_000;
+
+/** A game selected for this long was looked at (the `game_view` counter). */
+const GAME_VIEW_MS = 3_000;
 
 export function preloadImages(games: Game[], timeoutMs = PRELOAD_TIMEOUT_MS): Promise<unknown> {
   // Tiles show a scaled copy of the cover and of the launch-option images
@@ -212,6 +218,122 @@ function LauncherApp() {
   let closeTimeout: ReturnType<typeof setTimeout> | null = null;
 
   const currentGame = actions.currentGame;
+
+  // ---- Usage counters (lib/usage.ts): how often, never who ----------------
+  // Whether somebody is at the station, as far as its inputs tell.
+  const [visiting, setVisiting] = createSignal(false);
+  const visits = createVisitTracker({
+    visit: () => countUsage('visit'),
+    visitEnd: (outcome) => countUsage('visit_end', outcome),
+    inputUsed: (kind) => countUsage('input_used', kind),
+    browsed: (seconds) => addUsage('browse_seconds', seconds),
+  });
+  const inputSeen = (kind: 'gamepad' | 'keyboard' | 'pointer') => {
+    visits.input(kind, performance.now());
+    if (!visiting()) setVisiting(true);
+  };
+  createEffect(() => {
+    if (!state.idleActive) return;
+    untrack(() => visits.slideshowStarted(lastInputAt()));
+    setVisiting(false);
+  });
+  createEffect(
+    on(
+      () => state.gameRunning,
+      (running, was) => {
+        if (running) visits.gameStarted(performance.now());
+        else if (was) visits.gameEnded(performance.now());
+      },
+    ),
+  );
+  // A game counts as looked at once per stay on it: after a few seconds, or
+  // sooner when somebody does something with it.
+  let viewedGameId: string | null = null;
+  const gameViewed = (game: Game | null | undefined) => {
+    if (!game || viewedGameId === game.id) return;
+    viewedGameId = game.id;
+    countGame('game_view', game);
+  };
+  const currentGameId = createMemo(() => currentGame()?.id);
+  createEffect(() => {
+    const id = currentGameId();
+    const browsing =
+      visiting() &&
+      state.view === 'main' &&
+      !state.gameRunning &&
+      !state.launching &&
+      !state.idleActive &&
+      !state.locked;
+    viewedGameId = null;
+    if (!id || !browsing) return;
+    const timer = setTimeout(() => gameViewed(untrack(currentGame)), GAME_VIEW_MS);
+    onCleanup(() => clearTimeout(timer));
+  });
+  createEffect(
+    on(
+      () => state.view === 'media',
+      (open) => {
+        if (!open) return;
+        const game = untrack(currentGame);
+        gameViewed(game);
+        countGame('game_media', game ?? null);
+      },
+      { defer: true },
+    ),
+  );
+  createEffect(
+    on(
+      () => state.launchPickerOpen,
+      (open) => {
+        if (!open) return;
+        const game = untrack(currentGame);
+        gameViewed(game);
+        countGame('game_options', game ?? null);
+      },
+      { defer: true },
+    ),
+  );
+  // "Exit game?" / "Restart game?": how it was answered is known a moment
+  // after it closes, whichever of the two happens first in the code.
+  let closeConfirmed = false;
+  createEffect(
+    on(
+      closeConfirmActive,
+      (open, was) => {
+        if (open || !was) return;
+        const dialog = untrack(closeConfirmKind) === 'restart' ? 'restart_dialog' : 'exit_dialog';
+        queueMicrotask(() => {
+          countUsage(dialog, closeConfirmed ? 'confirmed' : 'cancelled');
+          closeConfirmed = false;
+        });
+      },
+      { defer: true },
+    ),
+  );
+  // "Still there?" during a game, the same way.
+  let idlePromptAnswer: 'returned' | 'auto_closed' | null = null;
+  createEffect(
+    on(
+      inGameIdlePromptActive,
+      (open, was) => {
+        if (open) {
+          if (!was) {
+            idlePromptAnswer = null;
+            countUsage('idle_prompt', 'shown');
+          }
+          return;
+        }
+        if (!was) return;
+        queueMicrotask(() => {
+          // Closed without an answer and without the game closing: it ended by itself.
+          const answer = idlePromptAnswer ?? (untrack(closingGame) ? 'closed' : null);
+          idlePromptAnswer = null;
+          if (answer) countUsage('idle_prompt', answer);
+        });
+      },
+      { defer: true },
+    ),
+  );
 
   const runningGame = createMemo(
     () => state.games.find((g) => g.id === state.runningGameId) ?? null,
@@ -446,6 +568,7 @@ function LauncherApp() {
       // Entering the code, which the platform may reward; an admin's
       // `cmd/easter_egg` only opens the view.
       function easterEggFound() {
+        countUsage('easter_egg');
         actions.setView('easter-egg');
         invoke('easter_egg_found').catch((err) => logError('easter_egg_found failed', err));
       }
@@ -483,7 +606,10 @@ function LauncherApp() {
         setPlayingMenuIndex,
         setPlayingSubView,
         startLaunchOrCountdown,
-        cancelPreLaunch,
+        cancelPreLaunch: () => {
+          countGame('launch_cancel', state.launchingGame);
+          cancelPreLaunch();
+        },
         doCloseGame,
         confirmClose,
         resolveIngameIdlePrompt,
@@ -549,6 +675,7 @@ function LauncherApp() {
         // Bump activity timestamp BEFORE any gating, so even ignored inputs
         // count for the idle-mode timer (matches screensaver behaviour).
         setLastInputAt(performance.now());
+        inputSeen('keyboard');
 
         // Idle overlay dismissal: any key dismisses it and is then swallowed.
         // This sits above the easter-egg gate so the screensaver wakes the
@@ -626,6 +753,16 @@ function LauncherApp() {
       window.addEventListener('keydown', handleKeyDown, { capture: true });
       register(() => window.removeEventListener('keydown', handleKeyDown, { capture: true }));
 
+      // A touch or a click, only for the usage counters: what it does is up
+      // to the element it lands on.
+      const handlePointerDown = () => {
+        if (!state.locked) inputSeen('pointer');
+      };
+      window.addEventListener('pointerdown', handlePointerDown, { capture: true });
+      register(() =>
+        window.removeEventListener('pointerdown', handlePointerDown, { capture: true }),
+      );
+
       // Controller input
       const handleControllerInput = ({ payload }: { payload: ControllerInputPayload }) => {
         // Lock is the most-restrictive gate - when the launcher is
@@ -638,6 +775,7 @@ function LauncherApp() {
         // Bump activity timestamp BEFORE any gating, so even ignored controller
         // inputs reset the idle timer.
         setLastInputAt(performance.now());
+        inputSeen('gamepad');
 
         // Idle overlay dismissal: any controller input dismisses it and is
         // then swallowed (acts like a screensaver wake-up press). The
@@ -793,6 +931,7 @@ function LauncherApp() {
    *  menu instead of being dropped into the game.
    */
   function resolveIngameIdlePrompt(closeGame: boolean) {
+    if (!closeGame) idlePromptAnswer = 'returned';
     const resume = closeGame ? false : !idlePromptOpenedOverMenu();
     invoke('resolve_ingame_idle_prompt', { closeGame, resume }).catch((err) =>
       logError('resolve_ingame_idle_prompt failed', err),
@@ -841,12 +980,15 @@ function LauncherApp() {
 
   /** Ask before closing or restarting the running game, with Cancel pre-selected. */
   function askToClose(kind: 'exit' | 'restart') {
+    closeConfirmed = false;
+    countUsage(kind === 'restart' ? 'restart_dialog' : 'exit_dialog', 'shown');
     setCloseConfirmKind(kind);
     setCloseConfirmFocusIndex(1);
     setCloseConfirmActive(true);
   }
 
   function confirmClose() {
+    closeConfirmed = true;
     setCloseConfirmActive(false);
     if (closeConfirmKind() === 'restart') restartGame();
     else doCloseGame();
@@ -860,6 +1002,8 @@ function LauncherApp() {
    * main Settings menu instead.
    */
   function handlePlayingMenuItem(id: PlayingMenuItem['id']) {
+    countUsage('ingame_menu', id);
+    if (id === 'help') countGame('game_help', runningGame());
     switch (id) {
       case 'resume':
         setPlayingSubView(null);
@@ -911,6 +1055,9 @@ function LauncherApp() {
   }
 
   function doLaunch(gameId: string, option: number, slot: number | null) {
+    const game = state.games.find((g) => g.id === gameId) ?? null;
+    gameViewed(game);
+    countGame('game_launch', game);
     invoke('launch_game', { id: gameId, option, slot }).catch(launchFailed);
   }
 
@@ -1012,6 +1159,7 @@ function LauncherApp() {
               doLaunch(id, option, slot);
             }}
             onCancel={() => {
+              countGame('launch_cancel', game());
               actions.setLaunchingGame(null);
               invoke('cancel_pre_launching').catch((err) =>
                 logError('cancel_pre_launching failed', err),
@@ -1107,6 +1255,7 @@ function LauncherApp() {
            * designed for.
            */
           onAutoClose={() => {
+            idlePromptAnswer = 'auto_closed';
             setInGameIdlePromptActive(false);
             setIdleCountdownActive(false);
             setClosedByIdle(true);

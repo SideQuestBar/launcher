@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Usage counters for the SideQuest platform** - with remote management on, the launcher counts how its own screens are used and sends the sums per hour to the platform: visits after the slideshow and whether they led to a game, which inputs were used, time spent in the menus, categories and games looked at, launch options, screenshots and help opened, the steps of signing in, the in-game menu, how "Exit game?", "Restart game?" and "Still there?" were answered. Counts only: they never say who was at the station, also when a player is signed in. Nothing is counted without remote management.
 - **More about a score on the leaderboard** - what a game says about a run (the skater, the car) is shown in parentheses next to the score.
 - **Restart game** - a launch option with `restartable: true` in the manifest can be restarted from the in-game menu, for challenges where a player wants to try again right away. After a confirmation, the game closes and starts again exactly the way it was started: same launch option, same memory card. All tries count as one session.
 

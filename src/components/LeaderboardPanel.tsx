@@ -21,6 +21,7 @@ import {
   leaderboardToShow,
 } from '../lib/leaderboard';
 import { log } from '../lib/log';
+import { countUsage } from '../lib/usage';
 import { useLauncherStore } from '../store';
 import ControlHint from './ControlHint';
 import s from './LeaderboardPanel.module.css';
@@ -155,7 +156,9 @@ export default function LeaderboardPanel() {
     if (!current) return;
     // From the period asked for, not the one on screen: quick presses add up
     // while a page is still loading.
-    setPeriod(cyclePeriod(current.leaderboard.periods, period() ?? current.period, dir));
+    const next = cyclePeriod(current.leaderboard.periods, period() ?? current.period, dir);
+    if (next !== (period() ?? current.period)) countUsage('leaderboard_period');
+    setPeriod(next);
   };
   onMount(() => onCleanup(subscribe('leaderboard_input', switchPeriod)));
 

@@ -9,6 +9,7 @@ import { getVersion } from '@tauri-apps/api/app';
 import { type InvokeArgs, invoke } from '@tauri-apps/api/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { applyLanguage, locale, setLocale, t } from '../i18n';
+import { configureUsage, flushUsage } from '../lib/usage';
 import { dispatchSettingsInput, setSettingsInitialSubView } from '../settingsEvents';
 import { renderWithStore } from '../test-utils';
 import SettingsMenu from './SettingsMenu';
@@ -158,6 +159,40 @@ describe('SettingsMenu - keyboard routing', () => {
 
     key('Escape');
     expect(state.view).toBe('main');
+  });
+});
+
+describe('SettingsMenu - usage counters', () => {
+  let counted: string[];
+  beforeEach(() => {
+    counted = [];
+    configureUsage((counts) => {
+      for (const c of counts) counted.push(`${c.kind}:${c.dim}`);
+    });
+  });
+  afterEach(() => configureUsage(null));
+
+  it('counts the menu, the screens opened from it and a changed volume once', async () => {
+    const { getByRole } = renderWithStore(() => <SettingsMenu />);
+    await flush();
+    fireEvent.click(getByRole('button', { name: t('menu.settings') }));
+    dispatchSettingsInput('nav_right');
+    dispatchSettingsInput('nav_right');
+    dispatchSettingsInput('nav_left');
+    flushUsage();
+    expect(counted).toEqual([
+      'screen_open:menu',
+      'screen_open:preferences',
+      'setting_change:volume',
+    ]);
+  });
+
+  it('counts only the screen a shortcut opened, not the menu', async () => {
+    setSettingsInitialSubView('help');
+    renderWithStore(() => <SettingsMenu />);
+    await flush();
+    flushUsage();
+    expect(counted).toEqual(['screen_open:help']);
   });
 });
 

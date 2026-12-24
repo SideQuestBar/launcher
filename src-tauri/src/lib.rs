@@ -591,6 +591,7 @@ pub fn run() {
             commands::player_sign_out,
             commands::player_toggle_favorite,
             commands::easter_egg_found,
+            commands::usage_count,
             commands::ui_heartbeat,
             commands::page_ready,
             // ── Debug-only inspection hook (stripped from release builds) ──

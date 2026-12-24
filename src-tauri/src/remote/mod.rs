@@ -16,7 +16,8 @@
 //!   ([`crate::library`]), reports status,
 //!   and uploads finished game sessions from the outbox ([`sessions`]) along
 //!   with what went wrong - failed launches, crashes, launcher errors
-//!   ([`incidents`]).
+//!   ([`incidents`]). A thread of its own sends how often the launcher's
+//!   screens were used ([`usage`]): sums per hour, never who.
 //! - With `remote.player.enabled`, players sign in by QR code ([`player`]):
 //!   their sessions count towards their profile, they take screenshots
 //!   ([`screenshots`]), mark favourites, and play on their own PS1/PS2
@@ -43,6 +44,7 @@ pub mod sessions;
 pub mod station_config;
 pub mod sync;
 pub mod uploads;
+pub mod usage;
 
 use crate::config::{CategoryConfig, LaunchOptionRef, RemoteConfig};
 use crate::games::PackageReport;
@@ -399,6 +401,8 @@ pub struct Remote {
     logs_client: Option<StationClient>,
     /// An upload of the log files is under way.
     logs_busy: Arc<std::sync::atomic::AtomicBool>,
+    /// What the frontend counted ([`usage`]).
+    usage: Arc<usage::UsageStore>,
 }
 
 /// What the player features need from the launcher at start.
@@ -500,6 +504,11 @@ impl Remote {
             .map(|p| Arc::clone(p.saves()))
             .or_else(|| saves.clone());
         let tracker = Arc::new(SessionTracker::new(applied_revision.clone()));
+        let usage = Arc::new(usage::UsageStore::load(boot.paths.usage_json()));
+        // Without a client the counters only fill up to their limit.
+        if let Ok(client) = StationClient::new(&boot.cfg) {
+            usage::start(Arc::clone(&usage), client);
+        }
         let remote = Arc::new(Remote {
             tx: Mutex::new(tx),
             tracker: Arc::clone(&tracker),
@@ -509,6 +518,7 @@ impl Remote {
             saves,
             logs_client: StationClient::new(&boot.cfg).ok(),
             logs_busy: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            usage,
         });
 
         let interval = match boot.cfg.sync_interval_mins {
@@ -646,6 +656,11 @@ impl Remote {
             return Err("cannot start the upload");
         }
         Ok(count)
+    }
+
+    /// The usage counters ([`usage`]).
+    pub fn usage(&self) -> &Arc<usage::UsageStore> {
+        &self.usage
     }
 
     /// The library was reloaded ([`LibraryStore::on_change`]).
@@ -1290,6 +1305,13 @@ pub fn on_game_exit(
 
 pub fn on_controller_count(app: &tauri::AppHandle, count: usize) {
     with_remote(app, |_, remote| remote.observe_controllers(count));
+}
+
+/// The usage counters, with remote management on.
+pub fn usage(app: &tauri::AppHandle) -> Option<Arc<usage::UsageStore>> {
+    let mut out = None;
+    with_remote(app, |_, remote| out = Some(Arc::clone(remote.usage())));
+    out
 }
 
 /// The player features, when enabled.

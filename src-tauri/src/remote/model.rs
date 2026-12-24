@@ -222,6 +222,10 @@ impl RemotePaths {
     pub fn incidents_outbox(&self) -> PathBuf {
         self.dir.join("incidents.jsonl")
     }
+    /// The usage counters the platform hasn't got yet ([`super::usage`]).
+    pub fn usage_json(&self) -> PathBuf {
+        self.dir.join("usage.json")
+    }
     pub fn pkgs_dir(&self) -> PathBuf {
         self.staging.join("pkgs")
     }

@@ -17,6 +17,8 @@ import {
 import { locale, t } from '../i18n';
 import { formatDuration } from '../lib/formatDuration';
 import { logError } from '../lib/log';
+import { signInFunnel } from '../lib/signInFunnel';
+import { countUsage } from '../lib/usage';
 import type { SignInLaunch } from '../store';
 import { useLauncherStore } from '../store';
 import type { Game, PlayerInfo, PlayerLogin, PlayerLoginStatus, PlayerStats } from '../types';
@@ -47,6 +49,7 @@ function linkPage(url: string): string {
  * player approved it on their phone, and starts a new one when it expires.
  */
 function SignIn(props: { onSignedIn: () => void; personalSaves: boolean; reason: string | null }) {
+  const [state] = useLauncherStore();
   const [phase, setPhase] = createSignal<Phase>({ kind: 'starting' });
   const waiting = () => {
     const p = phase();
@@ -62,10 +65,12 @@ function SignIn(props: { onSignedIn: () => void; personalSaves: boolean; reason:
     try {
       const login = await invoke<PlayerLogin>('player_login_start');
       if (disposed) return;
+      signInFunnel.codeShown();
       setPhase({ kind: 'waiting', login, declined });
       later(() => void poll(login), login.pollIntervalSecs * 1000);
     } catch (err) {
       logError('player_login_start failed', err);
+      signInFunnel.unreachable();
       setPhase({ kind: 'error' });
       later(() => void start(), RETRY_MS);
     }
@@ -86,20 +91,29 @@ function SignIn(props: { onSignedIn: () => void; personalSaves: boolean; reason:
         later(() => void poll(login), login.pollIntervalSecs * 1000);
         break;
       case 'approved':
+        signInFunnel.approved();
         props.onSignedIn();
         break;
       case 'cancelled':
+        signInFunnel.declined();
         void start(true);
         break;
       default:
+        if (status === 'expired') signInFunnel.expired();
         void start();
     }
   }
 
-  onMount(() => void start());
+  onMount(() => {
+    signInFunnel.opened(props.reason !== null);
+    void start();
+  });
   onCleanup(() => {
     disposed = true;
     if (timer !== undefined) clearTimeout(timer);
+    // `player_changed` may beat the poll's answer: signed in all the same.
+    if (state.player.info) signInFunnel.approved();
+    signInFunnel.closed();
   });
 
   return (
@@ -289,6 +303,9 @@ export default function AccountPanel(props: {
     const l = launch();
     return l ? signInReason(l, state.games) : null;
   };
+  onMount(() => {
+    if (state.player.info) countUsage('screen_open', 'account');
+  });
   // `player_changed` may beat the poll's answer, which then never comes.
   createEffect(
     on(

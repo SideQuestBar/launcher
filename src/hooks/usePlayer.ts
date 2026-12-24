@@ -10,6 +10,7 @@ import { listen } from '@tauri-apps/api/event';
 import { t, tDynamic } from '../i18n';
 import { logError } from '../lib/log';
 import { shouldSignOutForIdle, signOutNoticeKey } from '../lib/player';
+import { countUsage } from '../lib/usage';
 import type { LauncherActions, LauncherState } from '../store';
 import type { PlayerChangedPayload, PlayerSnapshot } from '../types';
 
@@ -31,6 +32,7 @@ export function showPlayerNotice(actions: LauncherActions, text: string) {
 /** `user` when the player chose to, `idle` for inactivity. */
 export function signOutPlayer(state: LauncherState, reason: 'user' | 'idle') {
   if (!state.player.info) return;
+  countUsage('signout', reason);
   invoke('player_sign_out', { reason }).catch((err) => logError('player_sign_out failed', err));
 }
 
@@ -41,6 +43,7 @@ export async function toggleFavorite(
   gameId: string,
 ) {
   const player = state.player.info?.id;
+  countUsage('favorite', state.player.favorites.includes(gameId) ? 'removed' : 'added');
   try {
     await invoke('player_toggle_favorite', { gameId });
   } catch (err) {

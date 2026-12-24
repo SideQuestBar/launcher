@@ -666,6 +666,15 @@ impl StationClient {
         self.post("metrics", report).map(|_| ())
     }
 
+    /// `POST /usage`: the sums of the usage counters, hour by hour.
+    pub fn post_usage(&self, counters: &[super::usage::UsageEntry]) -> Result<(), ApiError> {
+        #[derive(Serialize)]
+        struct Body<'a> {
+            counters: &'a [super::usage::UsageEntry],
+        }
+        self.post("usage", &Body { counters }).map(|_| ())
+    }
+
     pub fn post_incidents(
         &self,
         incidents: &[super::incidents::IncidentRecord],

@@ -11,10 +11,12 @@ import {
 } from 'lucide-solid';
 import {
   type Component,
+  createEffect,
   createMemo,
   createSignal,
   For,
   type JSX,
+  on,
   onCleanup,
   onMount,
   Show,
@@ -22,6 +24,7 @@ import {
 import { useHelpContent } from '../hooks/useHelpContent';
 import { t } from '../i18n';
 import { logError } from '../lib/log';
+import { countUsage, flushUsage } from '../lib/usage';
 import { consumeSettingsInitialSubView, registerSettingsInputHandler } from '../settingsEvents';
 import { useLauncherStore } from '../store';
 import type { LicensesData } from '../types';
@@ -63,6 +66,16 @@ export default function SettingsMenu() {
   const initialSubView = consumeSettingsInitialSubView();
   const openedDirectly = initialSubView !== null;
   const [subView, setSubView] = createSignal<SubView>(initialSubView);
+  // Usage counters: the menu itself unless a shortcut skipped it, then every
+  // screen opened from it ("confirm" is a question, not a screen).
+  if (!openedDirectly) countUsage('screen_open', 'menu');
+  createEffect(
+    on(subView, (sv) => {
+      if (sv !== null && sv !== 'confirm') countUsage('screen_open', sv);
+    }),
+  );
+  // Once per visit to the menu, however far the slider was moved.
+  let volumeCounted = false;
   const [menuIndex, setMenuIndex] = createSignal(0);
   const [confirmTarget, setConfirmTarget] = createSignal<ConfirmTarget>('shutdown');
   const [confirmYes, setConfirmYes] = createSignal(false);
@@ -216,6 +229,8 @@ export default function SettingsMenu() {
     const key = prefsList()[prefsIndex()];
     if (key === 'volume') {
       volumeAdjusted = true;
+      if (!volumeCounted) countUsage('setting_change', 'volume');
+      volumeCounted = true;
       const newVol = Math.max(0, Math.min(100, volume() + delta * VOLUME_STEP_PCT));
       setVolume(newVol);
       invoke('set_volume', { level: newVol }).catch((err) => logError('set_volume failed', err));
@@ -224,6 +239,7 @@ export default function SettingsMenu() {
       // the choice survives a launcher restart (App.tsx sends it again), then
       // push to the backend so the controller thread picks it up immediately.
       const next = !vibrationOn();
+      countUsage('setting_change', next ? 'vibration_on' : 'vibration_off');
       setVibrationOn(next);
       localStorage.setItem('vibration', next ? '1' : '0');
       invoke('set_vibration_enabled', { enabled: next }).catch((err) =>
@@ -241,6 +257,10 @@ export default function SettingsMenu() {
       setSubView(null);
       return;
     }
+    // Written down at once: the launcher is about to go away.
+    const target = confirmTarget();
+    countUsage('system_action', target === 'restart-launcher' ? 'restart_launcher' : target);
+    flushUsage(true);
     switch (confirmTarget()) {
       case 'shutdown':
         invoke('system_shutdown').catch((err) => logError('system_shutdown failed', err));

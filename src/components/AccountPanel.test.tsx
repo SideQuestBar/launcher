@@ -6,6 +6,7 @@ import { cleanup, fireEvent, screen } from '@solidjs/testing-library';
 import { invoke } from '@tauri-apps/api/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setLocale } from '../i18n';
+import { configureUsage, flushUsage } from '../lib/usage';
 import { launchOption, makeGame, renderWithStore } from '../test-utils';
 import type { PlayerLogin, PlayerLoginStatus } from '../types';
 import AccountPanel from './AccountPanel';
@@ -144,6 +145,41 @@ describe('AccountPanel sign-in', () => {
     const calls = invokeMock.mock.calls.length;
     await vi.advanceTimersByTimeAsync(10_000);
     expect(invokeMock.mock.calls.length).toBe(calls);
+  });
+});
+
+describe('AccountPanel usage counters', () => {
+  let counted: string[];
+  beforeEach(() => {
+    counted = [];
+    configureUsage((counts) => {
+      for (const c of counts) counted.push(`${c.kind}:${c.dim}`);
+    });
+  });
+  afterEach(() => configureUsage(null));
+
+  it('counts the steps of a sign-in once each, whatever the code did meanwhile', async () => {
+    platform(['expired', 'cancelled', 'pending', 'approved']);
+    mount();
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(8000);
+    flushUsage();
+    expect(counted).toEqual([
+      'signin:opened',
+      'signin:code_shown',
+      'signin:expired',
+      'signin:declined',
+      'signin:approved',
+    ]);
+  });
+
+  it('counts a panel that was left, and a platform that could not be reached', async () => {
+    platform([], { startFails: 1 });
+    const { unmount } = mount();
+    await vi.advanceTimersByTimeAsync(0);
+    unmount();
+    flushUsage();
+    expect(counted).toEqual(['signin:opened', 'signin:unreachable', 'signin:closed']);
   });
 });
 
