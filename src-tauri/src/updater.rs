@@ -56,6 +56,12 @@ pub const PRERELEASE_ENDPOINT: &str =
 
 /// How often a download's progress goes into the status report.
 const PROGRESS_EVERY: Duration = Duration::from_secs(2);
+/// Without a limit a connection that went silent would leave the station
+/// "checking" or "downloading", and refusing any other update, until its next
+/// start.
+const CHECK_TIMEOUT: Duration = Duration::from_secs(30);
+/// For the whole download, on a slow connection.
+const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(60 * 60);
 const MAX_TEXT_CHARS: usize = 600;
 
 /// Returns the manifest URL for the configured channel.
@@ -389,7 +395,8 @@ impl LauncherUpdates {
             None => log::info!("updater: no update available"),
         }
         self.update(|r| r.checked(available, next, crate::remote::model::now_iso()));
-        let Some(update) = update else { return };
+        let Some(mut update) = update else { return };
+        update.timeout = Some(DOWNLOAD_TIMEOUT);
 
         log::info!(
             "updater: downloading {} → {}…",
@@ -472,6 +479,7 @@ async fn find(
     let endpoint = url::Url::parse(endpoint_for(channel)).map_err(|e| e.to_string())?;
     let updater = app
         .updater_builder()
+        .timeout(CHECK_TIMEOUT)
         .endpoints(vec![endpoint])
         .map_err(|e| e.to_string())?
         .build()
