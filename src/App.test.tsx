@@ -29,6 +29,8 @@ import {
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
 vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn() }));
+// Draws in 3D, which there is no WebGL for here.
+vi.mock('./components/EasterEggOverlay', () => ({ default: () => null }));
 vi.mock('./lib/log', () => ({
   log: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
   logError: vi.fn(),
