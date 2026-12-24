@@ -85,9 +85,17 @@ impl RealActionEffects {
     }
 }
 
-fn systemctl(verb: &str) {
-    if let Err(e) = Command::new("systemctl").arg(verb).spawn() {
-        log::warn!("systemctl {verb} spawn failed: {e}");
+/// Asks for `verb` (reboot, poweroff). The launcher stays when the system
+/// refuses, so games have to start again then.
+fn systemctl(app: &AppHandle, verb: &str) {
+    let refused = match Command::new("systemctl").arg(verb).status() {
+        Ok(status) if status.success() => return,
+        Ok(status) => status.to_string(),
+        Err(e) => e.to_string(),
+    };
+    log::error!("systemctl {verb} failed: {refused}");
+    if let Some(state) = app.try_state::<crate::AppState>() {
+        state.game_process.accept_launches();
     }
 }
 
@@ -101,11 +109,11 @@ impl ActionEffects for RealActionEffects {
     }
 
     fn reboot_system(&self) {
-        self.wind_down_then(|_| systemctl("reboot"));
+        self.leave(|app| systemctl(app, "reboot"));
     }
 
     fn shutdown_system(&self) {
-        self.wind_down_then(|_| systemctl("poweroff"));
+        self.leave(|app| systemctl(app, "poweroff"));
     }
 }
 
@@ -259,6 +267,19 @@ mod tests {
         ));
         let next = game_process.launch_exclusive(|| Ok(()), || panic!("started"), || {});
         assert!(matches!(next, Err(LauncherError::Cancelled)));
+
+        // The system refused to restart: the launcher goes on.
+        game_process.accept_launches();
+        let mut started = false;
+        let again = game_process.launch_exclusive(
+            || Ok(()),
+            || {
+                started = true;
+                Ok(())
+            },
+            || {},
+        );
+        assert!(again.is_ok() && started);
     }
 
     #[test]

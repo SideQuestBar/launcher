@@ -226,6 +226,11 @@ impl GameProcessManager {
         self.leaving.store(true, Ordering::SeqCst);
     }
 
+    /// The launcher stays after all.
+    pub fn accept_launches(&self) {
+        self.leaving.store(false, Ordering::SeqCst);
+    }
+
     fn unless_stopped(&self) -> Result<(), LauncherError> {
         if self.stop_requested.load(Ordering::SeqCst) || self.leaving.load(Ordering::SeqCst) {
             return Err(LauncherError::Cancelled);
