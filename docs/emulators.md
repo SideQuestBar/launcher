@@ -110,7 +110,7 @@ runners:
 
 Restart SideLauncher afterwards.
 
-**Set PCSX2's `defaultArgs` explicitly.** Without them SideLauncher uses `-bigpicture -fullscreen`, and PCSX2 stays open when a game is closed from inside PCSX2: the player lands in its Big Picture menu, with the settings, and SideLauncher believes the game is still running. With `-batch` PCSX2 exits together with the game. (*Exit game* in SideLauncher's own menu works with either.)
+**Set PCSX2's `defaultArgs` explicitly.** Without them SideLauncher uses `-bigpicture -fullscreen`, and PCSX2 stays open when a game is closed from inside PCSX2: the player lands in its Big Picture menu, with the settings, and SideLauncher believes the game is still running. With `-batch` PCSX2 exits together with the game. (*Close Game* in SideLauncher's own menu works with either.)
 
 `extraArgs` in a game's manifest **replaces** `defaultArgs`, so a game that needs its own arguments has to repeat these two. The setup script writes only the paths: DuckStation's default arguments are the two above, PCSX2's have to be added.
 
@@ -178,11 +178,11 @@ The rest of the manifest is in [game-packages.md](game-packages.md). Test each e
 1. Start it from the carousel. It opens full-screen, with no window or question in front.
 2. Sticks, buttons and vibration work.
 3. Press Guide: the game freezes and SideLauncher's menu appears. *Resume* continues, and **the sticks still work**.
-4. Save in the game and wait until it says it is done. *Exit game* returns to the carousel.
+4. Save in the game and wait until it says it is done. *Close Game* returns to the carousel.
 5. Start it again: the save is there.
 6. Reboot the cabinet and start it once more.
 
-> *Exit game* ends the emulator at once, like pulling the plug. A save that is still being written is lost, so tell players to wait for the game's own message.
+> *Close Game* ends the emulator at once, like pulling the plug. A save that is still being written is lost, so tell players to wait for the game's own message.
 
 ### Updating
 

@@ -180,7 +180,7 @@ download() {
 gh_asset() {
   command -v curl >/dev/null || return 1
   curl -fsSL -H 'Accept: application/vnd.github+json' "https://api.github.com/repos/$1/releases/$2" 2>/dev/null \
-    | awk -F'"' -v re="$3" '!found && $2 == "browser_download_url" && $4 ~ re { print $4; found = 1 }'
+    | re="$3" awk -F'"' '!found && $2 == "browser_download_url" && $4 ~ ENVIRON["re"] { print $4; found = 1 }'
 }
 
 # ── distro & package manager ────────────────────────────────────────────────

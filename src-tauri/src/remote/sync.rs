@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Background sync: fetch the deployment, stage every changed package under
 //! `<games>/.remote-staging/pkgs/<id>/`, verify every file's SHA-256, then
-//! write `staged.json`. Nothing in `games/` is touched - the swap happens at
-//! the next boot (see [`super::apply`]).
+//! write `staged.json`. Nothing in `games/` is touched here: the swap follows
+//! once no game is being played, or at the next boot (see [`super::apply`]).
 //!
 //! Invariant: while `staged.json` exists, the staged trees match it. A sync
 //! that is about to change the trees deletes `staged.json` first and only
@@ -40,7 +40,7 @@ pub enum SyncOutcome {
     /// The server's deployment is the one applied at boot; any older staging
     /// was discarded.
     UpToDate,
-    /// A new deployment is staged and will be applied on the next start.
+    /// A new deployment is staged, to be applied once no game is being played.
     Staged {
         revision: String,
         packages: usize,

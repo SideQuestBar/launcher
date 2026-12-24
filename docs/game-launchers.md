@@ -44,7 +44,7 @@ The launcher opens `steam://rungameid/<appId>` via `xdg-open`. With `args`, it r
 1. **Cmdline scan**: poll `/proc` for any process whose `cmdline` contains `AppId=<appId>\0` (NUL-terminated to avoid prefix collisions like `AppId=4801` matching `AppId=480`). Catches the Steam reaper, `pressure-vessel-wrap`, and any other Steam helper that argv-stamps the app id.
 2. **`StateAppRunning` flag**: read Steam's own `appmanifest_<appId>.acf` and check bit 6 of `StateFlags`. This works even when the reaper PID is hidden by Flatpak/Snap sandboxing, because it's set by Steam itself based on its internal state machine. A power cut during the game can leave it set, so a flag from before the launch counts only once Steam has cleared it.
 
-The discovery phase polls both signals every 500 ms with **no deadline**: Steam may cold-boot or sit installing an update for many minutes before the game actually starts, and a timeout would flip the launcher back to the menu while the game later comes up untracked. A heartbeat is logged every 30 seconds while waiting, and the user can always cancel via the in-game menu (Guide → Exit game), which aborts discovery within one poll interval. The first positive signal puts the launcher into the monitoring phase, which polls every second and only declares the game stopped after **5 consecutive idle polls** with no `AppId=<id>` PIDs. Exit detection is deliberately **PID-only** - the `StateAppRunning` flag is used for discovery only, not for deciding when the game has stopped.
+The discovery phase polls both signals every 500 ms with **no deadline**: Steam may cold-boot or sit installing an update for many minutes before the game actually starts, and a timeout would flip the launcher back to the menu while the game later comes up untracked. A heartbeat is logged every 30 seconds while waiting, and the user can always cancel via the in-game menu (Guide → Close Game), which aborts discovery within one poll interval. The first positive signal puts the launcher into the monitoring phase, which polls every second and only declares the game stopped after **5 consecutive idle polls** with no `AppId=<id>` PIDs. Exit detection is deliberately **PID-only** - the `StateAppRunning` flag is used for discovery only, not for deciding when the game has stopped.
 
 `stop()` for Steam games does a comprehensive sweep: snapshots every PID with `AppId=<id>\0` in cmdline plus all of their descendants, sends `SIGTERM` to each PID and the corresponding process groups, then returns. A background thread waits 3 seconds and sends `SIGKILL` to any survivors - the caller (a Tauri command handler or the MQTT thread) is never blocked for the grace period, and "the game is gone" is signalled by the watcher's `game_stopped` event rather than by `stop()` returning. The watcher ends the session only once every process that got the signals has ended (10 seconds at most): a game that saves when it is told to quit is done before its [saved progression](game-packages.md#saved-progression-saves) is collected. This works whether or not discovery ever managed to attach to a reaper, so an orphan game can always be killed from the UI.
 
@@ -55,7 +55,7 @@ The appmanifest lookup walks all known Steam install paths (native, Flatpak `com
 ### Limitations
 
 - Requires Steam to be installed (Steam doesn't have to be running - discovery has no deadline, so cold-start and pre-launch updates are covered).
-- If the game never actually starts (wrong app id, dismissed Steam dialog, …) the launcher stays in the Playing view until the user cancels via the in-game menu (Guide → Exit game). The cancel aborts discovery within 500 ms and closes any `AppId=<id>` processes that did appear. Steam itself goes on with a launch it was asked for, so for another 30 minutes the launcher closes the game should it come up after all, unless it is launched again. The in-game idle auto-close prompt (if enabled) is the backstop for a launch nobody is waiting on.
+- If the game never actually starts (wrong app id, dismissed Steam dialog, …) the launcher stays in the Playing view until the user cancels via the in-game menu (Guide → Close Game). The cancel aborts discovery within 500 ms and closes any `AppId=<id>` processes that did appear. Steam itself goes on with a launch it was asked for, so for another 30 minutes the launcher closes the game should it come up after all, unless it is launched again. The in-game idle auto-close prompt (if enabled) is the backstop for a launch nobody is waiting on.
 - The in-game menu, the idle prompt and a lock freeze (`SIGSTOP`) every process with `AppId=<id>` in its cmdline and everything it started. With the Flatpak or Snap version of Steam those can be out of sight: the game then keeps running behind the menu.
 
 ---
@@ -249,17 +249,17 @@ After the direct child exits, the watcher keeps polling the game's process group
 
 A Windows `.exe` that only starts the real game and exits, within 3 minutes of the launch, doesn't end the session: it lasts, without a cap, for as long as a Windows program of the game runs. Programs of the prefix itself (`C:\windows\…`), Proton's Xalia and crash reporters (`*crash*.exe`) don't count. After more than 3 minutes the exit ends the session at once, so that a helper that hangs can't keep the cabinet in a finished game.
 
-Every executable / Proton launch carries a unique `SIDELAUNCHER_GAME=<launcher pid>-<nanos>` environment variable, inherited by everything the game starts. Wine `setsid()`s and double-forks wineserver and the Windows game itself, so they leave both the process group and the process tree; `stop()` (and the 60 s cap) therefore also find processes by that variable in `/proc/<pid>/environ`, send them `SIGTERM` - wineserver writes the prefix's registry on it - and `SIGKILL` whatever still carries it 3 seconds later, from a background thread. The session ends once they are all gone (10 seconds at most). Pausing and resuming reach them the same way, and *Resume* looks for the game's window among them.
+Every executable / Proton launch carries a unique `SIDELAUNCHER_GAME=<launcher pid>-<nanos>` environment variable, inherited by everything the game starts. Wine `setsid()`s and double-forks wineserver and the Windows game itself, so they leave both the process group and the process tree; `stop()` (and the 60 s cap) therefore also find processes by that variable in `/proc/<pid>/environ`, send them `SIGTERM` - wineserver writes the prefix's registry on it - and `SIGKILL` whatever still carries it 3 seconds later, from a background thread. The process the launcher started itself, and its process group, get `SIGKILL` right away: a native Linux game has no time to react. The session ends once they are all gone (10 seconds at most). Pausing and resuming reach them the same way, and *Resume* looks for the game's window among them.
 
 ### `pcsx2` / `duckstation`
 
-These launchers use `/proc` scanning rather than monitoring a direct child, because the AppImage wrappers may re-fork internally and the spawned process exits immediately. The scan has **no deadline** - first-run AppImage/FUSE extraction or a slow disk can push emulator startup past any small timeout - and polls a cancel flag every 500 ms, so the user can always back out via the in-game menu (Guide → Exit game); a cancel also sweeps any emulator process that appeared in the race window. The emulator's own stdout/stderr are captured and written to the log, so a boot that fails immediately - missing BIOS, an unreadable disc image, or an AppImage/FUSE error - is visible in the log rather than silent.
+These launchers use `/proc` scanning rather than monitoring a direct child, because the AppImage wrappers may re-fork internally and the spawned process exits immediately. The scan has **no deadline** - first-run AppImage/FUSE extraction or a slow disk can push emulator startup past any small timeout - and polls a cancel flag every 500 ms, so the user can always back out via the in-game menu (Guide → Close Game); a cancel also sweeps any emulator process that appeared in the race window. The emulator's own stdout/stderr are captured and written to the log, so a boot that fails immediately - missing BIOS, an unreadable disc image, or an AppImage/FUSE error - is visible in the log rather than silent.
 
 ```
 launch()
   ↓ spawn / open process
   ↓ emit game_started
-  ↓ scan /proc for the target process (no deadline, cancellable via Exit game)
+  ↓ scan /proc for the target process (no deadline, cancellable via Close Game)
   ↓ poll /proc/<pid> until it disappears
   ↓ emit game_stopped
   ↓ 200ms delay
@@ -272,7 +272,7 @@ launch()
 launch()
   ↓ xdg-open steam://rungameid/<appId>
   ↓ emit game_started, store current_steam_app_id
-  ↓ discovery (no deadline, every 500ms, cancellable via Exit game):
+  ↓ discovery (no deadline, every 500ms, cancellable via Close Game):
   ↓     either a PID with cmdline containing AppId=<id>\0
   ↓     or appmanifest_<id>.acf StateAppRunning bit set
   ↓ monitoring (every 1s):
@@ -298,4 +298,4 @@ When the user presses the Guide/Home button while a game is running:
 2. The launcher window is raised to the foreground.
 3. The in-game menu overlay appears.
 4. User chooses **Resume**: `SIGCONT` is sent, then the game window is re-focused after a brief delay.
-5. User chooses **Exit game**: the game is stopped as described above for its launch type; a frozen process gets `SIGCONT` with its `SIGTERM`, so that it can act on it.
+5. User chooses **Close Game**: the game is stopped as described above for its launch type; a frozen process gets `SIGCONT` with its `SIGTERM`, so that it can act on it.

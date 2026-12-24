@@ -277,7 +277,7 @@ game** entry right below *Resume game*. It closes the game and starts it again e
 was started: the same option and, for a `personal-save` option, the same memory card. The
 player is asked to confirm first, with *Cancel* pre-selected.
 
-- The game is closed like with *Exit game*: what it hasn't saved is lost. It starts again once
+- The game is closed like with *Close Game*: what it hasn't saved is lost. It starts again once
   nothing of it is running any more, usually within a few seconds.
 - Progress goes through the same steps as when a player closes the game and picks the option again:
   a `preset`, `memoryCards` or `save: new` start is fresh again, a player's own save continues from
