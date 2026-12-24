@@ -12,7 +12,7 @@ Copy the bundled example to get started:
 cp config.yaml.example ~/.local/share/bar.side-quest.launcher/config.yaml
 ```
 
-In **development** builds the launcher also checks `./config.yaml` in the working directory first, which makes it easy to iterate without touching your production config.
+In **development** builds the launcher first looks for `config.yaml` in the project root (its working directory, or the parent of `src-tauri/`, where `tauri dev` starts it), which makes it easy to iterate without touching your production config.
 
 To load another file, start the launcher with `--config <PATH>` (or `--config=<PATH>`); a relative path is resolved against the working directory. It takes precedence over both locations above, in every build. The file is never created: if it is missing or invalid the launcher exits and writes `config.error.txt` to the app data directory. Game packages are then read from `games/` next to that file, while everything else (logs, playtime, memory cards, remote-management state) stays in the app data directory.
 
@@ -389,7 +389,7 @@ ui:
 The in-game menu is the modal that opens when the user presses Guide while a
 game is running (on a controller without a Guide button: Start, which otherwise
 belongs to the game). It always offers two entries - **Resume
-game** (top, default focus) and **Exit game** (bottom, danger-tinted) - and
+game** (top, default focus) and **Close Game** (bottom, danger-tinted) - and
 three optional entries between them, each toggle-able via config. A game
 started with a launch option that is `restartable` also gets **Restart game**,
 right below *Resume game* (see
@@ -490,7 +490,7 @@ ui:
 
 #### In-game idle prompt
 
-When a game is running and no controller input is seen for `idleTimeoutSecs`, the launcher pauses the game (SIGSTOP), brings its window back to the foreground, and renders the **same dialog** that the in-game menu's "Exit game" entry shows. The two buttons are:
+When a game is running and no controller input is seen for `idleTimeoutSecs`, the launcher pauses the game (SIGSTOP), brings its window back to the foreground, and renders the **same dialog** that the in-game menu's "Close Game" entry shows. The two buttons are:
 
 - **Close Game** (left, danger-tinted)
 - **Return to Game** (right, pre-selected)
@@ -503,7 +503,7 @@ The same `lastInput` timestamp drives both behaviours - `gilrs` reads `/dev/inpu
 
 For `postLaunchGraceSecs` after the game's `game_started` event, the in-game prompt is suppressed entirely so the long initial loading screens of console emulators or Steam launches don't trip the auto-close before the player has touched the pad.
 
-**The prompt also fires when the in-game menu is open.** A common pattern is "user presses Guide to pause, then walks away" - that's exactly the situation where auto-close is most useful. The prompt layers on top of the menu; if the user picks "Return to Game" while the menu was already up, the launcher leaves the game paused and drops the user back on the menu (rather than throwing them into the running game). Picking "Close Game" works the same way it does from gameplay. An "Exit game?" or "Restart game?" question nobody answered is replaced by the prompt.
+**The prompt also fires when the in-game menu is open.** A common pattern is "user presses Guide to pause, then walks away" - that's exactly the situation where auto-close is most useful. The prompt layers on top of the menu; if the user picks "Return to Game" while the menu was already up, the launcher leaves the game paused and drops the user back on the menu (rather than throwing them into the running game). Picking "Close Game" works the same way it does from gameplay. An "Close Game?" or "Restart game?" question nobody answered is replaced by the prompt.
 
 **Any input on the prompt cancels the running countdown.** The dialog stays mounted; the "Still there?" heading and the unsaved-progress warning remain visible (the same warning the explicit Exit Game confirmation uses), only the live `Auto closing in N…` line disappears. The dialog visually identifies as the idle prompt all the way through, just without time pressure. The countdown only re-arms (from `autoCloseCountdownSecs`, fresh) if the user goes idle again for `idleTimeoutSecs` while the prompt is still up.
 

@@ -100,17 +100,17 @@ in `src/lib/log.ts` (`log.info()`, `log.warn()`, `logError(prefix, err)`)
 rather than `console.*` so the entries also reach the file.
 
 ```bash
-# Bump verbosity for one run
-bun run tauri dev -- --log-level debug
+# Bump verbosity for one run (the first `--` ends tauri's own arguments, the second cargo's)
+bun run tauri dev -- -- --log-level debug
 
 # Or via env var (also honoured)
 RUST_LOG=trace bun run tauri dev
 
 # Override the log file path
-bun run tauri dev -- --log-file /tmp/sidequest.log
+bun run tauri dev -- -- --log-file /tmp/sidequest.log
 
 # Load another config file (games are read from games/ next to it)
-bun run tauri dev -- --config /tmp/station/config.yaml
+bun run tauri dev -- -- --config /tmp/station/config.yaml
 ```
 
 Levels resolve in this order: `--log-level` CLI flag → `SIDELAUNCHER_LOG_LEVEL`
@@ -200,7 +200,7 @@ Once the app is running you can set breakpoints in any `.rs` file in `src-tauri/
 3. Edit it to point at real game files and binaries.
 4. Run `bun tauri dev` - the dev build picks up the config automatically.
 
-In dev mode the launcher also checks for a `config.yaml` in the current working directory first, so you can keep a test config in the repo root without touching your production config (it is in `.gitignore`). This applies to the early-boot settings too - `logging.*` and `autostart.args` are read before the window exists, and that peek follows the same working-directory-first order, so a repo-root config drives the whole launcher and never mixes with a stale appdata copy.
+In dev mode the launcher first looks for a `config.yaml` in the project root (its working directory, or the parent of `src-tauri/`, where `tauri dev` starts it), so you can keep a test config in the repo root without touching your production config (it is in `.gitignore`). This applies to the early-boot settings too - `logging.*` and `autostart.args` are read before the window exists, and that peek follows the same order, so a repo-root config drives the whole launcher and never mixes with a stale appdata copy.
 
 ---
 

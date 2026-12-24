@@ -227,9 +227,10 @@ categories: []
 /// Resolves which `config.yaml` the launcher reads, without creating
 /// anything.
 ///
-/// In debug builds the working directory is checked first so editing the
-/// project-root config.yaml works during `tauri dev` (with the games in
-/// `./games/`, see [`games_dir`]). Both [`ensure_config`]
+/// In debug builds the working directory is checked first, so that a
+/// `config.yaml` in the project root works during `tauri dev` (with the games in
+/// `games/` next to it, see [`games_dir`]). `tauri dev` starts the launcher in
+/// `src-tauri/`, so from there its parent is checked too. Both [`ensure_config`]
 /// and the early-boot [`read_early_peek`] call site go through here - they
 /// used to disagree, so a developer's repo-root config was ignored for the
 /// early-boot settings (log level, log file, autostart args) while the rest
@@ -244,11 +245,17 @@ pub fn resolve_config_path(app_data_dir: &Path, explicit: Option<&Path>) -> Path
     }
     #[cfg(debug_assertions)]
     {
-        let cwd_config = std::env::current_dir()
-            .ok()
+        let cwd = std::env::current_dir().ok();
+        let root = cwd
+            .as_deref()
+            .filter(|d| d.ends_with("src-tauri"))
+            .and_then(Path::parent);
+        let dev_config = [cwd.as_deref(), root]
+            .into_iter()
+            .flatten()
             .map(|d| d.join("config.yaml"))
-            .filter(|p| p.exists());
-        if let Some(path) = cwd_config {
+            .find(|p| p.exists());
+        if let Some(path) = dev_config {
             return path;
         }
     }
@@ -841,6 +848,30 @@ runners:
         let expected = std::env::current_dir().unwrap().join("config.yaml");
         std::env::set_current_dir(prev).unwrap();
         assert_eq!(resolved, expected);
+    }
+
+    // `tauri dev` runs the launcher in src-tauri/: the config.yaml in the
+    // project root was never read.
+    #[cfg(debug_assertions)]
+    #[test]
+    #[serial]
+    fn resolve_config_path_finds_the_project_root_config_during_tauri_dev() {
+        let dir = TempDir::new().unwrap();
+        write_config(&dir, "categories: []\n");
+        let prev = std::env::current_dir().unwrap();
+        let from = |sub: &str| {
+            let cwd = dir.path().join(sub);
+            std::fs::create_dir_all(&cwd).unwrap();
+            std::env::set_current_dir(&cwd).unwrap();
+            resolve_config_path(Path::new("/var/lib/app"), None)
+        };
+        let (dev, elsewhere) = (from("src-tauri"), from("other"));
+        std::env::set_current_dir(prev).unwrap();
+        assert_eq!(
+            dev.canonicalize().unwrap(),
+            dir.path().join("config.yaml").canonicalize().unwrap()
+        );
+        assert_eq!(elsewhere, PathBuf::from("/var/lib/app/config.yaml"));
     }
 
     // ── read_early_peek (UNIT-R-19) ─────────────────────────────────────────
