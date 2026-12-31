@@ -20,7 +20,8 @@ interface Props {
 }
 
 export function launchOptionLabel(option: LaunchOption, index: number): string {
-  if (!option.label && option.personalSave) return t('launchOptions.personalSave');
+  // Always in the launcher's own words: packages from before 1.2 still name several saves.
+  if (option.personalSave) return t('launchOptions.personalSave');
   if (!option.label && option.save === 'own') return t('launchOptions.own');
   if (!option.label && option.save === 'new') return t('launchOptions.new');
   if (!option.label && option.save === 'shared') return t('launchOptions.shared');

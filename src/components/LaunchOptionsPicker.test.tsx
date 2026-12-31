@@ -133,7 +133,7 @@ describe('LaunchOptionsPicker', () => {
   it('shows a sign-in tile for a personal-save option a guest has nothing else to start', () => {
     const only = { ...ps2(), launchOptions: [ps2().launchOptions[1]] };
     const { getByRole, getByText } = render(() => <Picker game={only} selectedIndex={0} />);
-    expect(getByRole('button', { name: 'My saves' })).toHaveAttribute('aria-current', 'true');
+    expect(getByRole('button', { name: 'My save' })).toHaveAttribute('aria-current', 'true');
     expect(getByText(t('launchOptions.signInForSaves'))).toBeInTheDocument();
   });
 
@@ -147,7 +147,7 @@ describe('LaunchOptionsPicker', () => {
     const empty = render(() => <Picker game={ps2()} player={player([])} onLaunch={onLaunch} />);
     let tiles = empty.getAllByRole('button');
     expect(tiles.map((tile) => tile.textContent)).toEqual([
-      expect.stringContaining(`My saves${t('launchOptions.noSave')}`),
+      expect.stringContaining(`My save${t('launchOptions.noSave')}`),
       expect.stringContaining('Play'),
     ]);
     // The launcher's own words, whatever the manifest says about it.

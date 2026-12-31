@@ -335,8 +335,9 @@ Steam must be installed and logged in on the cabinet; the game must be installed
 
 Only the common fields `id`, `label`, `description`, `leaderboard` (the first option's when unset), `signIn` and `restartable`. Starts the game exactly like its **first** `pcsx2` /
 `duckstation` option (same disc and arguments, never that option's preset), but on one of
-the signed-in player's own memory cards. See [Memory cards](#memory-cards). The `description` isn't
-shown: the launcher says in its own words, in its own language, what is kept and where.
+the signed-in player's own memory cards. See [Memory cards](#memory-cards). Its `label` and
+`description` aren't shown: the launcher calls it "My save" and says what is kept and where, in its
+own language.
 
 ### Memory cards
 
@@ -367,7 +368,6 @@ launchers:
     isoPath: ico.iso
     memoryCards: saves/complete     # saves/complete/Mcd001.ps2
   - type: personal-save
-    label: My save
 ```
 
 A game has at most one `personal-save` option (others are ignored with a warning), and it
