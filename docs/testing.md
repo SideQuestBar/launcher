@@ -586,7 +586,7 @@ Some things genuinely cannot be automated for a launcher running on real arcade 
 
 For each of KDE Plasma (Wayland) and X11 (XFCE or i3):
 - Launch a Steam game from the carousel. Game window appears within 30 s.
-- Press the Guide button. Game pauses (frame-frozen), launcher window is on top.
+- Press the Guide button. Game pauses (frame-frozen), launcher window is on top. Press it twice quickly: the menu stays open (a press within half a second of the last one is ignored).
 - Select Resume in the in-game menu. Game window returns to focus and unfreezes within 1 s.
 - Press Guide again, select Quit. Game closes; launcher returns to carousel.
 

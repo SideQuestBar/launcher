@@ -8,7 +8,7 @@ use gilrs::{Axis, Button, EventType, GamepadId, Gilrs, MappingSource};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use tauri::{Emitter, Manager};
 
 const REPEAT_INITIAL_DELAY_MS: u128 = 400;
@@ -16,6 +16,9 @@ const REPEAT_INTERVAL_MS: u128 = 100;
 /// An input held for longer is a stick that doesn't return to its centre, or a
 /// stuck button, and says nothing about somebody being there.
 const STUCK_AFTER_MS: u128 = 2 * 60 * 1000;
+
+/// How long after a Guide press the next one is taken for the same.
+const GUIDE_SETTLE: Duration = Duration::from_millis(500);
 
 /// Strength of the low-frequency (heavy, "strong") rumble motor
 /// (0..=u16::MAX). Deliberately 0: the heavy motor is overkill for a
@@ -298,6 +301,7 @@ pub fn spawn_controller_thread(
         // Track axis state per (gamepad, axis) to debounce direction changes
         let mut axis_triggered: HashMap<(usize, &'static str), Option<String>> = HashMap::new();
         let mut trigger_axes: HashMap<usize, TriggerAxis> = HashMap::new();
+        let mut guide = GuideGate::default();
 
         // (gamepad_id, action) -> (first_pressed, last_emitted) for auto-repeat
         let mut held_actions: HashMap<(usize, String), (Instant, Instant)> = HashMap::new();
@@ -447,6 +451,13 @@ pub fn spawn_controller_thread(
                         let has_guide = gilrs.gamepad(event.id).button_code(Button::Mode).is_some();
                         let locked = *lock_or_recover(&shared.locked);
                         let (raise, action) = press(btn, has_guide, in_play, locked);
+                        let toggles_menu = action == Some("home");
+                        if toggles_menu && !guide.accepts(Instant::now()) {
+                            log::info!(
+                                "{btn:?} pressed again right away (gamepad {gamepad_id}) - ignored"
+                            );
+                            continue;
+                        }
 
                         // Guide/Home button: always raise the launcher window directly in
                         // Rust so this path is independent of WebKit's background-tab
@@ -500,6 +511,9 @@ pub fn spawn_controller_thread(
                             if is_repeatable(action) {
                                 held_actions.insert((gamepad_id, action.to_string()), (now, now));
                             }
+                        }
+                        if toggles_menu {
+                            guide.done(Instant::now());
                         }
                     }
 
@@ -707,6 +721,28 @@ fn press(
     }
 }
 
+/// Guide opens the in-game menu and closes it again, so a press that arrives
+/// twice only makes it flash: from a button that bounces, from a controller
+/// that is there a second time (Steam's virtual one), or from somebody who
+/// pressed again because raising the window took a moment. Such a press waits in
+/// gilrs' queue meanwhile, which is why the time counts from when the last one
+/// was dealt with.
+#[derive(Debug, Default)]
+struct GuideGate {
+    last_done: Option<Instant>,
+}
+
+impl GuideGate {
+    fn accepts(&self, now: Instant) -> bool {
+        self.last_done
+            .is_none_or(|done| now.duration_since(done) >= GUIDE_SETTLE)
+    }
+
+    fn done(&mut self, now: Instant) {
+        self.last_done = Some(now);
+    }
+}
+
 /// The actions of a stick axis, as (key, negative side, positive side). The
 /// left stick moves the selection, the right one scrolls what is next to it
 /// (the in-game menu); its X axis has no action.
@@ -733,6 +769,21 @@ mod tests {
         assert!(repeats(90_000, 100));
         assert!(!repeats(120_000, 100));
         assert!(!repeats(3_600_000, 3_480_000));
+    }
+
+    // One press that arrived twice opened the in-game menu and closed it again.
+    #[test]
+    fn a_guide_press_that_arrives_twice_counts_once() {
+        let mut guide = GuideGate::default();
+        let pressed = Instant::now();
+        assert!(guide.accepts(pressed));
+        // Raising the window took 300 ms; the second one waited for that.
+        let done = pressed + Duration::from_millis(300);
+        guide.done(done);
+        assert!(!guide.accepts(done));
+        assert!(!guide.accepts(done + Duration::from_millis(499)));
+        // An ignored press doesn't start the wait again.
+        assert!(guide.accepts(done + Duration::from_millis(500)));
     }
 
     // UNIT-R-09: button-to-action mapping table.
