@@ -7,11 +7,44 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-31
+
+On a station managed by the SideQuest platform, update the platform to 0.5.0 before the launcher.
+
 ### Added
 
-- **Usage counters for the SideQuest platform** - with remote management on, the launcher counts how its own screens are used and sends the sums per hour to the platform: visits after the slideshow and whether they led to a game, which inputs were used, time spent in the menus, categories and games looked at, launch options, screenshots and help opened, the steps of signing in, the in-game menu, how "Exit game?", "Restart game?" and "Still there?" were answered. Counts only: they never say who was at the station, also when a player is signed in. Nothing is counted without remote management.
+- **A new in-game menu** - what was started, the entries and the player on the left, the content on the right. It opens on the controls and the game's help, the first thing people need; **LB / RB** switch to the leaderboard of the launch option being played and to the description of the game, the right stick scrolls. A signed-in player sees the time of this session and their own total on the game on every station, a guest the time on this one.
+- **PlayStation buttons on an Xbox controller** - for PS1 and PS2 games the in-game menu shows which button is which (✕ is A), with the game's own words for them next to it.
+- **What a launch option is about** - a game that has only one launch option, or a category that offers only one of them (a challenge), shows its label and description on the main screen. Before, they were only shown when there were several to pick from.
+- **Restart game** - a launch option with `restartable: true` in the manifest can be restarted from the in-game menu, for challenges where a player wants to try again right away. After a confirmation, the game closes and starts again exactly the way it was started: same launch option, same save. All tries count as one session, and the platform learns how long each one lasted.
 - **More about a score on the leaderboard** - what a game says about a run (the skater, the car) is shown in parentheses next to the score.
-- **Restart game** - a launch option with `restartable: true` in the manifest can be restarted from the in-game menu, for challenges where a player wants to try again right away. After a confirmation, the game closes and starts again exactly the way it was started: same launch option, same memory card. All tries count as one session.
+- **Damaged game folders are repaired** - every sync puts back files of the platform's games that went missing or broke, and completes a folder without a manifest. Games installed by hand stay untouched.
+- **Usage counters for the SideQuest platform** - with remote management on, the launcher counts how its own screens are used and sends the sums per hour to the platform: visits after the slideshow and whether they led to a game, which inputs were used, time spent in the menus, categories and games looked at, launch options, screenshots and help opened, the steps of signing in, the in-game menu, how "Exit game?", "Restart game?" and "Still there?" were answered. Counts only: they never say who was at the station, also when a player is signed in. Nothing is counted without remote management.
+- The platform learns when a signed-in player finds the easter egg, and a station deletes what it keeps of players whose data was deleted there.
+
+### Changed
+
+- **One save per game** - a signed-in player has one save of their own per PS1 / PS2 game instead of three slots. It says when it was last saved, on the main screen and where the launch option is picked. The platform makes the card saved last the player's save and keeps the others in its history.
+- Development builds read the `config.yaml` in the project root.
+
+### Fixed
+
+- **A game that was just saved no longer looks empty** - the launcher shows the save, and asks the platform for its state, as soon as the game exits instead of at the next check up to a minute later. A notification confirms that the progress is saved.
+- **Progress is safer** - a power cut, a full disk or a refused upload no longer costs a save or leaves half of one: a save counts as uploaded only once the platform has it, and is sent again until then. A game that saves while it closes is done before its save is collected, also when Guide or a lock interrupts it or another game starts right after. What guests saved inside a game's package survives the next version of the game.
+- **Pausing and closing games** - pausing a Steam or Proton game freezes the game itself, not only the wrapper around it. Closing works while a game is still being started, a game that another program of its package starts keeps its session, a launch that was called off in Steam is closed when it starts later, and restarting the launcher or the machine closes the running game first. No game starts while the machine is restarting.
+- **Start belongs to the game** - it only opens the in-game menu on a controller without a Guide button.
+- **Locks and restrictions hold** - a lock, `only_game` or a locked category given while the launcher starts, a game starts, a web page is open or an update runs is no longer lost, and a guest can't lift one by restarting the launcher.
+- **MQTT** - messages over 10 KiB no longer break the connection, a station takes commands again after a longer time without the broker, TLS works without `ca_cert` (with the system's certificates), and launching a game no longer holds up the connection.
+- **Updates** - a power cut during an update leaves a launcher that starts, the `prerelease` channel installs updates again, a dead connection no longer blocks later checks, and an update never restarts the launcher while a game starts or its saves are put away. System updates on Debian, Fedora and Arch recover from an interrupted run and say what went wrong.
+- **Syncing games** - a deployment that doesn't fit on the disk is refused instead of filling it, a damaged game that can't be repaired no longer costs a download at every sync, and an update keeps what a game that was cut off had saved.
+- **Games can't reach outside their package** - neither through links nor through their saves, and a broken, oversized or deeply nested manifest or help page no longer takes down the launcher or uses up its memory. Descriptions and help load nothing from the internet.
+- **The page** - a page that dies during a game no longer leaves the game frozen, and the watchdog keeps working after it gave up once.
+- **Inactivity** - a stick stuck in one direction, an open question or an unlock no longer keep the station from ever being idle, and the slideshow no longer ends a sign-in under way on a phone.
+- **Between players** - a favourite or an answer that arrives late no longer shows up for the next player.
+- **Logs** - the running launcher's log is no longer deleted every 40 kB, a log that can't be written doesn't keep the launcher from starting, and files with special characters in their names reach the platform.
+- **`side-launcher-cli`** - `check` finds what the launcher would refuse, `pack` and `install` leave nothing half done when they are stopped or the disk is full, `install --category` no longer breaks a `config.yaml` it can't edit, and `steam` / `itch` keep the pictures a folder already has.
+- **`scripts/setup-machine.sh`** - logs in the cabinet user instead of the account of the installer, and works in their home as that user, never as root.
+- PCSX2 and DuckStation keep their default arguments when only their path is set, vibration switched off in the settings stays off after a restart, and a notification waits until the one before it could be read.
 
 ## [1.1.4] - 2026-12-23
 
@@ -104,7 +137,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Multi-compositor window focus** - Hyprland, Sway, KDE Plasma (Wayland), generic Wayland, and X11.
 - **File logging** - every session writes a timestamped `~/.local/share/bar.side-quest.launcher/sidequest-launcher-<timestamp>.log` (path configurable, old logs pruned after `retentionDays`). Log level is set in `config.yaml`, via the `RUST_LOG` env var, or with the `--log-level <LEVEL>` CLI flag.
 
-[Unreleased]: https://github.com/SideQuestBar/launcher/compare/v1.1.4...HEAD
+[Unreleased]: https://github.com/SideQuestBar/launcher/compare/v1.2.0...HEAD
+[1.2.0]: https://github.com/SideQuestBar/launcher/compare/v1.1.4...v1.2.0
 [1.1.4]: https://github.com/SideQuestBar/launcher/compare/v1.1.3...v1.1.4
 [1.1.3]: https://github.com/SideQuestBar/launcher/compare/v1.1.2...v1.1.3
 [1.1.2]: https://github.com/SideQuestBar/launcher/compare/v1.1.1...v1.1.2
