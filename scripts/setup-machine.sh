@@ -742,10 +742,10 @@ emulator_memory_cards() {
       ini_set "$KIOSK_USER" "$file" MemoryCards Slot2_Enable false
       ini_set "$KIOSK_USER" "$file" MemoryCards Slot2_Filename Mcd002.ps2
       info "PCSX2: slot 1 on Mcd001.ps2, slot 2 off ($file)."
-      if compgen -G "$HOME_DIR/.config/PCSX2/inis/gamesettings/*.ini" >/dev/null &&
+      if compgen -G "$HOME_DIR/.config/PCSX2/gamesettings/*.ini" >/dev/null &&
         grep -l -E '^[[:space:]]*(Slot[12]_Filename|MemoryCards)' \
-          "$HOME_DIR"/.config/PCSX2/inis/gamesettings/*.ini >/dev/null; then
-        warn "PCSX2: a game's own settings choose a memory card (inis/gamesettings): its presets and personal saves won't be found."
+          "$HOME_DIR"/.config/PCSX2/gamesettings/*.ini >/dev/null; then
+        warn "PCSX2: a game's own settings choose a memory card (~/.config/PCSX2/gamesettings): its presets and personal saves won't be found."
       fi
     else
       ini_set "$KIOSK_USER" "$file" MemoryCards Card1Type PerGameTitle

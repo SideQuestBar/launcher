@@ -31,6 +31,7 @@ describe.skipIf(process.getuid?.() !== 0)('setup-machine.sh', () => {
 
   function inHome(file: string, content: string, mode: number) {
     const full = path.join(home, file);
+    execFileSync('runuser', ['-u', USER, '--', 'mkdir', '-p', path.dirname(full)]);
     fs.writeFileSync(full, content, { mode });
     fs.chmodSync(full, mode);
     fs.chownSync(full, uid, uid);
@@ -75,6 +76,12 @@ describe.skipIf(process.getuid?.() !== 0)('setup-machine.sh', () => {
       'ui:\n  theme: dark\n\nautostart:\n  enabled: true\n',
     );
     expect(fs.statSync(config)).toMatchObject({ uid, mode: 0o100600 });
+  });
+
+  it('reports a PCSX2 game whose own settings choose a memory card', () => {
+    inHome('.config/PCSX2/inis/PCSX2.ini', '[UI]\nSettingsVersion = 1\n', 0o644);
+    inHome('.config/PCSX2/gamesettings/SLES-1.ini', '[MemoryCards]\nSlot1_Filename = a\n', 0o644);
+    expect(setup('emulator_memory_cards').stdout).toContain("game's own settings");
   });
 
   // An installer's "log in automatically" is in /etc/sddm.conf, which SDDM

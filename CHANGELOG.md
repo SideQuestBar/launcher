@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `scripts/setup-machine.sh` reports PCSX2 games whose own settings choose another memory card. It looked for those settings in the wrong folder and never found any.
+
 ## [1.2.0] - 2026-12-31
 
 On a station managed by the SideQuest platform, update the platform to 0.5.0 before the launcher.
