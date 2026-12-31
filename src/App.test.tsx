@@ -335,7 +335,7 @@ describe('App keyboard routing', () => {
     key('ArrowRight');
     key('Enter');
     expect(appState().launchPickerOpen).toBe(false);
-    expect(invoke).toHaveBeenCalledWith('launch_game', { id: 'celeste', option: 1, slot: null });
+    expect(invoke).toHaveBeenCalledWith('launch_game', { id: 'celeste', option: 1 });
   });
 
   it('Enter launches a single-option game straight away with option 0', async () => {
@@ -348,7 +348,7 @@ describe('App keyboard routing', () => {
 
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
     expect(appState().launchPickerOpen).toBe(false);
-    expect(invoke).toHaveBeenCalledWith('launch_game', { id: 'celeste', option: 0, slot: null });
+    expect(invoke).toHaveBeenCalledWith('launch_game', { id: 'celeste', option: 0 });
   });
 
   // The platform lists every logged error as an incident.
@@ -503,7 +503,7 @@ describe('heartbeat', () => {
 
 describe('per-game help', () => {
   it("resolves help.md images inside the running game's package only", async () => {
-    const { getByRole, getByAltText } = await boot();
+    const { getByAltText } = await boot();
     // After boot: the store only publishes `__APP_STATE__` in DEV.
     vi.stubEnv('DEV', false);
     await waitFor(() => expect(handlers.has('game_started')).toBe(true));
@@ -511,7 +511,6 @@ describe('per-game help', () => {
     await waitFor(() => expect(appState().view).toBe('playing'));
     pad('home');
     await waitFor(() => expect(appState().ingameMenuActive).toBe(true));
-    fireEvent.click(getByRole('button', { name: t('menu.help') }));
 
     await waitFor(() =>
       expect(getByAltText('Map')).toHaveAttribute('src', 'game-asset://games/celeste/help/map.png'),
@@ -790,7 +789,7 @@ describe('usage counters', () => {
     pad('rb');
     expect(appActions().currentGame()?.id).toBe('hk');
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
-    expect(invoke).toHaveBeenCalledWith('launch_game', { id: 'hk', option: 0, slot: null });
+    expect(invoke).toHaveBeenCalledWith('launch_game', { id: 'hk', option: 0 });
     expect(await flushed()).toEqual([
       'visit',
       'input_used:keyboard',
@@ -841,6 +840,8 @@ describe('usage counters', () => {
       'visit',
       'input_used:gamepad',
       'ingame_menu:opened',
+      // Its help is the first thing in the menu.
+      'game_help:celeste',
       'ingame_menu:restart',
       'restart_dialog:shown',
       'restart_dialog:cancelled',

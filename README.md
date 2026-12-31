@@ -16,7 +16,7 @@ Built with [Tauri](https://tauri.app), [SolidJS](https://solidjs.com), and Rust.
 - **Drop-in game packages** - each game is a folder (`games/<id>/`) with a `manifest.yaml` and conventionally named images; developers can send a zip that is validated and installed with one command. The launcher watches its games folder, so a package added, updated or removed shows up without a restart. See [docs/game-packages.md](docs/game-packages.md).
 - **Multi-source launcher** - Steam, standalone executables, Proton (Windows), PCSX2 (PS2), DuckStation (PS1).
 - **Multiple launch options** - a game can offer several ways to start (modes, builds, emulator setups), picked from a scrollable row of tiles.
-- **In-game menu** - Pauses the game (if supported) and gives quick access to settings, help (the game's controller layout and rules) or to exit the game.
+- **In-game menu** - Pauses the game (if supported) and opens on how to play it: the controller layout, where the PlayStation buttons are on an Xbox controller (PS1 / PS2 games), and the game's rules. Next to it: what was started, who is playing and for how long, the leaderboard, settings and the way out.
 - **Idle mode** - When not interacted with for a while, an idle action will trigger a random slideshow of available games or notify the user that the game will auto-close unless interrupted.
 - **Easily customisable** - Many options allow to change the UI (scaling, menus, ...), controller deadzone and vibration, idle mode, game attributes and more.
 - **MQTT integration** - You can allow the launcher to publish states and receives commands from an MQTT server, allowing you to monitor and control the launcher and machine. It is also possible to set up auto-discovery for Home Assistant.
@@ -171,7 +171,7 @@ See [docs/configuration.md](docs/configuration.md) for the full config reference
 | RT or F | Add / remove the selected game from the signed-in player's favourites |
 | Right stick press or L | Show the leaderboard's next period (today, this month, …) - they also take turns by themselves |
 | Share or Print Screen | Screenshot of the running game, saved to the signed-in player's profile |
-| Guide | Open the in-game menu while a game is running. On a controller without a Guide button, Start does it (otherwise Start belongs to the game). Inside the menu: D-pad up/down to highlight an item, A to select, B / Guide to return to the game. The menu offers Resume, Restart (for launch options that allow it), Settings, Help (the game's controller layout and `help.md` - which can show images shipped in the game package - if provided, otherwise the general help), About game, and Close Game. |
+| Guide | Open the in-game menu while a game is running. On a controller without a Guide button, Start does it (otherwise Start belongs to the game). Inside the menu: D-pad up/down to highlight an entry (Resume, Restart for launch options that allow it, Settings, Close game), A to select, LB / RB (or left/right) to switch between Controls & help, Leaderboard and About game, right stick up/down (Page Up / Page Down) to scroll, B / Guide to return to the game. |
 
 ---
 

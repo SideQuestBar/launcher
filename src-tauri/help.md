@@ -27,11 +27,17 @@ Press **Start** from the launcher to open the menu. Depending on your `ui.*` con
 
 ## In-game menu
 
-Press **Guide** (or **Start** on a controller without a Guide button) while a game is running. Items shown depend on `ui.inGameMenu.*`:
+Press **Guide** (or **Start** on a controller without a Guide button) while a game is running. What is shown depends on `ui.inGameMenu.*`.
+
+On the left, what you started, who is playing and for how long, and:
 
 - **Resume game** - Dismiss the menu and unfreeze the game.
 - **Restart game** - Close the game and start it again the same way. Only for challenges and other launch options that allow it.
 - **Settings** - Same Settings as above, available without quitting.
-- **Help** - Per-game help if the game ships one, otherwise this file.
-- **About game** - Title, players, year, playtime, full description.
-- **Exit game** - Stop the running game and return to the carousel.
+- **Close game** - Stop the running game and return to the carousel.
+
+On the right, switched with **LB / RB** and scrolled with the **right stick**:
+
+- **Controls & help** - What the buttons do, where the PlayStation buttons are on this controller (PS1 and PS2 games), and the game's own help. This file for a game with none of them.
+- **Leaderboard** - For challenges and other launch options that have one.
+- **About game** - Title, players, year, full description.

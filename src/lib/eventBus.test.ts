@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // UNIT-F-11 - eventBus. Type-safe dispatch / subscribe across panel_input
-// and playing_subview_input channels.
+// and playing_scroll channels.
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { dispatch, subscribe } from './eventBus';
@@ -35,7 +35,7 @@ describe('eventBus', () => {
     const panel = vi.fn();
     const playing = vi.fn();
     offRefs.push(subscribe('panel_input', panel));
-    offRefs.push(subscribe('playing_subview_input', playing));
+    offRefs.push(subscribe('playing_scroll', playing));
     dispatch('panel_input', 'scroll_up');
     expect(panel).toHaveBeenCalledTimes(1);
     expect(playing).not.toHaveBeenCalled();

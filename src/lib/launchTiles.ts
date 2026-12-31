@@ -3,16 +3,11 @@ import type { Game, LaunchOption, PlayerUiState } from '../types';
 
 type TilePlayer = Pick<PlayerUiState, 'enabled' | 'info' | 'saves' | 'personalSaves'>;
 
-/** Personal memory-card slots per player and game (`PERSONAL_SLOTS` in Rust). */
-export const PERSONAL_SLOTS = 3;
-
 /** One tile of the launch-options picker. */
 export interface LaunchTile {
   /** Index into `game.launchOptions`. */
   optionIndex: number;
   option: LaunchOption;
-  /** 1-3 for one of the signed-in player's personal slots, else null. */
-  slot: number | null;
   /** A personal-save or `save: own` option while nobody is signed in: A opens the sign-in panel. */
   signIn: boolean;
   /**
@@ -21,9 +16,11 @@ export interface LaunchTile {
    * (`suggested`) as a guest on X.
    */
   signInFirst: 'required' | 'suggested' | null;
-  /** The slot (or the player's own save) holds something. */
+  /** Starts on the signed-in player's own save: a personal-save or `save: own` option. */
+  ownSave: boolean;
+  /** The player has a save of the game. */
   filled: boolean;
-  /** When the slot was last saved, if known. */
+  /** When it was last saved, if known. */
   savedAt: string | null;
 }
 
@@ -37,12 +34,12 @@ export function hasSameLaunchOptions(games: Game[], game: Game): boolean {
 }
 
 /**
- * The picker's tiles: one per launch option, except that a personal-save
- * option becomes one tile per slot for a signed-in player, in front of the
- * others. It is hidden from guests, unless the game would have nothing else
- * to start, and on a station without personal saves (its index still counts,
- * so option numbers match the manifest everywhere). `shown` narrows them down
- * to the options a category lists for the game, in its order.
+ * The picker's tiles: one per launch option. A personal-save option comes
+ * first for a signed-in player: there is one save per game, and it is theirs.
+ * It is hidden from guests, unless the game would have nothing else to start,
+ * and on a station without personal saves (its index still counts, so option
+ * numbers match the manifest everywhere). `shown` narrows them down to the
+ * options a category lists for the game, in its order.
  */
 export function launchTiles(game: Game, player: TilePlayer, shown?: number[]): LaunchTile[] {
   const all = allLaunchTiles(game, player);
@@ -62,65 +59,26 @@ function signInFirst(option: LaunchOption, player: TilePlayer): LaunchTile['sign
 }
 
 function allLaunchTiles(game: Game, player: TilePlayer): LaunchTile[] {
+  const save = player.info ? player.saves.find((s) => s.game === game.id) : undefined;
+  // Without player saves here `save: own` would be the shared game: only worth
+  // a tile when it is all the game has.
+  const others = game.launchOptions.some((o) => !o.personalSave && o.save !== 'own');
   return game.launchOptions.flatMap<LaunchTile>((option, optionIndex) => {
+    const own = option.personalSave || option.save === 'own';
     if (option.personalSave && !player.personalSaves) return [];
-    if (option.save === 'own') {
-      // Without player saves here it would be the shared game: only worth a
-      // tile when it is all the game has.
-      const others = game.launchOptions.some((o) => !o.personalSave && o.save !== 'own');
-      if (!player.personalSaves && others) return [];
-      const save = player.saves.find((s) => s.game === game.id && s.slot === 1);
-      const signIn = player.personalSaves && !player.info;
-      return [
-        {
-          optionIndex,
-          option,
-          slot: null,
-          signIn,
-          signInFirst: signIn ? null : signInFirst(option, player),
-          filled: !!player.info && save !== undefined,
-          savedAt: (player.info && save?.updatedAt) || null,
-        },
-      ];
-    }
-    if (!option.personalSave) {
-      return [
-        {
-          optionIndex,
-          option,
-          slot: null,
-          signIn: false,
-          signInFirst: signInFirst(option, player),
-          filled: false,
-          savedAt: null,
-        },
-      ];
-    }
-    if (!player.info) {
-      return [
-        {
-          optionIndex,
-          option,
-          slot: null,
-          signIn: true,
-          signInFirst: null,
-          filled: false,
-          savedAt: null,
-        },
-      ];
-    }
-    return Array.from({ length: PERSONAL_SLOTS }, (_, i) => {
-      const slot = i + 1;
-      const save = player.saves.find((s) => s.game === game.id && s.slot === slot);
-      return {
+    if (option.save === 'own' && !player.personalSaves && others) return [];
+    const signIn = own && player.personalSaves && !player.info;
+    const ownSave = own && player.personalSaves && !!player.info;
+    return [
+      {
         optionIndex,
         option,
-        slot,
-        signIn: false,
-        signInFirst: null,
-        filled: save !== undefined,
-        savedAt: save?.updatedAt ?? null,
-      };
-    });
+        signIn,
+        signInFirst: signIn || option.personalSave ? null : signInFirst(option, player),
+        ownSave,
+        filled: ownSave && save !== undefined,
+        savedAt: (ownSave && save?.updatedAt) || null,
+      },
+    ];
   });
 }

@@ -607,10 +607,10 @@ For each of KDE Plasma (Wayland) and X11 (XFCE or i3):
 
 - `side-launcher-cli install` a zipped package; it appears in its category after a restart, with cover, background, logo and screenshots.
 - With the launcher running (no categories configured): copy a package folder into `games/`; it appears under **All games** within a few seconds, the selected game stays selected. Replace its `cover.jpg`; the carousel shows the new cover. Delete the folder; the game disappears.
-- A game with one launch option starts directly on **A**.
+- A game with one launch option starts directly on **A**, and shows that option's description above its own.
 - A game with several launch options: **A** and **down** open the picker; left/right move, the focused option's picture/label/description show; **A** launches that option; **B** and **up** close it. A long description scrolls first, then **down** opens the picker.
 - A packaged executable with a relative `path` starts with its own folder as working directory.
-- In-game menu → Help shows the controller layout and `help.md`; a game without either shows the general help.
+- The in-game menu opens on *Controls & help* with the controller layout and `help.md`; a PS1 / PS2 game shows where its buttons are; a game with none of them shows the general help. **LB / RB** switch to *Leaderboard* (a challenge) and *About game*, the right stick scrolls.
 - A broken package (e.g. delete its `title`) is skipped with an error in the log; the other games still load.
 - The UI language matches `ui.language` and Settings → Preferences has no language row.
 

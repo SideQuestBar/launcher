@@ -12,12 +12,11 @@
  * input pair. See `dispatchAction.test.ts` for the matrix.
  */
 
-import type { PlayingMenuItem } from '../components/PlayingView';
+import type { PlayingMenuItem } from '../components/InGameMenu';
 import { dispatchPanelInput } from '../panelEvents';
-import { dispatchPlayingSubViewInput } from '../playingViewEvents';
 import { dispatchSettingsInput } from '../settingsEvents';
 import { type LauncherActions, type LauncherState, PREVIEW_CATEGORY_ID } from '../store';
-import type { ControllerAction, Game, PlayerUiState, PlayingPhase, PlayingSubView } from '../types';
+import type { ControllerAction, Game, PlayerUiState, PlayingPhase } from '../types';
 import { dispatch } from './eventBus';
 import { type LaunchTile, launchTiles } from './launchTiles';
 import { log } from './log';
@@ -63,8 +62,6 @@ export interface DispatchContext {
   idleCountdownActive: () => boolean;
   /** Index into `playingMenuItems()`. */
   playingMenuIndex: () => number;
-  /** Current sub-view inside the playing menu (`null` for the root list). */
-  playingSubView: () => PlayingSubView;
   /** Phase of the consolidated playing view. Used by exiting-state guards. */
   playingPhase: () => PlayingPhase;
   /** Highlighted game in the carousel - drives the 'a' (launch) action. */
@@ -84,7 +81,6 @@ export interface DispatchContext {
   setInGameIdleFocusIndex: (i: number) => void;
   setIdleCountdownActive: (v: boolean) => void;
   setPlayingMenuIndex: (i: number) => void;
-  setPlayingSubView: (v: PlayingSubView) => void;
 
   // ---- callbacks ----------------------------------------------------------
   /**
@@ -93,8 +89,7 @@ export interface DispatchContext {
    */
   /** The current game's launch options on offer in its category (indices); unset: all. */
   shownOptions?: () => number[] | undefined;
-  /** `slot`: the signed-in player's memory-card slot for a personal-save option. */
-  startLaunchOrCountdown: (game: Game, optionIndex: number, slot?: number | null) => void;
+  startLaunchOrCountdown: (game: Game, optionIndex: number) => void;
   /** Cancel an in-flight pre-launch countdown. */
   cancelPreLaunch: () => void;
   /** Kill the running game (forced close, with the 30-second fallback). */
@@ -217,25 +212,11 @@ export function dispatchAction(
     return;
   }
 
-  // Consolidated in-game menu: navigate / pick / sub-view nav. Scoped
-  // to the playing view so opening settings from the menu hands input
-  // to the SettingsMenu's own controller registration.
+  // In-game menu: up / down pick an entry on the left, LB / RB (or left /
+  // right) a tab on the right, the right stick reads it. Scoped to the
+  // playing view so opening settings from the menu hands input to the
+  // SettingsMenu's own controller registration.
   if (state.view === 'playing' && state.ingameMenuActive) {
-    if (ctx.playingSubView() !== null) {
-      switch (action) {
-        case 'nav_up':
-          dispatchPlayingSubViewInput('scroll_up');
-          break;
-        case 'nav_down':
-          dispatchPlayingSubViewInput('scroll_down');
-          break;
-        case 'b':
-        case 'home':
-          ctx.setPlayingSubView(null);
-          break;
-      }
-      return;
-    }
     const items = ctx.playingMenuItems();
     switch (action) {
       case 'nav_up':
@@ -252,8 +233,24 @@ export function dispatchAction(
       case 'b':
       case 'home':
         actions.setIngameMenuActive(false);
-        ctx.setPlayingSubView(null);
         ctx.returnToGame();
+        break;
+      case 'lb':
+      case 'nav_left':
+        dispatch('playing_tab', 'prev');
+        break;
+      case 'rb':
+      case 'nav_right':
+        dispatch('playing_tab', 'next');
+        break;
+      case 'scroll_up':
+        dispatch('playing_scroll', 'up');
+        break;
+      case 'scroll_down':
+        dispatch('playing_scroll', 'down');
+        break;
+      case 'rs':
+        dispatch('leaderboard_input', 'next');
         break;
     }
     return;
@@ -450,7 +447,6 @@ export function dispatchAction(
         countUsage('ingame_menu', 'opened');
         actions.setIngameMenuActive(true);
         ctx.setPlayingMenuIndex(0);
-        ctx.setPlayingSubView(null);
       } else if (!state.gameRunning && state.view === 'main') {
         // Start (and Guide on pads that report it) opens the menu when
         // no game is running, mirroring the convention of Start opening
@@ -479,13 +475,12 @@ export function activateLaunchTile(
     actions.askSignInToLaunch({
       gameId: game.id,
       optionIndex: tile.optionIndex,
-      slot: tile.slot,
       guest: tile.signInFirst === 'suggested',
     });
     return;
   }
   actions.closeLaunchPicker();
-  ctx.startLaunchOrCountdown(game, tile.optionIndex, tile.slot);
+  ctx.startLaunchOrCountdown(game, tile.optionIndex);
 }
 
 /**
@@ -504,7 +499,7 @@ export function startSignInLaunch(
   const game = state.games.find((g) => g.id === pending.gameId);
   if (!game) return;
   actions.closeLaunchPicker();
-  ctx.startLaunchOrCountdown(game, pending.optionIndex, pending.slot);
+  ctx.startLaunchOrCountdown(game, pending.optionIndex);
 }
 
 /**

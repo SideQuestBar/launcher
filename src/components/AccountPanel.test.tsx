@@ -200,7 +200,7 @@ describe('AccountPanel before a launch', () => {
       (actions) => {
         actions.setData([race], [{ id: 'all', label: 'All', gameIds: ['race'] }]);
         actions.setPlayer({ enabled: true });
-        actions.askSignInToLaunch({ gameId: 'race', optionIndex, slot: null, guest });
+        actions.askSignInToLaunch({ gameId: 'race', optionIndex, guest });
       },
     );
     return { ...r, onSignedIn, onGuest };

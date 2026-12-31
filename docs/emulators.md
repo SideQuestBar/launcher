@@ -154,7 +154,7 @@ Card2Type = None
 UsePlaylistTitle = true
 ```
 
-Leave `[Folders] MemoryCards` (PCSX2) and `Directory` (DuckStation) as they are: SideLauncher points them at a preset or a player's slot for a launch and puts them back afterwards.
+Leave `[Folders] MemoryCards` (PCSX2) and `Directory` (DuckStation) as they are: SideLauncher points them at a preset or a player's save for a launch and puts them back afterwards.
 
 **Don't rename or move the card folder** while SideLauncher is running a game.
 

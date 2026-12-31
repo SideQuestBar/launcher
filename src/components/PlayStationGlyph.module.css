@@ -1,0 +1,50 @@
+.symbol {
+  flex: 0 0 auto;
+  width: 2.35rem;
+  height: 2.35rem;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.4;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+
+.cap {
+  fill: #24272f;
+  stroke: rgba(255, 255, 255, 0.16);
+  stroke-width: 1;
+}
+
+/* The colours the symbols have on the controller. */
+.cross {
+  color: #8fb0ff;
+}
+
+.circle {
+  color: #ff6f7d;
+}
+
+.square {
+  color: #f29bd8;
+}
+
+.triangle {
+  color: #46d3ae;
+}
+
+.key {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 2.35rem;
+  height: 1.75rem;
+  padding: 0 0.55rem;
+  border-radius: 0.4rem;
+  background: #24272f;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.16);
+  font-size: 0.86rem;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  color: var(--text);
+}

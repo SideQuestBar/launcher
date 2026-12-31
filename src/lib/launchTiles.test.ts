@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { describe, expect, it } from 'vitest';
 import { launchOption, makeGame } from '../test-utils';
-import { DEFAULT_PLAYER_STATE } from '../types';
+import { DEFAULT_PLAYER_STATE, type PlayerSave } from '../types';
 import { launchTiles } from './launchTiles';
 
 const game = makeGame({
@@ -37,16 +37,16 @@ describe('launchTiles', () => {
 
   it('is one tile per option, without personal-save for guests', () => {
     const tiles = launchTiles(game, { ...DEFAULT_PLAYER_STATE, personalSaves: true });
-    expect(tiles.map((t) => [t.optionIndex, t.slot, t.signIn])).toEqual([
-      [0, null, false],
-      [2, null, false],
+    expect(tiles.map((t) => [t.optionIndex, t.signIn])).toEqual([
+      [0, false],
+      [2, false],
     ]);
   });
 
   it('keeps the sign-in tile when a guest would have nothing else to start', () => {
     const on = { ...DEFAULT_PLAYER_STATE, personalSaves: true };
     const tiles = launchTiles(game, on, [1]);
-    expect(tiles.map((t) => [t.optionIndex, t.slot, t.signIn])).toEqual([[1, null, true]]);
+    expect(tiles.map((t) => [t.optionIndex, t.signIn])).toEqual([[1, true]]);
   });
 
   it("offers the player's own save, or the sign-in", () => {
@@ -68,33 +68,38 @@ describe('launchTiles', () => {
     expect(shape(on)[0]).toEqual([0, true, false]);
     const info = { id: 'u1', name: 'Ada', image: null };
     expect(shape({ ...on, info })[0]).toEqual([0, false, false]);
-    const saves = [{ game: 'neon', slot: 1, updatedAt: 't' }];
+    const saves = [{ game: 'neon', updatedAt: 't' }];
     expect(shape({ ...on, info, saves })[0]).toEqual([0, false, true]);
     // Never a game without any way to start it.
     const only = makeGame({ id: 'neon', launchOptions: [launchOption({ save: 'own' })] });
     expect(shape(DEFAULT_PLAYER_STATE, only)).toEqual([[0, false, false]]);
   });
 
-  it("expands personal-save into the player's three slots", () => {
-    const tiles = launchTiles(game, {
+  it("puts the player's one save first, whatever the option's place", () => {
+    const ada = {
+      ...DEFAULT_PLAYER_STATE,
       enabled: true,
       personalSaves: true,
       info: { id: 'u1', name: 'Ada', image: null },
-      saves: [
-        { game: 'ico', slot: 3, updatedAt: 't3' },
-        { game: 'ico', slot: 1, updatedAt: null },
-        { game: 'other', slot: 2, updatedAt: 'x' },
-      ],
-    });
-    // The player's slots come first, whatever the option's place.
-    expect(tiles.map((t) => [t.optionIndex, t.slot, t.filled, t.savedAt])).toEqual([
-      [1, 1, true, null],
-      [1, 2, false, null],
-      [1, 3, true, 't3'],
-      [0, null, false, null],
-      [2, null, false, null],
+    };
+    const shape = (saves: PlayerSave[]) =>
+      launchTiles(game, { ...ada, saves }).map((t) => [
+        t.optionIndex,
+        t.ownSave,
+        t.filled,
+        t.savedAt,
+      ]);
+    expect(
+      shape([
+        { game: 'other', updatedAt: 'x' },
+        { game: 'ico', updatedAt: 't3' },
+      ]),
+    ).toEqual([
+      [1, true, true, 't3'],
+      [0, false, false, null],
+      [2, false, false, null],
     ]);
-    expect(tiles.some((t) => t.signIn)).toBe(false);
+    expect(shape([])[0]).toEqual([1, true, false, null]);
   });
 
   it('asks guests to sign in first where the option says so', () => {

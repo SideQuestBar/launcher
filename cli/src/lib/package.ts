@@ -78,7 +78,7 @@ export type LauncherType = (typeof LAUNCHER_TYPES)[number];
 
 /**
  * Not a launcher of its own: starts the game's first `pcsx2` / `duckstation`
- * option on one of the signed-in player's memory-card slots.
+ * option on the signed-in player's own memory cards.
  */
 export const PERSONAL_SAVE_TYPE = 'personal-save';
 

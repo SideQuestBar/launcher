@@ -8,7 +8,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { t } from '../i18n';
 import { launchTiles } from '../lib/launchTiles';
 import { launchOption, makeGame } from '../test-utils';
-import { DEFAULT_PLAYER_STATE, type Game, type PlayerUiState } from '../types';
+import { DEFAULT_PLAYER_STATE, type Game, type PlayerSave, type PlayerUiState } from '../types';
 import LaunchOptionsPicker from './LaunchOptionsPicker';
 
 const game = () =>
@@ -137,30 +137,32 @@ describe('LaunchOptionsPicker', () => {
     expect(getByText(t('launchOptions.signInForSaves'))).toBeInTheDocument();
   });
 
-  it("shows the signed-in player's three slots with their state", () => {
-    const player: PlayerUiState = {
+  it("shows the signed-in player's one save first, and when it was saved", () => {
+    const player = (saves: PlayerSave[]): PlayerUiState => ({
       ...guest,
       info: { id: 'u1', name: 'Ada', image: null },
-      saves: [
-        { game: 'ico', slot: 2, updatedAt: '2026-10-24T21:00:00.000Z' },
-        { game: 'other', slot: 1, updatedAt: '2026-10-24T21:00:00.000Z' },
-      ],
-    };
+      saves,
+    });
     const onLaunch = vi.fn();
-    const { getAllByRole, getByText } = render(() => (
-      <Picker game={ps2()} player={player} selectedIndex={1} onLaunch={onLaunch} />
-    ));
-    // The player's slots come first.
-    const tiles = getAllByRole('button');
-    expect(tiles).toHaveLength(4);
-    expect(tiles[0].textContent).toContain(t('launchOptions.personalSlot', { n: '1' }));
-    expect(tiles[0].textContent).toContain(t('launchOptions.emptySlot'));
-    expect(tiles[1].textContent).toContain(t('launchOptions.personalSlot', { n: '2' }));
-    expect(tiles[1].textContent).toContain('2026');
-    expect(tiles[2].textContent).toContain(t('launchOptions.emptySlot'));
-    expect(tiles[3].textContent).toContain('Play');
-    expect(getByText('Your own memory cards.')).toBeInTheDocument();
-    fireEvent.click(tiles[2]);
-    expect(onLaunch).toHaveBeenCalledWith(2);
+    const empty = render(() => <Picker game={ps2()} player={player([])} onLaunch={onLaunch} />);
+    let tiles = empty.getAllByRole('button');
+    expect(tiles.map((tile) => tile.textContent)).toEqual([
+      expect.stringContaining(`My saves${t('launchOptions.noSave')}`),
+      expect.stringContaining('Play'),
+    ]);
+    // The launcher's own words, whatever the manifest says about it.
+    expect(empty.getByText(t('launchOptions.ownHint'))).toBeInTheDocument();
+    expect(empty.queryByText('Your own memory cards.')).toBeNull();
+    fireEvent.click(tiles[0]);
+    expect(onLaunch).toHaveBeenCalledWith(0);
+    empty.unmount();
+
+    const saved = player([
+      { game: 'other', updatedAt: null },
+      { game: 'ico', updatedAt: '2026-10-24T21:00:00.000Z' },
+    ]);
+    tiles = render(() => <Picker game={ps2()} player={saved} />).getAllByRole('button');
+    expect(tiles[0].textContent).toContain('2026');
+    expect(tiles[1].textContent).not.toContain('2026');
   });
 });

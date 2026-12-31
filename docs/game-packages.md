@@ -208,6 +208,8 @@ exactly one. Use several when the same game can be started in different ways, e.
   configuration, or the category's settings on the SideQuest platform): the game in one tab, its
   challenges in another. They are named by their `id`, or by their position in this list for an
   entry without one: give your entries an `id` and you can reorder them freely.
+- **A single entry**, or a tab that only offers one of them (a challenge): **A** starts it right
+  away. Its `label` and `description` are shown above the game's own description.
 - **Several entries**: pressing **A** (or **down**) opens a scrollable row of tiles, one per
   option, showing its picture (`launch/<n>.jpg`), `label` and `description`. The player
   picks with **left / right** and starts with **A**; **B** (or **up**) closes the row.
@@ -219,7 +221,7 @@ Every entry has these common fields plus the fields of its `type`:
 | `type` | text | **yes** | One of `executable`, `steam`, `pcsx2`, `duckstation`, `proton`, or [`personal-save`](#type-personal-save---the-players-own-memory-cards). |
 | `id` | text | no | What a category's `launchOptions` (and MQTT `launch_game`) can name the option by, whatever its place: lower-case letters and digits, words joined by `-`, at most 40 characters, e.g. `alcatraz`. Unique within the game; a malformed or repeated one is ignored with a warning. The SideQuest platform sets one on every option. |
 | `label` | text | when there are several options | Short name on the tile, e.g. `Story mode`. Falls back to "Option 1", "Option 2", … |
-| `description` | text | when there are several options | One or two sentences explaining the option. |
+| `description` | text | when there are several options | One or two sentences explaining the option: under the row of tiles, on the main screen when it is the only one there, and in the in-game menu under *Started with*. |
 | `save` | `own`, `new` or `shared` | no | Where progress starts, in a game with [`saves`](#saved-progression-saves). See [New game, shared game, presets](#new-game-shared-game-presets). |
 | `preset` | text (folder) | no | Starts from the save in this folder of the package, instead of `save`. |
 | `keepProgress` | `true` or `false` | no | With `preset`: keeps the progress as the game's **common save** of that preset, for the next player on every cabinet. Default `false`. See [New game, shared game, presets](#new-game-shared-game-presets). |
@@ -235,7 +237,7 @@ The *n*-th entry (counting from 1) uses `launch/<n>.jpg` as its picture.
 SideQuest platform (it gives the id to copy). On a station managed by the platform with player
 sign-in, the launcher shows that leaderboard on the right of the screen while the option is
 focused in the row of tiles (and, for the game's first option that has one, while the game is
-selected). Today, this month, this year and all time (those the leaderboard has) take turns every
+selected), and in the in-game menu while the option is played. Today, this month, this year and all time (those the leaderboard has) take turns every
 8 seconds, with a bar showing the time left; pressing the **right stick** shows the next one, and in
 the row of tiles **LB / RB** go back and forth. The game itself
 gets the id in `SIDEQUEST_LEADERBOARD`, next to a token for the platform's game API
@@ -274,7 +276,7 @@ launchers:
 
 While a game started with such an option runs, the in-game menu (**Guide** button) has a **Restart
 game** entry right below *Resume game*. It closes the game and starts it again exactly the way it
-was started: the same option and, for a `personal-save` option, the same memory card. The
+was started: the same option and, for a `personal-save` option, the player's save. The
 player is asked to confirm first, with *Cancel* pre-selected.
 
 - The game is closed like with *Close Game*: what it hasn't saved is lost. It starts again once
@@ -333,7 +335,8 @@ Steam must be installed and logged in on the cabinet; the game must be installed
 
 Only the common fields `id`, `label`, `description`, `leaderboard` (the first option's when unset), `signIn` and `restartable`. Starts the game exactly like its **first** `pcsx2` /
 `duckstation` option (same disc and arguments, never that option's preset), but on one of
-the signed-in player's own memory cards. See [Memory cards](#memory-cards).
+the signed-in player's own memory cards. See [Memory cards](#memory-cards). The `description` isn't
+shown: the launcher says in its own words, in its own language, what is kept and where.
 
 ### Memory cards
 
@@ -343,7 +346,7 @@ Every `pcsx2` / `duckstation` option runs on one of three kinds of memory cards:
 |---|---|
 | `pcsx2` / `duckstation` (default) | The cabinet's **shared** cards: everyone who picks this option plays and saves on the same cards. Nothing of it reaches a player's profile - unless the game has [`saves`](#saved-progression-saves), which swaps a signed-in player's own card in. |
 | `pcsx2` / `duckstation` with `memoryCards: <folder>` | A **preset** shipped in the package, e.g. a save with everything unlocked. It is copied fresh before every launch and whatever the game saves is thrown away when it exits, so every player starts from the same point. |
-| `personal-save` | One of the signed-in player's **three personal slots** for this game, kept on the SideQuest platform so they can continue on any cabinet. The picker shows "My save 1", "My save 2" and "My save 3" before the game's other options. Guests don't see it (unless it is all the game offers in that tab: then it asks them to sign in). Only on cabinets with player sign-in - elsewhere the option is hidden. |
+| `personal-save` | The signed-in player's **own save** of this game, one per player, kept on the SideQuest platform so they can continue on any cabinet. The picker shows it before the game's other options, with when it was last saved ("No save yet" at first). Guests don't see it (unless it is all the game offers in that tab: then it asks them to sign in). Only on cabinets with player sign-in - elsewhere the option is hidden. |
 
 A preset folder holds the memory-card files as the emulator names them in its
 memory-card folder, e.g. `Mcd001.ps2` (and `Mcd002.ps2`) for PCSX2, or the
@@ -364,8 +367,7 @@ launchers:
     isoPath: ico.iso
     memoryCards: saves/complete     # saves/complete/Mcd001.ps2
   - type: personal-save
-    label: My saves
-    description: Sign in and continue on your own memory cards.
+    label: My save
 ```
 
 A game has at most one `personal-save` option (others are ignored with a warning), and it
@@ -573,8 +575,10 @@ Numbered folders (`screenshots/`, `launch/`):
 ## `help.md`
 
 An optional Markdown file with whatever a player needs to know: rules, goals, tips,
-special controls. It is shown from the in-game menu (**Guide** button → **Help**),
-together with the [controller layout](#controller-layout-controllerlayout).
+special controls. It is the first thing in the in-game menu (**Guide** button, tab **Controls &
+help**), below the [controller layout](#controller-layout-controllerlayout). A game started in PCSX2
+or DuckStation, or a challenge (`executable`) of a game that otherwise runs in one, also shows where
+the PlayStation buttons are on the cabinet's Xbox controllers.
 
 - Standard Markdown: headings, paragraphs, lists, bold/italic, tables, code.
 - Write it in the cabinet's language (ask us which one; usually English).
@@ -585,8 +589,8 @@ together with the [controller layout](#controller-layout-controllerlayout).
 - Keep it short - it is read on a TV with a gamepad. Long pages scroll.
 - Don't duplicate the controller layout here if you provide `controllerLayout`.
 
-If a game has neither `help.md` nor `controllerLayout`, the launcher's general help page
-is shown instead.
+If a game has neither `help.md` nor `controllerLayout` and isn't a PlayStation game, the launcher's
+general help page is shown instead.
 
 ### Images in help.md
 

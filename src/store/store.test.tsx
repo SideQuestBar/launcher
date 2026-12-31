@@ -208,13 +208,11 @@ describe('LauncherStore launch picker', () => {
 
   it('setLaunchingGame records the option and clears it with the game', () => {
     const [state, actions] = mountWithMulti();
-    actions.setLaunchingGame(multi(), 2, 3);
+    actions.setLaunchingGame(multi(), 2);
     expect(state.launchingOptionIndex).toBe(2);
-    expect(state.launchingSlot).toBe(3);
     actions.setLaunchingGame(null);
     expect(state.launchingGame).toBeNull();
     expect(state.launchingOptionIndex).toBe(0);
-    expect(state.launchingSlot).toBeNull();
   });
 
   const personal = (): Game =>
@@ -228,7 +226,7 @@ describe('LauncherStore launch picker', () => {
     });
   const ada = { id: 'u1', name: 'Ada', image: null };
 
-  it('walks the slot tiles of a personal-save option and keeps its focus across sign-in / out', () => {
+  it('puts the personal save first for a player and keeps the focus across sign-in / out', () => {
     const [state, actions] = mountStore();
     actions.setData([personal()], [{ id: 'c', label: 'C', gameIds: ['ico'] }]);
     actions.setPlayer({ enabled: true, personalSaves: true });
@@ -239,18 +237,12 @@ describe('LauncherStore launch picker', () => {
 
     actions.setPlayer({ info: ada });
     expect(state.launchPickerOpen).toBe(true);
-    expect(actions.currentLaunchTiles()).toHaveLength(5);
+    expect(actions.currentLaunchTiles().map((t) => t.optionIndex)).toEqual([2, 0, 1]);
     expect(actions.currentLaunchTiles()[state.selectedLaunchOptionIndex].optionIndex).toBe(1);
     actions.closeLaunchPicker();
     actions.openLaunchPicker();
-    // The player's slots come first.
-    expect(actions.currentLaunchTiles()[state.selectedLaunchOptionIndex].slot).toBe(1);
-    actions.navigateLaunchOption('right');
-    actions.navigateLaunchOption('right');
-    expect(actions.currentLaunchTiles()[state.selectedLaunchOptionIndex].slot).toBe(3);
-    actions.navigateLaunchOption('right');
-    expect(actions.currentLaunchTiles()[state.selectedLaunchOptionIndex].optionIndex).toBe(0);
-    actions.navigateLaunchOption('left');
+    // Their own save is the default.
+    expect(actions.currentLaunchTiles()[state.selectedLaunchOptionIndex].optionIndex).toBe(2);
 
     actions.setPlayer({ info: null });
     expect(actions.currentLaunchTiles()).toHaveLength(2);
@@ -271,7 +263,7 @@ describe('LauncherStore ui config', () => {
 describe('LauncherStore reducers', () => {
   it('askSignInToLaunch opens the account panel, and leaving it forgets the launch', () => {
     const [state, actions] = mountStore();
-    const launch = { gameId: 'celeste', optionIndex: 1, slot: null, guest: true };
+    const launch = { gameId: 'celeste', optionIndex: 1, guest: true };
     actions.askSignInToLaunch(launch);
     expect(state.view).toBe('account');
     expect(state.signInToLaunch).toEqual(launch);
@@ -713,7 +705,7 @@ describe('LauncherStore reloadData', () => {
   it('forgets a launch waiting for a sign-in when its option may be another one now', () => {
     const [state, actions] = mountStore();
     const two = [launchOption(), launchOption()];
-    const launch = { gameId: 'a', optionIndex: 1, slot: null, guest: true };
+    const launch = { gameId: 'a', optionIndex: 1, guest: true };
     actions.setData([makeGame({ id: 'a', launchOptions: two })], []);
     actions.askSignInToLaunch(launch);
 

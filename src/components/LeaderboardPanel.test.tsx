@@ -7,12 +7,13 @@
 import { cleanup, fireEvent, screen } from '@solidjs/testing-library';
 import { invoke } from '@tauri-apps/api/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { CACHE_MS, FETCH_DEBOUNCE_MS, RETRY_MS } from '../hooks/useLeaderboardPage';
 import { setLocale } from '../i18n';
 import { dispatch } from '../lib/eventBus';
 import type { LeaderboardPage, LeaderboardPeriod } from '../lib/leaderboard';
 import { launchOption, makeGame, renderWithStore } from '../test-utils';
 import type { Category } from '../types';
-import LeaderboardPanel, { CACHE_MS, FETCH_DEBOUNCE_MS, RETRY_MS } from './LeaderboardPanel';
+import LeaderboardPanel from './LeaderboardPanel';
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
 const invokeMock = vi.mocked(invoke);

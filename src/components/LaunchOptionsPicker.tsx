@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+import { Save } from 'lucide-solid';
 import { createMemo, For, Show } from 'solid-js';
 import { useCarouselWindow } from '../hooks/useCarouselWindow';
-import { locale, t } from '../i18n';
+import { t } from '../i18n';
 import type { LaunchTile } from '../lib/launchTiles';
 import { tileImageUrl } from '../lib/media';
+import { savedText } from '../lib/progress';
 import type { Game, LaunchOption } from '../types';
 import s from './LaunchOptionsPicker.module.css';
 
@@ -18,26 +20,16 @@ interface Props {
 }
 
 export function launchOptionLabel(option: LaunchOption, index: number): string {
+  if (!option.label && option.personalSave) return t('launchOptions.personalSave');
   if (!option.label && option.save === 'own') return t('launchOptions.own');
   if (!option.label && option.save === 'new') return t('launchOptions.new');
   if (!option.label && option.save === 'shared') return t('launchOptions.shared');
   return option.label ?? t('launchOptions.optionFallback', { n: String(index + 1) });
 }
 
-/** "My save 2" for a slot of the player's memory cards. */
-export function personalSlotLabel(slot: number): string {
-  return t('launchOptions.personalSlot', { n: String(slot) });
-}
-
-export function launchTileLabel(tile: LaunchTile): string {
-  if (tile.slot !== null) return personalSlotLabel(tile.slot);
-  if (tile.signIn && tile.option.personalSave)
-    return tile.option.label ?? t('launchOptions.personalSaves');
-  return launchOptionLabel(tile.option, tile.optionIndex);
-}
-
 /** What becomes of the progress, for an option without a description. */
 function saveHint(tile: LaunchTile, signedIn: boolean): string | null {
+  if (tile.ownSave) return t('launchOptions.ownHint');
   if (tile.option.save === 'new')
     return signedIn ? t('launchOptions.newHint') : t('launchOptions.newGuestHint');
   if (tile.option.save === 'shared') return t('launchOptions.sharedHint');
@@ -56,21 +48,20 @@ export function signInNote(tile: LaunchTile): string | null {
   return null;
 }
 
-function slotStatus(tile: LaunchTile): string {
-  if (!tile.filled) return t('launchOptions.emptySlot');
-  const date = tile.savedAt ? new Date(tile.savedAt) : null;
-  if (!date || Number.isNaN(date.getTime())) return t('launchOptions.savedSlot');
-  return t('launchOptions.savedOn', {
-    date: date.toLocaleDateString(locale(), { day: 'numeric', month: 'short', year: 'numeric' }),
-  });
+/**
+ * Under the tiles. The same words for every personal-save option, whatever its
+ * manifest says: what is kept, and where, is the launcher's doing.
+ */
+function details(tile: LaunchTile, signedIn: boolean): string | null {
+  if (tile.signIn) return t('launchOptions.signInForSaves');
+  if (tile.option.personalSave) return t('launchOptions.ownHint');
+  return tile.option.description ?? saveHint(tile, signedIn);
 }
 
 /**
  * Secondary carousel of a game's launch options, shown over the game
- * carousel when the game has more than one tile (a personal-save option
- * shows one tile per memory-card slot of the signed-in player). Input is
- * routed by `dispatchAction` (left/right, A, B / up); this component only
- * renders.
+ * carousel when the game has more than one tile. Input is routed by
+ * `dispatchAction` (left/right, A, B / up); this component only renders.
  */
 export default function LaunchOptionsPicker(props: Props) {
   const focused = createMemo(() => props.tiles[props.selectedIndex]);
@@ -103,16 +94,21 @@ export default function LaunchOptionsPicker(props: Props) {
                   when={tile.option.imageUrl ?? props.game.coverUrl}
                   fallback={
                     <span class={s.tileNumber} aria-hidden="true">
-                      {tile.slot ?? i() + 1}
+                      {i() + 1}
                     </span>
                   }
                 >
                   {(src) => <img src={tileImageUrl(src())} alt="" loading="lazy" />}
                 </Show>
                 <span class={s.tileLabel}>
-                  {launchTileLabel(tile)}
-                  <Show when={tile.slot !== null || (tile.option.save === 'own' && tile.filled)}>
-                    <span class={s.tileMeta}>{slotStatus(tile)}</span>
+                  {launchOptionLabel(tile.option, tile.optionIndex)}
+                  <Show when={tile.ownSave}>
+                    <span class={s.tileMeta}>
+                      <Show when={tile.filled} fallback={t('launchOptions.noSave')}>
+                        <Save size={13} />
+                        {savedText(tile.savedAt)}
+                      </Show>
+                    </span>
                   </Show>
                   <Show when={signInNote(tile)}>
                     {(note) => <span class={s.tileMeta}>{note()}</span>}
@@ -127,13 +123,7 @@ export default function LaunchOptionsPicker(props: Props) {
       <div class={s.details}>
         <Show when={focused()}>
           {(tile) => (
-            <Show
-              when={
-                tile().signIn
-                  ? t('launchOptions.signInForSaves')
-                  : (tile().option.description ?? saveHint(tile(), props.keepsProgress ?? false))
-              }
-            >
+            <Show when={details(tile(), props.keepsProgress ?? false)}>
               {(text) => <p class={s.description}>{text()}</p>}
             </Show>
           )}

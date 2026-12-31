@@ -68,7 +68,6 @@ const makeState = (overrides: Partial<LauncherState> = {}): LauncherState => ({
   selectedLaunchOptionIndex: 0,
   launchingGame: null,
   launchingOptionIndex: 0,
-  launchingSlot: null,
   launching: false,
   ingameMenuActive: false,
   playtimes: {},

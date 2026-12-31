@@ -127,13 +127,13 @@ replaced under the same name is never served from the webview's cache.
 User presses A / Enter
   ↓                           (several launch options → picker row first;
   ↓                            the player chooses one, A confirms)
-App.tsx                       invoke("launch_game", { id, option, slot })
+App.tsx                       invoke("launch_game", { id, option })
   ↓
 commands.rs                   launch_game() → game.launch_options[option]
   ↓                           → game_process.launch_exclusive: one launch at a
   ↓                             time (screen and MQTT alike) - running check,
   ↓                             memory_cards::prepare_launch (shared / preset /
-  ↓                             personal slot; save files: own / new / preset /
+  ↓                             personal save; save files: own / new / preset /
   ↓                             common save), game_process.launch(...)
   ↓
 game_process/launchers.rs     spawn process, monitor stdout/stderr
@@ -323,7 +323,7 @@ The webview is not allowed to leave the launcher's own pages. A small plugin in 
 | `MediaOverlay` | Full-screen screenshot browser. Each `screenshotUrls` entry (from the package's `screenshots/` folder) is rendered through a plain `<img>` tag. |
 | `IdleOverlay` | Kiosk-style screensaver. Cycles through the categorised games in randomly-shuffled order and renders a full-screen slide per game (random screenshot with subtle Ken Burns pan, logo or title, developer/publisher credit, release year, country, player count, tags, description excerpt) with a constant bottom label. Any input dismisses it; the dismiss handler reports the on-screen game id back to App.tsx so the carousel can be navigated to that game. Disabled in `only_game` mode. |
 | `SettingsMenu` | Modal with Help, About, volume / vibration preferences, and system shutdown/restart. The UI language comes from `ui.language`; there is no picker. |
-| `PlayingView` | Consolidated full-screen view for an active game session. Internally chooses between three displays based on a `phase` prop (`launching` / `playing` / `exiting`) and hosts the in-game menu (Resume, Settings, Help, About game, Close Game) plus per-game help (controller layout + the package's `help.md`, falling back to the general help) and about-game subviews. |
+| `PlayingView` | Consolidated full-screen view for an active game session. Chooses its display by a `phase` prop (`launching` / `playing` / `exiting`) and hosts the in-game menu (`InGameMenu`): what was started, Resume / Restart / Settings / Close and the player's times on the left, the tabs Controls & help, Leaderboard and About game on the right |
 | `ExitGameDialog` | Shared modal used for the explicit confirmation to exit or restart the game (no countdown) and for the in-game idle "still there?" prompt (with a `countdownSecs` prop). The visual design is identical; only the heading, the danger button and the optional countdown line change. |
 | `LaunchCountdown` | Pre-launch countdown (the game's cover, title, chosen launch option) with cancel option |
 | `ControlHint` | Reusable on-screen Xbox button icon + label |

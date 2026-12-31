@@ -36,7 +36,7 @@ export const USAGE_COUNTERS = {
   favorite: 'The favourite button: added, removed, or pressed with nobody signed in',
   leaderboard_period: "The leaderboard's period was switched by hand",
   easter_egg: 'The easter egg code was entered',
-  ingame_menu: 'The in-game menu was opened, or one of its entries picked',
+  ingame_menu: 'The in-game menu was opened, or one of its entries or tabs picked',
   exit_dialog: '"Exit game?" was shown, confirmed or cancelled',
   restart_dialog: '"Restart game?" was shown, confirmed or cancelled',
   idle_prompt: '"Still there?" during a game: shown, answered, or the game closed',
@@ -74,7 +74,15 @@ export interface UsageDims {
   favorite: 'added' | 'removed' | 'guest';
   leaderboard_period: undefined;
   easter_egg: undefined;
-  ingame_menu: 'opened' | 'resume' | 'restart' | 'settings' | 'help' | 'about' | 'exit';
+  ingame_menu:
+    | 'opened'
+    | 'resume'
+    | 'restart'
+    | 'settings'
+    | 'help'
+    | 'leaderboard'
+    | 'about'
+    | 'exit';
   exit_dialog: 'shown' | 'confirmed' | 'cancelled';
   restart_dialog: 'shown' | 'confirmed' | 'cancelled';
   idle_prompt: 'shown' | 'returned' | 'closed' | 'auto_closed';

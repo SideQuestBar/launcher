@@ -32,9 +32,9 @@ describe('panelEvents', () => {
     expect(handler).toHaveBeenCalledWith('scroll_down');
   });
 
-  it('does not leak onto the playing_subview_input channel', () => {
+  it("does not leak onto the in-game menu's channel", () => {
     const other = vi.fn();
-    offRefs.push(subscribe('playing_subview_input', other));
+    offRefs.push(subscribe('playing_scroll', other));
 
     dispatchPanelInput('scroll_up');
 

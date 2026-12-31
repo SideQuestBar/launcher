@@ -18,7 +18,6 @@ export interface SignInLaunch {
   gameId: string;
   /** Index into the game's `launchOptions`. */
   optionIndex: number;
-  slot: number | null;
   /** `suggested`: X starts it without signing in. */
   guest: boolean;
 }
@@ -54,8 +53,6 @@ export interface LauncherState {
   launchingGame: Game | null;
   /** Launch option `launchingGame` will start with (0-based). */
   launchingOptionIndex: number;
-  /** The player's slot (1-3) a personal-save launch starts on, else null. */
-  launchingSlot: number | null;
   launching: boolean;
   ingameMenuActive: boolean;
   playtimes: Record<string, number>;
@@ -98,7 +95,7 @@ export interface LauncherActions {
   openLaunchPicker: () => void;
   closeLaunchPicker: () => void;
   navigateLaunchOption: (dir: 'left' | 'right') => void;
-  setLaunchingGame: (game: Game | null, optionIndex?: number, slot?: number | null) => void;
+  setLaunchingGame: (game: Game | null, optionIndex?: number) => void;
   setLaunching: (v: boolean) => void;
   setIngameMenuActive: (v: boolean) => void;
   setPlaytimes: (totals: Record<string, number>) => void;
@@ -327,7 +324,6 @@ export function LauncherStoreProvider(props: { children: JSX.Element }) {
     selectedLaunchOptionIndex: 0,
     launchingGame: null,
     launchingOptionIndex: 0,
-    launchingSlot: null,
     launching: false,
     ingameMenuActive: false,
     playtimes: {},
@@ -678,12 +674,11 @@ export function LauncherStoreProvider(props: { children: JSX.Element }) {
       );
     },
 
-    setLaunchingGame(game, optionIndex = 0, slot = null) {
+    setLaunchingGame(game, optionIndex = 0) {
       setState(
         produce((s) => {
           s.launchingGame = game;
           s.launchingOptionIndex = game ? optionIndex : 0;
-          s.launchingSlot = game ? slot : null;
         }),
       );
     },
@@ -705,8 +700,8 @@ export function LauncherStoreProvider(props: { children: JSX.Element }) {
     },
 
     setPlayer(patch) {
-      // Signing in or out turns a personal-save tile into slot tiles and
-      // back: keep the focus on the same launch option.
+      // Signing in or out brings the personal-save tile to the front or takes
+      // it away: keep the focus on the same launch option.
       const focusedOption = state.launchPickerOpen
         ? currentLaunchTiles()[state.selectedLaunchOptionIndex]?.optionIndex
         : undefined;

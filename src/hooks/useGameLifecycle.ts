@@ -29,7 +29,7 @@ import type {
   GameStartedPayload,
   GameStoppedPayload,
   LauncherError,
-  PlayingSubView,
+  StartedOption,
 } from '../types';
 
 export interface UseGameLifecycleArgs {
@@ -41,7 +41,8 @@ export interface UseGameLifecycleArgs {
   setGameStartedAt: (t: number) => void;
   /** Whether the in-game menu offers to restart the running game. */
   setRestartable: (v: boolean) => void;
-  setPlayingSubView: (v: PlayingSubView) => void;
+  /** The launch option the running game was started with. */
+  setStartedOption: (v: StartedOption | null) => void;
   setCloseConfirmActive: (v: boolean) => void;
   setInGameIdlePromptActive: (v: boolean) => void;
   setIdleCountdownActive: (v: boolean) => void;
@@ -77,6 +78,8 @@ export interface UseGameLifecycleArgs {
    * actually stopped.
    */
   clearCloseTimeout: () => void;
+  /** The signed-in player's save of the game has something new in it. */
+  onProgressSaved: (gameId: string) => void;
   /** Leave the launching screen: the game that was being restarted didn't start. */
   onLaunchFailed: (error: LauncherError) => void;
 }
@@ -90,7 +93,7 @@ export async function useGameLifecycle(args: UseGameLifecycleArgs): Promise<() =
     actions,
     setGameStartedAt,
     setRestartable,
-    setPlayingSubView,
+    setStartedOption,
     setCloseConfirmActive,
     setInGameIdlePromptActive,
     setIdleCountdownActive,
@@ -102,6 +105,7 @@ export async function useGameLifecycle(args: UseGameLifecycleArgs): Promise<() =
     bumpLastInput,
     refetchPlaytimes,
     clearCloseTimeout,
+    onProgressSaved,
     onLaunchFailed,
   } = args;
 
@@ -115,6 +119,9 @@ export async function useGameLifecycle(args: UseGameLifecycleArgs): Promise<() =
     actions.setLaunchingGame(null);
     actions.setIdleActive(false);
     setRestartable(payload.restartable);
+    setStartedOption(
+      payload.launchOption ? { index: payload.option, option: payload.launchOption } : null,
+    );
     // Start the post-launch grace clock - the in-game idle prompt is
     // suppressed until `postLaunchGraceSecs` have elapsed. Monotonic
     // (`performance.now()`), like every other elapsed-time measurement in
@@ -132,7 +139,7 @@ export async function useGameLifecycle(args: UseGameLifecycleArgs): Promise<() =
     actions.setGameRunning(false, payload.restarting ? payload.gameId : null);
     setRestartable(false);
     actions.setIngameMenuActive(false);
-    setPlayingSubView(null);
+    setStartedOption(null);
     setCloseConfirmActive(false);
     setInGameIdlePromptActive(false);
     setIdleCountdownActive(false);
@@ -163,6 +170,7 @@ export async function useGameLifecycle(args: UseGameLifecycleArgs): Promise<() =
       bumpLastInput();
     }
     refetchPlaytimes();
+    if (payload.progressSaved && !payload.restarting) onProgressSaved(payload.gameId);
     if (payload.exitCode !== 0 && payload.exitCode !== null) {
       log.warn(`Game '${payload.gameId}' exited with code ${payload.exitCode}`);
     }

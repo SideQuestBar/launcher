@@ -63,7 +63,6 @@ const makeState = (overrides: Partial<LauncherState> = {}): LauncherState => ({
   selectedLaunchOptionIndex: 0,
   launchingGame: null,
   launchingOptionIndex: 0,
-  launchingSlot: null,
   launching: false,
   ingameMenuActive: false,
   playtimes: {},
@@ -117,7 +116,7 @@ interface Bag {
   spies: {
     setGameStartedAt: ReturnType<typeof vi.fn>;
     setRestartable: ReturnType<typeof vi.fn>;
-    setPlayingSubView: ReturnType<typeof vi.fn>;
+    setStartedOption: ReturnType<typeof vi.fn>;
     setCloseConfirmActive: ReturnType<typeof vi.fn>;
     setInGameIdlePromptActive: ReturnType<typeof vi.fn>;
     setIdleCountdownActive: ReturnType<typeof vi.fn>;
@@ -128,6 +127,7 @@ interface Bag {
     bumpLastInput: ReturnType<typeof vi.fn>;
     refetchPlaytimes: ReturnType<typeof vi.fn>;
     clearCloseTimeout: ReturnType<typeof vi.fn>;
+    onProgressSaved: ReturnType<typeof vi.fn>;
     onLaunchFailed: ReturnType<typeof vi.fn>;
   };
 }
@@ -143,7 +143,7 @@ function makeBag(opts: { state?: Partial<LauncherState>; closedByIdle?: boolean 
   const spies = {
     setGameStartedAt: vi.fn(),
     setRestartable: vi.fn(),
-    setPlayingSubView: vi.fn(),
+    setStartedOption: vi.fn(),
     setCloseConfirmActive: vi.fn(),
     setInGameIdlePromptActive: vi.fn(),
     setIdleCountdownActive: vi.fn(),
@@ -154,6 +154,7 @@ function makeBag(opts: { state?: Partial<LauncherState>; closedByIdle?: boolean 
     bumpLastInput: vi.fn(),
     refetchPlaytimes: vi.fn(),
     clearCloseTimeout: vi.fn(),
+    onProgressSaved: vi.fn(),
     onLaunchFailed: vi.fn(),
   };
   const args: UseGameLifecycleArgs = {
@@ -194,12 +195,27 @@ describe('useGameLifecycle', () => {
     const bag = makeBag();
     await useGameLifecycle(bag.args);
 
-    bag.handlers.get('game_started')?.({ payload: { gameId: 'celeste', restartable: true } });
+    const launchOption = { label: 'Time trial', type: 'steam', appId: 1 };
+    bag.handlers.get('game_started')?.({
+      payload: { gameId: 'celeste', restartable: true, option: 2, launchOption },
+    });
 
     expect(bag.actions.setLaunching).toHaveBeenCalledWith(false);
     expect(bag.spies.setRestartable).toHaveBeenCalledWith(true);
     expect(bag.actions.setGameRunning).toHaveBeenCalledWith(true, 'celeste');
     expect(bag.spies.setGameStartedAt).toHaveBeenCalledWith(1_000_000);
+    expect(bag.spies.setStartedOption).toHaveBeenCalledWith({ index: 2, option: launchOption });
+  });
+
+  it('tells the player that their progress is saved, once the game is closed for good', async () => {
+    const bag = makeBag();
+    await useGameLifecycle(bag.args);
+    const stopped = { gameId: 'celeste', exitCode: 0, progressSaved: true };
+
+    bag.handlers.get('game_stopped')?.({ payload: { ...stopped, restarting: true } });
+    expect(bag.spies.onProgressSaved).not.toHaveBeenCalled();
+    bag.handlers.get('game_stopped')?.({ payload: { ...stopped, restarting: false } });
+    expect(bag.spies.onProgressSaved).toHaveBeenCalledWith('celeste');
   });
 
   it('game_stopped tears down every session-scoped signal', async () => {
@@ -211,7 +227,8 @@ describe('useGameLifecycle', () => {
     expect(bag.actions.setGameRunning).toHaveBeenCalledWith(false, null);
     expect(bag.spies.setRestartable).toHaveBeenCalledWith(false);
     expect(bag.actions.setIngameMenuActive).toHaveBeenCalledWith(false);
-    expect(bag.spies.setPlayingSubView).toHaveBeenCalledWith(null);
+    expect(bag.spies.setStartedOption).toHaveBeenCalledWith(null);
+    expect(bag.spies.onProgressSaved).not.toHaveBeenCalled();
     expect(bag.spies.setCloseConfirmActive).toHaveBeenCalledWith(false);
     expect(bag.spies.setInGameIdlePromptActive).toHaveBeenCalledWith(false);
     expect(bag.spies.setIdleCountdownActive).toHaveBeenCalledWith(false);

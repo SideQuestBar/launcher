@@ -21,7 +21,6 @@ import {
   type Game,
   type LaunchOption,
   type PlayingPhase,
-  type PlayingSubView,
   type UiConfig,
 } from '../types';
 import {
@@ -77,7 +76,6 @@ const makeState = (overrides: Partial<LauncherState> = {}): LauncherState => ({
   selectedLaunchOptionIndex: 0,
   launchingGame: null,
   launchingOptionIndex: 0,
-  launchingSlot: null,
   launching: false,
   ingameMenuActive: false,
   playtimes: {},
@@ -127,7 +125,6 @@ interface CtxBag {
   closeConfirmActive: ReturnType<typeof vi.fn>;
   inGameIdlePromptActive: ReturnType<typeof vi.fn>;
   idleCountdownActive: ReturnType<typeof vi.fn>;
-  playingSubView: ReturnType<typeof vi.fn>;
   playingMenuIndex: ReturnType<typeof vi.fn>;
   closeConfirmFocusIndex: ReturnType<typeof vi.fn>;
   inGameIdleFocusIndex: ReturnType<typeof vi.fn>;
@@ -153,7 +150,6 @@ interface CtxBag {
   setInGameIdleFocusIndex: ReturnType<typeof vi.fn>;
   setIdleCountdownActive: ReturnType<typeof vi.fn>;
   setPlayingMenuIndex: ReturnType<typeof vi.fn>;
-  setPlayingSubView: ReturnType<typeof vi.fn>;
 }
 
 function makeCtx(
@@ -165,7 +161,6 @@ function makeCtx(
     inGameIdleFocusIndex?: number;
     idleCountdownActive?: boolean;
     playingMenuIndex?: number;
-    playingSubView?: PlayingSubView;
     playingPhase?: PlayingPhase;
     currentGame?: Game | undefined;
     playingMenuItems?: { id: string }[];
@@ -179,7 +174,6 @@ function makeCtx(
     closeConfirmActive: vi.fn(() => overrides.closeConfirmActive ?? false),
     inGameIdlePromptActive: vi.fn(() => overrides.inGameIdlePromptActive ?? false),
     idleCountdownActive: vi.fn(() => overrides.idleCountdownActive ?? false),
-    playingSubView: vi.fn(() => overrides.playingSubView ?? null),
     playingMenuIndex: vi.fn(() => overrides.playingMenuIndex ?? 0),
     closeConfirmFocusIndex: vi.fn(() => overrides.closeConfirmFocusIndex ?? 0),
     inGameIdleFocusIndex: vi.fn(() => overrides.inGameIdleFocusIndex ?? 1),
@@ -205,7 +199,6 @@ function makeCtx(
     setInGameIdleFocusIndex: vi.fn(),
     setIdleCountdownActive: vi.fn(),
     setPlayingMenuIndex: vi.fn(),
-    setPlayingSubView: vi.fn(),
   };
   const ctx: DispatchContext = {
     state,
@@ -216,7 +209,6 @@ function makeCtx(
     inGameIdleFocusIndex: bag.inGameIdleFocusIndex,
     idleCountdownActive: bag.idleCountdownActive,
     playingMenuIndex: bag.playingMenuIndex,
-    playingSubView: bag.playingSubView,
     playingPhase: bag.playingPhase,
     currentGame: bag.currentGame,
     playingMenuItems: bag.playingMenuItems as unknown as DispatchContext['playingMenuItems'],
@@ -227,7 +219,6 @@ function makeCtx(
     setInGameIdleFocusIndex: bag.setInGameIdleFocusIndex,
     setIdleCountdownActive: bag.setIdleCountdownActive,
     setPlayingMenuIndex: bag.setPlayingMenuIndex,
-    setPlayingSubView: bag.setPlayingSubView,
     startLaunchOrCountdown: bag.startLaunchOrCountdown,
     cancelPreLaunch: bag.cancelPreLaunch,
     doCloseGame: bag.doCloseGame,
@@ -302,22 +293,15 @@ describe('close-game confirmation dialog (INPUT-72)', () => {
 // ── INPUT-73 in-game menu gate ──────────────────────────────────────────────
 
 describe('in-game menu routing (INPUT-73)', () => {
-  function inGameMenuCtx(extra: { playingSubView?: 'help' | 'about-game' } = {}) {
+  function inGameMenuCtx() {
     return makeCtx({
       state: {
         gameRunning: true,
         view: 'playing',
         ingameMenuActive: true,
       },
-      playingMenuItems: [
-        { id: 'resume' },
-        { id: 'settings' },
-        { id: 'help' },
-        { id: 'about' },
-        { id: 'exit' },
-      ],
+      playingMenuItems: [{ id: 'resume' }, { id: 'restart' }, { id: 'settings' }, { id: 'exit' }],
       playingMenuIndex: 0,
-      playingSubView: extra.playingSubView ?? null,
     });
   }
 
@@ -328,10 +312,9 @@ describe('in-game menu routing (INPUT-73)', () => {
   });
 
   it('B closes the menu and returns the user to the game', () => {
-    const { ctx, actions, setPlayingSubView, returnToGame } = inGameMenuCtx();
+    const { ctx, actions, returnToGame } = inGameMenuCtx();
     dispatchAction('b', 'pad', ctx);
     expect(actions.setIngameMenuActive).toHaveBeenCalledWith(false);
-    expect(setPlayingSubView).toHaveBeenCalledWith(null);
     expect(returnToGame).toHaveBeenCalledTimes(1);
   });
 
@@ -349,12 +332,12 @@ describe('in-game menu routing (INPUT-73)', () => {
   it('nav_up/nav_down cycles the menu selection modulo item count', () => {
     const { ctx, setPlayingMenuIndex } = inGameMenuCtx();
     dispatchAction('nav_down', 'pad', ctx);
-    // 5 items, current index 0, next is 1.
+    // 4 items, current index 0, next is 1.
     expect(setPlayingMenuIndex).toHaveBeenCalledWith(1);
     setPlayingMenuIndex.mockClear();
     dispatchAction('nav_up', 'pad', ctx);
-    // wrap: (0 - 1 + 5) % 5 === 4
-    expect(setPlayingMenuIndex).toHaveBeenCalledWith(4);
+    // wrap: (0 - 1 + 4) % 4 === 3
+    expect(setPlayingMenuIndex).toHaveBeenCalledWith(3);
   });
 
   it('x/y are ignored while the in-game menu is open', () => {
@@ -365,13 +348,34 @@ describe('in-game menu routing (INPUT-73)', () => {
     expect(actions.setView).not.toHaveBeenCalled();
   });
 
-  it('sub-view: B returns to the menu root (clears subView)', () => {
-    const { ctx, setPlayingSubView, returnToGame } = inGameMenuCtx({ playingSubView: 'help' });
-    dispatchAction('b', 'pad', ctx);
-    expect(setPlayingSubView).toHaveBeenCalledWith(null);
-    // Must NOT return to the game from inside a sub-view - only from the
-    // menu root.
-    expect(returnToGame).not.toHaveBeenCalled();
+  it('LB / RB and left / right switch tabs, the right stick scrolls and pressed in switches periods', () => {
+    const { ctx, actions, setPlayingMenuIndex } = inGameMenuCtx();
+    const seen: string[] = [];
+    const off = (['playing_tab', 'playing_scroll', 'leaderboard_input'] as const).map((channel) =>
+      subscribe(channel, (action) => seen.push(`${channel}:${action}`)),
+    );
+    for (const action of [
+      'lb',
+      'rb',
+      'nav_left',
+      'nav_right',
+      'scroll_up',
+      'scroll_down',
+      'rs',
+    ] as const)
+      dispatchAction(action, 'pad', ctx);
+    for (const unsubscribe of off) unsubscribe();
+    expect(seen).toEqual([
+      'playing_tab:prev',
+      'playing_tab:next',
+      'playing_tab:prev',
+      'playing_tab:next',
+      'playing_scroll:up',
+      'playing_scroll:down',
+      'leaderboard_input:next',
+    ]);
+    expect(setPlayingMenuIndex).not.toHaveBeenCalled();
+    expect(actions.navigateCategory).not.toHaveBeenCalled();
   });
 });
 
@@ -457,7 +461,7 @@ describe('main view dispatch', () => {
     const game = makeGame('hk');
     const { ctx, actions, startLaunchOrCountdown } = makeCtx({ currentGame: game });
     dispatchAction('a', 'pad', ctx);
-    expect(startLaunchOrCountdown).toHaveBeenCalledWith(game, 0, null);
+    expect(startLaunchOrCountdown).toHaveBeenCalledWith(game, 0);
     expect(actions.openLaunchPicker).not.toHaveBeenCalled();
   });
 
@@ -534,7 +538,7 @@ describe('launch-options picker', () => {
     ctx.shownOptions = () => [1];
     dispatchAction('a', 'pad', ctx);
     expect(actions.openLaunchPicker).not.toHaveBeenCalled();
-    expect(startLaunchOrCountdown).toHaveBeenCalledWith(ctx.currentGame(), 1, null);
+    expect(startLaunchOrCountdown).toHaveBeenCalledWith(ctx.currentGame(), 1);
     dispatchAction('nav_down', 'pad', ctx);
     expect(actions.openLaunchPicker).not.toHaveBeenCalled();
   });
@@ -588,7 +592,7 @@ describe('launch-options picker', () => {
     });
     dispatchAction('a', 'pad', ctx);
     expect(actions.closeLaunchPicker).toHaveBeenCalledTimes(1);
-    expect(startLaunchOrCountdown).toHaveBeenCalledWith(game, 1, null);
+    expect(startLaunchOrCountdown).toHaveBeenCalledWith(game, 1);
   });
 
   const personalGame = (): Game => {
@@ -616,17 +620,17 @@ describe('launch-options picker', () => {
     dispatchAction('a', 'pad', ctx);
     expect(actions.openLaunchPicker).not.toHaveBeenCalled();
     expect(actions.setView).not.toHaveBeenCalled();
-    expect(startLaunchOrCountdown).toHaveBeenCalledWith(game, 0, null);
+    expect(startLaunchOrCountdown).toHaveBeenCalledWith(game, 0);
   });
 
-  it('A on a slot tile launches the personal-save option on that slot', () => {
+  it('A on the first tile starts a signed-in player on their own save', () => {
     const game = personalGame();
     const { ctx, startLaunchOrCountdown } = makeCtx({
       currentGame: game,
       state: {
         launchPickerOpen: true,
-        // My save 1, My save 2, My save 3, Play
-        selectedLaunchOptionIndex: 1,
+        // My saves, Play
+        selectedLaunchOptionIndex: 0,
         player: {
           ...DEFAULT_PLAYER_STATE,
           enabled: true,
@@ -636,7 +640,7 @@ describe('launch-options picker', () => {
       },
     });
     dispatchAction('a', 'pad', ctx);
-    expect(startLaunchOrCountdown).toHaveBeenCalledWith(game, 1, 2);
+    expect(startLaunchOrCountdown).toHaveBeenCalledWith(game, 1);
   });
 
   it('A on a game whose only visible tile is not option 0 launches that tile', () => {
@@ -657,7 +661,7 @@ describe('launch-options picker', () => {
     const { ctx, actions, startLaunchOrCountdown } = makeCtx({ currentGame: game });
     dispatchAction('a', 'pad', ctx);
     expect(actions.openLaunchPicker).not.toHaveBeenCalled();
-    expect(startLaunchOrCountdown).toHaveBeenCalledWith(game, 1, null);
+    expect(startLaunchOrCountdown).toHaveBeenCalledWith(game, 1);
   });
 
   it('A on a personal-save-only game opens the sign-in panel for a guest', () => {
@@ -954,7 +958,6 @@ describe('player buttons', () => {
       expect(actions.askSignInToLaunch).toHaveBeenCalledWith({
         gameId: 'race',
         optionIndex: index,
-        slot: null,
         guest: allowed,
       });
       expect(actions.closeLaunchPicker).not.toHaveBeenCalled();
@@ -972,14 +975,14 @@ describe('player buttons', () => {
         },
       });
       dispatchAction('a', 'pad', signedIn.ctx);
-      expect(signedIn.startLaunchOrCountdown).toHaveBeenCalledWith(game, 1, null);
+      expect(signedIn.startLaunchOrCountdown).toHaveBeenCalledWith(game, 1);
 
       const free = makeCtx({
         currentGame: game,
         state: { launchPickerOpen: true, selectedLaunchOptionIndex: 0, player: guest },
       });
       dispatchAction('a', 'pad', free.ctx);
-      expect(free.startLaunchOrCountdown).toHaveBeenCalledWith(game, 0, null);
+      expect(free.startLaunchOrCountdown).toHaveBeenCalledWith(game, 0);
       expect(free.actions.askSignInToLaunch).not.toHaveBeenCalled();
     });
 
@@ -998,14 +1001,14 @@ describe('player buttons', () => {
 
     it('X in the panel plays as a guest only where the option allows it', () => {
       const game = challenge();
-      const pending = { gameId: 'race', optionIndex: 1, slot: null, guest: true };
+      const pending = { gameId: 'race', optionIndex: 1, guest: true };
       const allowed = makeCtx({
         state: { view: 'account', player: guest, games: [game], signInToLaunch: pending },
       });
       dispatchAction('x', 'pad', allowed.ctx);
       expect(allowed.actions.setView).toHaveBeenCalledWith('main');
       expect(allowed.actions.closeLaunchPicker).toHaveBeenCalled();
-      expect(allowed.startLaunchOrCountdown).toHaveBeenCalledWith(game, 1, null);
+      expect(allowed.startLaunchOrCountdown).toHaveBeenCalledWith(game, 1);
 
       const required = makeCtx({
         state: {
@@ -1065,7 +1068,7 @@ describe('usage counters', () => {
     const { ctx } = makeCtx({
       state: {
         view: 'account',
-        signInToLaunch: { gameId: 'celeste', optionIndex: 0, slot: null, guest: true },
+        signInToLaunch: { gameId: 'celeste', optionIndex: 0, guest: true },
       },
     });
     signInFunnel.opened(true);

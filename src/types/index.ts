@@ -31,7 +31,7 @@ export type LaunchOption = Launcher & {
   imageUrl: string | null;
   /**
    * `type: personal-save` in the manifest: the game's first PCSX2 /
-   * DuckStation option, started on one of the signed-in player's slots.
+   * DuckStation option, started on the signed-in player's own memory cards.
    */
   personalSave: boolean;
   /**
@@ -148,7 +148,10 @@ export type ControllerAction =
   /** Right trigger: favourite the selected game (signed-in players). */
   | 'rt'
   /** Right stick pressed in: the leaderboard's next period. */
-  | 'rs';
+  | 'rs'
+  /** Right stick up / down: scrolls what is next to the in-game menu. */
+  | 'scroll_up'
+  | 'scroll_down';
 
 export interface NotchConfig {
   /** URL to an image shown in the notch (supports `game-asset://`). */
@@ -276,6 +279,15 @@ export interface GameStartedPayload {
   gameId: string;
   /** `restartable` of the launch option it was started with. */
   restartable: boolean;
+  /** The number of that option (0-based), and the option itself. */
+  option: number;
+  launchOption: LaunchOption | null;
+}
+
+/** The launch option the running game was started with. */
+export interface StartedOption {
+  index: number;
+  option: LaunchOption;
 }
 
 export interface GameStoppedPayload {
@@ -283,6 +295,8 @@ export interface GameStoppedPayload {
   exitCode: number | null;
   /** Closed to be started again: `game_started` or `game_restart_failed` follows. */
   restarting: boolean;
+  /** The signed-in player's save has something new in it. */
+  progressSaved: boolean;
 }
 
 export interface GameRestartFailedPayload {
@@ -300,11 +314,9 @@ export interface PlayerInfo {
   image: string | null;
 }
 
-/** One filled personal memory-card slot of the signed-in player. */
+/** The signed-in player's save of a game: one per game. */
 export interface PlayerSave {
   game: string;
-  /** 1-3. */
-  slot: number;
   updatedAt: string | null;
 }
 
@@ -323,6 +335,8 @@ export interface PlayerStats {
   games: number;
   lastPlayed: PlayedGame | null;
   mostPlayed: PlayedGame | null;
+  /** Game id → seconds; null from an older platform. */
+  playtimeByGame?: Record<string, number> | null;
 }
 
 /** `player_changed` event payload. */
@@ -330,7 +344,7 @@ export interface PlayerChangedPayload {
   player: PlayerInfo | null;
   /** Game ids: last played by the player first, then most recently added. */
   favorites: string[];
-  /** Filled personal slots; a slot that isn't listed is empty. */
+  /** The games the player has a save of. */
   saves: PlayerSave[];
   /** Null for guests, before the first heartbeat, and from an older platform. */
   stats: PlayerStats | null;
@@ -396,11 +410,8 @@ export const DEFAULT_PLAYER_STATE: PlayerUiState = {
  */
 export type PlayingPhase = 'launching' | 'playing' | 'exiting';
 
-/**
- * Sub-view within the playing menu. `null` means the menu's root list is
- * shown; the named values render the per-game help or about-game panels.
- */
-export type PlayingSubView = null | 'help' | 'about-game';
+/** What the in-game menu shows next to its entries; LB / RB switch it. */
+export type PlayingTab = 'help' | 'leaderboard' | 'about';
 
 export interface LockChangedPayload {
   locked: boolean;

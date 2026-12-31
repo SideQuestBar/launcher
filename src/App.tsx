@@ -21,21 +21,15 @@ import CenterPanel from './components/CenterPanel';
 import ExitGameDialog from './components/ExitGameDialog';
 import GameCarousel from './components/GameCarousel';
 import IdleOverlay from './components/IdleOverlay';
+import { buildMenuItems, type PlayingMenuItem } from './components/InGameMenu';
 import LaunchCountdown from './components/LaunchCountdown';
-import LaunchOptionsPicker, {
-  launchOptionLabel,
-  personalSlotLabel,
-} from './components/LaunchOptionsPicker';
+import LaunchOptionsPicker, { launchOptionLabel } from './components/LaunchOptionsPicker';
 import LoadingScreen from './components/LoadingScreen';
 import LockOverlay from './components/LockOverlay';
 import MediaOverlay from './components/MediaOverlay';
 import PlayerBadge from './components/PlayerBadge';
 import PlayerNotice from './components/PlayerNotice';
-import PlayingView, {
-  buildMenuItems,
-  type PlayingMenuItem,
-  type PlayingMenuVisibility,
-} from './components/PlayingView';
+import PlayingView from './components/PlayingView';
 import SettingsMenu from './components/SettingsMenu';
 import TopNotch from './components/TopNotch';
 import { useControllerCount } from './hooks/useControllerCount';
@@ -57,6 +51,7 @@ import { createLibraryReloader } from './lib/libraryReload';
 import { log, logError } from './lib/log';
 import { renderMarkdown } from './lib/markdown';
 import { resolveGameAssetUrls, resolveUiConfigAssetUrls, tileImageUrl } from './lib/media';
+import { keepsProgress } from './lib/progress';
 import { describeActivity } from './lib/uiActivity';
 import { addUsage, countGame, countUsage } from './lib/usage';
 import { createVisitTracker } from './lib/visits';
@@ -70,7 +65,7 @@ import type {
   Game,
   LauncherError,
   PlayingPhase,
-  PlayingSubView,
+  StartedOption,
   UiConfig,
 } from './types';
 
@@ -203,12 +198,13 @@ function LauncherApp() {
   const [gameStartedAt, setGameStartedAt] = createSignal(0);
   // The running game was started with a `restartable` launch option.
   const [restartable, setRestartable] = createSignal(false);
+  // That option, for the in-game menu to say what is being played.
+  const [startedOption, setStartedOption] = createSignal<StartedOption | null>(null);
   // In-game menu state (lives inside the `playing` view). Whether the menu
   // is up is `state.ingameMenuActive` - the single source of truth, in the
   // store, shared with the dispatcher and the backend-driven lifecycle.
-  // Only the cursor position and sub-view are local.
+  // Only the cursor position is local.
   const [playingMenuIndex, setPlayingMenuIndex] = createSignal(0);
-  const [playingSubView, setPlayingSubView] = createSignal<PlayingSubView>(null);
   const generalHelpHtml = useHelpContent();
   // The id of the game currently being displayed by the IdleOverlay. Updated
   // on every slide change; consumed when the slideshow is dismissed by
@@ -349,15 +345,11 @@ function LauncherApp() {
     return 'launching';
   });
 
-  const playingMenuVisibility = createMemo<PlayingMenuVisibility>(() => ({
-    showRestart: restartable(),
-    showSettings: state.uiConfig.inGameMenu.showSettings,
-    showHelp: state.uiConfig.inGameMenu.showHelp,
-    showAboutGame: state.uiConfig.inGameMenu.showAboutGame,
-  }));
-
   const playingMenuItems = createMemo<PlayingMenuItem[]>(() =>
-    buildMenuItems(playingMenuVisibility()),
+    buildMenuItems({
+      showRestart: restartable(),
+      showSettings: state.uiConfig.inGameMenu.showSettings,
+    }),
   );
 
   const { sessionPlaytimeSecs, totalPlaytimeSecs, endPlaytime } = usePlaytime({
@@ -592,7 +584,6 @@ function LauncherApp() {
         inGameIdleFocusIndex,
         idleCountdownActive,
         playingMenuIndex,
-        playingSubView,
         playingPhase,
         currentGame,
         shownOptions: actions.currentShownOptions,
@@ -604,7 +595,6 @@ function LauncherApp() {
         setInGameIdleFocusIndex,
         setIdleCountdownActive,
         setPlayingMenuIndex,
-        setPlayingSubView,
         startLaunchOrCountdown,
         cancelPreLaunch: () => {
           countGame('launch_cancel', state.launchingGame);
@@ -641,6 +631,8 @@ function LauncherApp() {
         p: 'view',
         f: 'rt',
         l: 'rs',
+        PageUp: 'scroll_up',
+        PageDown: 'scroll_down',
       };
 
       // Keys that don't map to a dispatched action but should still advance the
@@ -658,6 +650,8 @@ function LauncherApp() {
         'ArrowRight',
         'ArrowUp',
         'ArrowDown',
+        'PageUp',
+        'PageDown',
         ' ',
       ]);
 
@@ -842,7 +836,7 @@ function LauncherApp() {
           actions,
           setGameStartedAt,
           setRestartable,
-          setPlayingSubView,
+          setStartedOption,
           setCloseConfirmActive,
           setInGameIdlePromptActive,
           setIdleCountdownActive,
@@ -854,6 +848,10 @@ function LauncherApp() {
           bumpLastInput: () => setLastInputAt(performance.now()),
           refetchPlaytimes,
           clearCloseTimeout,
+          onProgressSaved: (gameId) => {
+            const game = state.games.find((g) => g.id === gameId);
+            if (game) showPlayerNotice(actions, t('player.progressSaved', { game: game.title }));
+          },
           onLaunchFailed: launchFailed,
         }),
       );
@@ -948,7 +946,6 @@ function LauncherApp() {
   /** Shows the closing screen until `game_stopped`, with `stop_game` as the way out. */
   function showClosing() {
     actions.setIngameMenuActive(false);
-    setPlayingSubView(null);
     setClosingGame(true);
     // A timer left over from an earlier call would fire `stop_game` up to
     // 30 s later, by which time it could be killing the *next* game.
@@ -995,18 +992,16 @@ function LauncherApp() {
   }
 
   /**
-   * Handle a selection from the consolidated in-game menu. Items: Resume
-   * game, Restart game (a `restartable` launch option), Settings, Help, About game (each individually toggle-able via
-   * config), Exit game. Launcher-wide concerns (Restart launcher, Restart
-   * PC, Shutdown PC) are intentionally NOT exposed here - they live in the
-   * main Settings menu instead.
+   * Handle an entry of the in-game menu: Resume game, Restart game (a
+   * `restartable` launch option), Settings (toggle-able via config), Exit
+   * game. Launcher-wide concerns (Restart launcher, Restart PC, Shutdown PC)
+   * are intentionally NOT exposed here - they live in the main Settings menu
+   * instead.
    */
   function handlePlayingMenuItem(id: PlayingMenuItem['id']) {
     countUsage('ingame_menu', id);
-    if (id === 'help') countGame('game_help', runningGame());
     switch (id) {
       case 'resume':
-        setPlayingSubView(null);
         // `returnToGame` clears `ingameMenuActive` (the single source of
         // truth for "the in-game menu is up").
         returnToGame();
@@ -1029,12 +1024,6 @@ function LauncherApp() {
         // wipe the in-game state - but the lifecycle effect that promotes
         // gameRunning back to 'playing' will re-enter cleanly.
         break;
-      case 'help':
-        setPlayingSubView('help');
-        break;
-      case 'about':
-        setPlayingSubView('about-game');
-        break;
       case 'exit':
         askToClose('exit');
         break;
@@ -1042,23 +1031,23 @@ function LauncherApp() {
   }
 
   /** Begin a launch, either immediately or via the pre-launch countdown. */
-  function startLaunchOrCountdown(game: Game, optionIndex: number, slot: number | null = null) {
+  function startLaunchOrCountdown(game: Game, optionIndex: number) {
     if (state.uiConfig.launchDelaySecs > 0) {
-      actions.setLaunchingGame(game, optionIndex, slot);
+      actions.setLaunchingGame(game, optionIndex);
       invoke('notify_pre_launching', { gameId: game.id }).catch((err) =>
         logError('notify_pre_launching failed', err),
       );
     } else {
       actions.setLaunching(true);
-      doLaunch(game.id, optionIndex, slot);
+      doLaunch(game.id, optionIndex);
     }
   }
 
-  function doLaunch(gameId: string, option: number, slot: number | null) {
+  function doLaunch(gameId: string, option: number) {
     const game = state.games.find((g) => g.id === gameId) ?? null;
     gameViewed(game);
     countGame('game_launch', game);
-    invoke('launch_game', { id: gameId, option, slot }).catch(launchFailed);
+    invoke('launch_game', { id: gameId, option }).catch(launchFailed);
   }
 
   /** No game_started will come: leave the launching screen. */
@@ -1073,7 +1062,6 @@ function LauncherApp() {
   /** Label of the option a multi-option game is launching with, else null. */
   const launchingOptionLabel = createMemo(() => {
     const game = state.launchingGame;
-    if (game && state.launchingSlot !== null) return personalSlotLabel(state.launchingSlot);
     if (!game || game.launchOptions.length < 2) return null;
     const option = game.launchOptions[state.launchingOptionIndex];
     return option ? launchOptionLabel(option, state.launchingOptionIndex) : null;
@@ -1113,7 +1101,7 @@ function LauncherApp() {
               game={game()}
               tiles={actions.currentLaunchTiles()}
               selectedIndex={state.selectedLaunchOptionIndex}
-              keepsProgress={state.player.info !== null && state.player.personalSaves}
+              keepsProgress={keepsProgress(state.player)}
               onLaunch={(index) => {
                 const tile = actions.currentLaunchTiles()[index];
                 if (tile)
@@ -1153,10 +1141,9 @@ function LauncherApp() {
             onLaunch={() => {
               const id = game().id;
               const option = state.launchingOptionIndex;
-              const slot = state.launchingSlot;
               actions.setLaunchingGame(null);
               actions.setLaunching(true);
-              doLaunch(id, option, slot);
+              doLaunch(id, option);
             }}
             onCancel={() => {
               countGame('launch_cancel', game());
@@ -1184,16 +1171,17 @@ function LauncherApp() {
         <PlayingView
           phase={playingPhase()}
           game={runningGame() ?? state.launchingGame ?? currentGame() ?? null}
-          totalPlaytimeSecs={totalPlaytimeSecs()}
-          sessionPlaytimeSecs={sessionPlaytimeSecs()}
+          stationSecs={totalPlaytimeSecs()}
+          sessionSecs={sessionPlaytimeSecs()}
           menuActive={state.ingameMenuActive}
+          menuItems={playingMenuItems()}
           selectedMenuIndex={playingMenuIndex()}
-          subView={playingSubView()}
+          started={startedOption()}
+          player={state.player}
+          menuConfig={state.uiConfig.inGameMenu}
           helpHtml={perGameHelpHtml()}
           generalHelpHtml={generalHelpHtml()}
-          menuVisibility={playingMenuVisibility()}
           onMenuItemClicked={handlePlayingMenuItem}
-          onBackFromSubView={() => setPlayingSubView(null)}
         />
       </Show>
 

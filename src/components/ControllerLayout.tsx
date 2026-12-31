@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { createMemo, For } from 'solid-js';
+import { createMemo, For, Show } from 'solid-js';
 import imgController from '@/assets/controller/controller_xboxseries.svg';
 import imgA from '@/assets/controller/xbox_button_color_a.svg';
 import imgB from '@/assets/controller/xbox_button_color_b.svg';
@@ -21,8 +21,14 @@ import imgLsPress from '@/assets/controller/xbox_stick_l_press.svg';
 import imgRs from '@/assets/controller/xbox_stick_r.svg';
 import imgRsPress from '@/assets/controller/xbox_stick_r_press.svg';
 import { t } from '../i18n';
+import {
+  isPlayStationSymbol,
+  PLAYSTATION_BUTTONS,
+  type PlayStationButton,
+} from '../lib/playstation';
 import type { ControllerLayoutKey, Game } from '../types';
 import s from './ControllerLayout.module.css';
+import PlayStationGlyph, { playStationButtonName } from './PlayStationGlyph';
 
 // Face buttons and bumpers/triggers carry their printed name; the rest are
 // described in words so the alt text re-resolves with the locale.
@@ -80,28 +86,57 @@ export function hasControllerLayout(game: Game | null | undefined): boolean {
 
 interface Props {
   layout: Game['controllerLayout'];
+  /** The game talks about PlayStation buttons: show where each of them is. */
+  playstation?: boolean;
 }
 
-/** The game's button mapping around a controller graphic (in-game Help). */
+interface Binding {
+  key: ControllerLayoutKey;
+  /** What it does in the game; null when the game doesn't say. */
+  label: string | null;
+  button: PlayStationButton | null;
+}
+
+/** What to call a button without an action: only the symbols have a name to learn. */
+const buttonName = (button: PlayStationButton | null) =>
+  button && isPlayStationSymbol(button) ? playStationButtonName(button) : null;
+
+/** The game's button mapping around a controller graphic (in-game menu). */
 export default function ControllerLayout(props: Props) {
   const bindings = (keys: ControllerLayoutKey[]) =>
-    keys.flatMap((key) => {
-      const label = props.layout[key];
-      return label ? [{ key, label }] : [];
+    keys.flatMap<Binding>((key) => {
+      const label = props.layout[key] || null;
+      const button = (props.playstation && PLAYSTATION_BUTTONS[key]) || null;
+      return label || button ? [{ key, label, button }] : [];
     });
   const left = createMemo(() => bindings(LEFT_SIDE));
   const right = createMemo(() => bindings(RIGHT_SIDE));
 
+  const Label = (p: { of: Binding }) => (
+    <Show
+      when={p.of.label}
+      fallback={<span class={`${s.label} ${s.name}`}>{buttonName(p.of.button)}</span>}
+    >
+      {(label) => <span class={s.label}>{label()}</span>}
+    </Show>
+  );
+  const Icon = (p: { of: Binding }) => (
+    <img class={s.icon} src={CONTROLS[p.of.key].src} alt={CONTROLS[p.of.key].name()} />
+  );
+  const Glyph = (p: { of: Binding }) => (
+    <Show when={p.of.button}>{(button) => <PlayStationGlyph button={button()} />}</Show>
+  );
+
   return (
     <section class={s.layout} aria-label={t('help.controls')}>
-      <h2 class={s.heading}>{t('help.controls')}</h2>
       <div class={s.diagram}>
         <ul class={`${s.side} ${s.sideLeft}`}>
           <For each={left()}>
             {(b) => (
               <li class={s.binding}>
-                <span class={s.label}>{b.label}</span>
-                <img class={s.icon} src={CONTROLS[b.key].src} alt={CONTROLS[b.key].name()} />
+                <Label of={b} />
+                <Glyph of={b} />
+                <Icon of={b} />
               </li>
             )}
           </For>
@@ -111,8 +146,9 @@ export default function ControllerLayout(props: Props) {
           <For each={right()}>
             {(b) => (
               <li class={s.binding}>
-                <img class={s.icon} src={CONTROLS[b.key].src} alt={CONTROLS[b.key].name()} />
-                <span class={s.label}>{b.label}</span>
+                <Icon of={b} />
+                <Glyph of={b} />
+                <Label of={b} />
               </li>
             )}
           </For>

@@ -388,28 +388,29 @@ ui:
 
 ### In-game menu
 
-The in-game menu is the modal that opens when the user presses Guide while a
-game is running (on a controller without a Guide button: Start, which otherwise
-belongs to the game). It always offers two entries - **Resume
-game** (top, default focus) and **Close Game** (bottom, danger-tinted) - and
-three optional entries between them, each toggle-able via config. A game
-started with a launch option that is `restartable` also gets **Restart game**,
-right below *Resume game* (see
-[Restarting](game-packages.md#restarting)); that is up to the game's package.
+The in-game menu opens when the user presses Guide while a game is running (on
+a controller without a Guide button: Start, which otherwise belongs to the
+game). On the left it says what was started and who is playing, around the
+entries: **Resume game** (default focus), **Restart game** for a launch option
+that is `restartable` (see [Restarting](game-packages.md#restarting)),
+**Settings** and **Close game**. On the right are tabs, switched with LB / RB
+and scrolled with the right stick: **Controls & help**, **Leaderboard** (when
+the launch option has one) and **About game**. Settings and two of the tabs can
+be left out:
 
 ```yaml
 ui:
   inGameMenu:
     showSettings: true   # access launcher Settings without quitting the game
     showHelp: true       # the game's controller layout + help.md, otherwise the global help
-    showAboutGame: true  # title, year, players, playtime, full description
+    showAboutGame: true  # title, year, players, full description
 ```
 
 | Field | Type | Default | Description |
 |---|---|---|---|
 | `showSettings` | boolean | `true` | Show the "Settings" entry (opens the main Settings panel layered over the playing view; closes back to the in-game menu). |
-| `showHelp` | boolean | `true` | Show the "Help" entry. It shows the running game's controller layout (`controllerLayout` in its manifest) and its `help.md`; only when the game provides neither does it fall back to the launcher-wide `help.md`. |
-| `showAboutGame` | boolean | `true` | Show the "About game" entry, which renders the game's metadata + description. |
+| `showHelp` | boolean | `true` | Show the "Controls & help" tab, the first one. It shows the running game's controller layout (`controllerLayout` in its manifest), for PS1 / PS2 games where the PlayStation buttons are on an Xbox controller, and its `help.md`; only when there is none of them does it fall back to the launcher-wide `help.md`. |
+| `showAboutGame` | boolean | `true` | Show the "About game" tab: the game's metadata + description. |
 
 **Launcher-wide controls (Restart launcher, Restart PC, Shutdown PC) are
 intentionally never exposed in the in-game menu** - restarting the launcher
@@ -417,9 +418,9 @@ or rebooting the cabinet mid-session would lose the player's progress. They
 live in the main Settings menu, and even there they are suppressed while a
 game is running.
 
-The in-game menu also always shows the **live playtime** (persistent total
-plus the current session, ticking every second) regardless of the
-`enablePlaytimeTracking` flag.
+The in-game menu always shows the time played, regardless of the
+`enablePlaytimeTracking` flag: this session, and either the signed-in player's
+own time on the game on every station or, for a guest, the time on this one.
 
 ### Top notch
 

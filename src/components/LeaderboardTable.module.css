@@ -1,0 +1,102 @@
+/* Sizes in em: the panel on the main screen and the in-game menu set their own. */
+.periods {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem;
+}
+
+.period {
+  padding: 0.28em 0.84em;
+  border-radius: 999px;
+  font-size: 0.72em;
+  font-weight: 600;
+  color: var(--text-2);
+  background: var(--surface-inset);
+  transition:
+    background 200ms ease,
+    color 200ms ease;
+}
+
+.period.active {
+  background: var(--focus-bg);
+  color: var(--focus-fg);
+}
+
+.rows {
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  overflow: hidden;
+}
+
+.row {
+  display: grid;
+  grid-template-columns: 2.55em 1fr auto;
+  align-items: baseline;
+  gap: 0.5rem;
+  padding: 0.33em 0.58em;
+  border-radius: var(--radius-sm);
+  font-size: 0.86em;
+  color: var(--text);
+}
+
+.row.me {
+  background: rgba(235, 94, 65, 0.22);
+  box-shadow: inset 0 0 0 1px rgba(235, 94, 65, 0.55);
+}
+
+.you {
+  margin-top: 0.1rem;
+}
+
+.rank {
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-3);
+}
+
+.rank.podium {
+  color: var(--gold);
+}
+
+.player {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+
+.score {
+  display: flex;
+  align-items: baseline;
+  justify-content: flex-end;
+  gap: 0.4rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.detail {
+  display: flex;
+  max-width: 12.9em;
+  font-size: 0.9em;
+  font-weight: 500;
+  color: var(--text-2);
+}
+
+.detailText {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.empty {
+  margin: 0;
+  font-size: 0.86em;
+  line-height: 1.4;
+  color: var(--text-2);
+}
