@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Up to four controllers on PS2 games** - `scripts/setup-machine.sh` sets up PCSX2's multitap for all games and maps controllers 2 to 4 like the first one. *The Simpsons: Hit & Run*, which would count controller 2 twice, gets an input profile of its own. On a cabinet that is already set up, close PCSX2 and run the script again (step 5).
+
 ### Fixed
 
 - `scripts/setup-machine.sh` reports PCSX2 games whose own settings choose another memory card. It looked for those settings in the wrong folder and never found any.

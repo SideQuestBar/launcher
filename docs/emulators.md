@@ -68,7 +68,7 @@ Start it once without a game: `~/.local/bin/PCSX2.AppImage`.
 
 1. **Setup wizard.** Choose the language, and turn **Enable Automatic Updates** off. Select your BIOS in the list. Skip the game folders, SideLauncher passes the disc itself. Connect the controller before the controller page and pick it under **Automatic Mapping**.
 2. **Controller**, *Settings → Controllers*:
-   - Under *Controller Port 1*, type **DualShock 2**. For two-player games map a second controller on *Controller Port 2*.
+   - Under *Controller Port 1*, type **DualShock 2**. The other controllers are set up by the script, see [Up to four controllers](#up-to-four-controllers).
    - **Remove the binding of *Analog*** (right-click it). Automatic mapping puts it on the Guide / Xbox / PS button, the button that opens SideLauncher's menu. Left in place, opening the menu can also switch the analog sticks off in the game.
    - *Hotkeys*: leave them on the keyboard. A controller button on *Open Pause Menu* would give guests PCSX2's menu with all its settings.
 3. **Graphics**, *Settings → Graphics*: leave the renderer on *Automatic* and raise the *Internal Resolution* until the most demanding game no longer runs at full speed, then go one step back. 3x is about 1080p.
@@ -77,6 +77,27 @@ Start it once without a game: `~/.local/bin/PCSX2.AppImage`.
 6. Close PCSX2.
 
 A setting that only one game needs (a different resolution, a widescreen patch) goes into that game's own properties in PCSX2: right-click the game in the list → *Properties*. Add the package's folder as a game directory for that. These settings also apply when SideLauncher starts the same disc.
+
+### Up to four controllers
+
+A PS2 has two controller ports. Games for three or four players need a *multitap*, an adapter with four ports of its own, which PCSX2 emulates. Once the first controller is mapped and PCSX2 is closed, `scripts/setup-machine.sh` (step 5) sets it up for all games:
+
+| Controller | PCSX2's pads | Used by |
+|---|---|---|
+| 1 | `[Pad1]` | every game |
+| 2 | `[Pad2]` and `[Pad3]` | two-player games read `[Pad2]` (port 2), games with multitap support `[Pad3]` |
+| 3, 4 | `[Pad4]`, `[Pad5]` | games with multitap support |
+
+Controllers 2 to 4 get the mapping of the first one, without *Analog* and keyboard keys. A mapping that controller 2 already has on port 2 stays.
+
+**A game where controller 2 is two players at once** reads port 2 along with the multitap. It needs the input profile `Multitap` (`~/.config/PCSX2/inputprofiles/Multitap.ini`, also written by the script), which has nothing in port 2. The script selects it for *The Simpsons: Hit & Run* (`SLES-51897`, CRC `73E68475`). For another game or another version of the disc, create `~/.config/PCSX2/gamesettings/<serial>_<CRC>.ini`, or add its name to `PCSX2_MULTITAP_ONLY` in the script. PCSX2 writes serial and CRC to its log when the game starts.
+
+```ini
+[EmuCore]
+InputProfileName = Multitap
+```
+
+After changing the mapping of the first controller, run the script again: the others and the profile are copies of it.
 
 ## 4. Set up DuckStation (PlayStation 1)
 
@@ -202,6 +223,7 @@ First look at the log, `~/.local/share/bar.side-quest.launcher/sidequest-launche
 | The game ends but PCSX2's menu stays | `-batch` is missing from `defaultArgs`, or from the game's `extraArgs`. |
 | Sticks dead after the Guide menu | Guide is still bound to *Analog*. |
 | The controller does nothing | It was mapped as a different device. Map it again with only the cabinet's controllers connected. With two, check that player 1 is on port 1. |
+| Controller 2 is two players at once, controller 4 can't join | The game needs the `Multitap` input profile: [Up to four controllers](#up-to-four-controllers). |
 | The game keeps running behind the menu | A Flatpak or a wrapper script is configured instead of the AppImage. |
 | "Memory card is unformatted" | [Step 3](#3-set-up-pcsx2-playstation-2), point 5. |
 | "The preset … has no memory cards" | The `memoryCards` folder is empty, or the cards are in a subfolder of it. |

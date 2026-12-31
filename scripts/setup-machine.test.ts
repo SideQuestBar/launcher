@@ -84,6 +84,91 @@ describe.skipIf(process.getuid?.() !== 0)('setup-machine.sh', () => {
     expect(setup('emulator_memory_cards').stdout).toContain("game's own settings");
   });
 
+  describe('the PCSX2 multitap', () => {
+    const PCSX2 = '.config/PCSX2';
+    const GAME = `${PCSX2}/gamesettings/SLES-51897_73E68475.ini`;
+    const INI = `[UI]
+SettingsVersion = 1
+
+[Pad]
+MultitapPort1 = false
+MultitapPort2 = false
+
+[Pad1]
+Type = DualShock2
+AxisScale = 1.33
+Up = SDL-0/DPadUp
+Up = Keyboard/Up
+Analog = SDL-0/Guide
+LUp = SDL-0/-LeftY
+
+[Pad2]
+Type = None
+
+[Pad3]
+Type = None
+
+[GameList]
+RecursivePaths = /games
+`;
+    const pad = (port: number, sdl: number) =>
+      `[Pad${port}]\nType = DualShock2\nAxisScale = 1.33\nUp = SDL-${sdl}/DPadUp\nLUp = SDL-${sdl}/-LeftY\n`;
+    const read = (file: string) => fs.readFileSync(path.join(home, file), 'utf8');
+
+    it('maps controllers 2 to 4 like the first one, the second also on port 2', () => {
+      const ini = inHome(`${PCSX2}/inis/PCSX2.ini`, INI, 0o640);
+      expect(setup('pcsx2_multitap').status).toBe(0);
+      const once = read(`${PCSX2}/inis/PCSX2.ini`);
+      expect(once).toBe(
+        `${INI.replace('Port1 = false', 'Port1 = true')
+          .replace('[Pad2]\nType = None\n', pad(2, 1))
+          .replace('[Pad3]\nType = None\n', pad(3, 1))}\n${pad(4, 2)}\n${pad(5, 3)}`,
+      );
+      expect(fs.statSync(ini)).toMatchObject({ uid, mode: 0o100640 });
+      expect(setup('pcsx2_multitap').status).toBe(0);
+      expect(read(`${PCSX2}/inis/PCSX2.ini`)).toBe(once);
+    });
+
+    it('keeps a mapping of its own for controller 2 on port 2', () => {
+      const own = '[Pad2]\nType = DualShock2\nUp = SDL-1/DPadDown\n';
+      inHome(`${PCSX2}/inis/PCSX2.ini`, INI.replace('[Pad2]\nType = None\n', own), 0o644);
+      expect(setup('pcsx2_multitap').status).toBe(0);
+      expect(read(`${PCSX2}/inis/PCSX2.ini`)).toContain(own);
+      expect(read(`${PCSX2}/inis/PCSX2.ini`)).toContain(pad(3, 1));
+    });
+
+    it('leaves port 2 empty for a game that would count controller 2 twice', () => {
+      inHome(`${PCSX2}/inis/PCSX2.ini`, INI, 0o644);
+      expect(setup('pcsx2_multitap').status).toBe(0);
+      expect(read(GAME)).toBe('[EmuCore]\nInputProfileName = Multitap\n');
+      const profile = read(`${PCSX2}/inputprofiles/Multitap.ini`);
+      expect(profile).toContain('MultitapPort1 = true\n');
+      expect(profile).toContain('Up = SDL-0/DPadUp\n');
+      expect(profile).toContain('[Pad2]\nType = None\n');
+      expect(profile).toContain(`${pad(3, 1)}\n${pad(4, 2)}\n${pad(5, 3)}`);
+      expect(fs.statSync(path.join(home, GAME))).toMatchObject({ uid, mode: 0o100644 });
+    });
+
+    it("keeps the rest of that game's own settings", () => {
+      inHome(`${PCSX2}/inis/PCSX2.ini`, INI, 0o644);
+      inHome(GAME, '[EmuCore/GS]\nupscale_multiplier = 2\n', 0o644);
+      expect(setup('pcsx2_multitap').status).toBe(0);
+      expect(read(GAME)).toBe(
+        '[EmuCore/GS]\nupscale_multiplier = 2\n\n[EmuCore]\nInputProfileName = Multitap\n',
+      );
+    });
+
+    it.each([
+      ['no controller on port 1', INI.replaceAll('SDL-0/', 'Keyboard/'), 'pcsx2_multitap'],
+      ['a dry run', INI, 'DRY_RUN=1; pcsx2_multitap'],
+    ])('changes nothing with %s', (_what, content, command) => {
+      inHome(`${PCSX2}/inis/PCSX2.ini`, content, 0o644);
+      expect(setup(command).status).toBe(0);
+      expect(read(`${PCSX2}/inis/PCSX2.ini`)).toBe(content);
+      expect(fs.readdirSync(path.join(home, PCSX2))).toEqual(['inis']);
+    });
+  });
+
   // An installer's "log in automatically" is in /etc/sddm.conf, which SDDM
   // reads last: over a drop-in, the owner's account won.
   it.each([

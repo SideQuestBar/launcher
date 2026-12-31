@@ -156,6 +156,35 @@ ini_set() {
   install_as "$owner" "$mode" /dev/stdin "$file" <<<"$content"
 }
 
+# ini_section <file> <section>: prints the lines of one section, without blank
+# ones.
+ini_section() {
+  # shellcheck disable=SC2016
+  as_user awk -v header="[$2]" '
+    /^[[:space:]]*\[/ { gsub(/[[:space:]]/, ""); ins = ($0 == header); next }
+    ins && NF' "$1"
+}
+
+# ini_replace <owner> <file> <section> <lines>: gives a section other lines,
+# adding it when it is missing; every other section stays as it was.
+ini_replace() {
+  local owner=$1 file=$2 section=$3 content mode
+  # shellcheck disable=SC2016
+  content=$(ini_lines=$4 as_user awk -v header="[$section]" '
+    function put() { print header; print ENVIRON["ini_lines"]; done = 1 }
+    /^[[:space:]]*\[/ {
+      name = $0
+      gsub(/[[:space:]]/, "", name)
+      ins = (name == header)
+      if (ins) { if (!done) put(); next }
+    }
+    ins && NF { next }
+    { print }
+    END { if (!done) { print ""; put() } }' "$file")
+  mode=$(as_user stat -Lc %a "$file")
+  install_as "$owner" "$mode" /dev/stdin "$file" <<<"$content"
+}
+
 # Pipelines never end in `grep -q` / `head`: under pipefail the writer then
 # dies of SIGPIPE and a match reads as a failure.
 
@@ -712,30 +741,38 @@ step_runners() {
   if ask "    Set up the emulators' memory cards for preset and personal saves?" Y; then
     emulator_memory_cards
   fi
+  if ask "    Set up PCSX2 for up to four controllers (multitap)?" Y; then
+    pcsx2_multitap
+  fi
   return 0
+}
+
+# emulator_ready <name> <settings file>: whether its settings can be changed.
+# The file only exists once the emulator's setup wizard ran, and PCSX2 resets
+# one without its settings version, so a missing one is left for a re-run.
+emulator_ready() {
+  if [[ ! -f $2 ]]; then
+    info "$1: no $2 yet - run $1 once (its setup wizard), then run this script again."
+    return 1
+  fi
+  # The emulator writes its settings back when it exits.
+  if pgrep -u "$KIOSK_USER" -i -f "$1(-qt)?(\.appimage)?( |$)" >/dev/null; then
+    warn "$1 is running: close it and run this script again for its settings."
+    return 1
+  fi
 }
 
 # What preset and personal memory cards (docs/emulators.md §6) need: PCSX2 on
 # one file card in slot 1 named like the presets (Mcd001.ps2), DuckStation on
 # one card per game, the same across the discs of a playlist. The launcher
-# itself only points the card folder elsewhere for a launch. The settings files
-# only exist once the emulator's setup wizard ran, and PCSX2 resets a file
-# without its settings version, so a missing one is left for a re-run.
+# itself only points the card folder elsewhere for a launch.
 emulator_memory_cards() {
   local pcsx2_ini="$HOME_DIR/.config/PCSX2/inis/PCSX2.ini"
   local duckstation_ini="$HOME_DIR/.local/share/duckstation/settings.ini"
   local name file
   for name in PCSX2 DuckStation; do
     if [[ $name == PCSX2 ]]; then file=$pcsx2_ini; else file=$duckstation_ini; fi
-    if [[ ! -f $file ]]; then
-      info "$name: no $file yet - run $name once (its setup wizard), then run this script again."
-      continue
-    fi
-    # The emulator writes its settings back when it exits.
-    if pgrep -u "$KIOSK_USER" -i -f "${name}(-qt)?(\.appimage)?( |$)" >/dev/null; then
-      warn "$name is running: close it and run this script again to set its memory cards."
-      continue
-    fi
+    emulator_ready "$name" "$file" || continue
     if [[ $name == PCSX2 ]]; then
       ini_set "$KIOSK_USER" "$file" MemoryCards Slot1_Enable true
       ini_set "$KIOSK_USER" "$file" MemoryCards Slot1_Filename Mcd001.ps2
@@ -754,6 +791,68 @@ emulator_memory_cards() {
       info "DuckStation: one card per game in slot 1, slot 2 empty ($file)."
     fi
   done
+}
+
+# Games that read controller port 2 along with a multitap in port 1: with the
+# settings for all games, controller 2 would be two of their players. Named like
+# PCSX2 names a game's own settings, <serial>_<CRC>.
+PCSX2_MULTITAP_ONLY=(
+  SLES-51897_73E68475 # The Simpsons: Hit & Run
+)
+
+# pcsx2_pad <lines of pad 1> <controller>: the same mapping for another
+# controller, without the keyboard and without Analog, which PCSX2's automatic
+# mapping puts on the Guide button.
+pcsx2_pad() {
+  sed -E "/^[[:space:]]*Analog[[:space:]]*=/d; /(Keyboard|Pointer-[0-9]+)\//d; s|SDL-0/|SDL-$2/|g" <<<"$1"
+}
+
+# Up to four controllers in PCSX2 (docs/emulators.md §3). With a multitap in
+# port 1, players 1 to 4 are its pads 1, 3, 4 and 5. Games without multitap
+# support only see pads 1 and 2, so controller 2 is on both 2 and 3.
+pcsx2_multitap() {
+  local dir="$HOME_DIR/.config/PCSX2" pad1 pad game settings profile
+  local ini="$dir/inis/PCSX2.ini"
+  emulator_ready PCSX2 "$ini" || return 0
+  if (( DRY_RUN )); then
+    printf '    %s[dry-run] %s: multitap in port 1, controllers 2 to 4 mapped like controller 1; an input profile for %s%s\n' \
+      "$DIM" "$ini" "${PCSX2_MULTITAP_ONLY[*]}" "$RESET"
+    return 0
+  fi
+  pad1=$(ini_section "$ini" Pad1)
+  if [[ $pad1 != *SDL-0/* ]]; then
+    warn "PCSX2: no controller on port 1 yet, so there is no mapping to give to the others. Map it (docs/emulators.md §3), then run this script again."
+    return 0
+  fi
+
+  ini_set "$KIOSK_USER" "$ini" Pad MultitapPort1 true
+  if [[ $(ini_section "$ini" Pad2) != *SDL-1/* ]]; then
+    ini_replace "$KIOSK_USER" "$ini" Pad2 "$(pcsx2_pad "$pad1" 1)"
+  fi
+  profile="[Pad]
+$(ini_section "$ini" Pad)
+
+[Pad1]
+$pad1
+
+[Pad2]
+Type = None"
+  for pad in 3 4 5; do
+    ini_replace "$KIOSK_USER" "$ini" "Pad$pad" "$(pcsx2_pad "$pad1" $((pad - 2)))"
+    profile+=$'\n\n'"[Pad$pad]"$'\n'"$(pcsx2_pad "$pad1" $((pad - 2)))"
+  done
+  info "PCSX2: multitap in port 1, controllers 2 to 4 mapped like controller 1 ($ini)."
+
+  write_file "$KIOSK_USER" 644 "$dir/inputprofiles/Multitap.ini" "$profile"
+  for game in "${PCSX2_MULTITAP_ONLY[@]}"; do
+    settings="$dir/gamesettings/$game.ini"
+    if [[ -f $settings ]]; then
+      ini_set "$KIOSK_USER" "$settings" EmuCore InputProfileName Multitap
+    else
+      write_file "$KIOSK_USER" 644 "$settings" $'[EmuCore]\nInputProfileName = Multitap'
+    fi
+  done
+  info "PCSX2: ${#PCSX2_MULTITAP_ONLY[@]} game(s) with nothing in port 2 (input profile Multitap)."
 }
 
 step_share_button() {
