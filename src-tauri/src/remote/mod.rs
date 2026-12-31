@@ -698,16 +698,19 @@ impl Remote {
     /// Called from the game watcher's exit path: one local fsynced append,
     /// then a wake-up for the uploader. Never blocks on the network.
     /// `restarting`: the player's saves are put away as usual, but the session
-    /// goes on once the game is back.
-    pub fn session_ended(&self, game_id: &str, duration_secs: u64, restarting: bool) {
-        if let Some(players) = &self.players {
-            players.session_ended(game_id);
-        }
+    /// goes on once the game is back. `true` when the signed-in player's save
+    /// has something new in it.
+    pub fn session_ended(&self, game_id: &str, duration_secs: u64, restarting: bool) -> bool {
+        let saved = self
+            .players
+            .as_ref()
+            .is_some_and(|players| players.session_ended(game_id));
         if restarting {
             self.tracker.carry_over(game_id, duration_secs);
         } else {
             self.record_session(game_id, duration_secs);
         }
+        saved
     }
 
     /// Queues the session of `game_id`, `duration_secs` after its last start.
@@ -1263,11 +1266,19 @@ pub fn on_launch(app: &tauri::AppHandle, game_id: &str, option: Option<usize>) {
 }
 
 /// `game_id` stopped after `elapsed_secs` (the playtime clock), for good or to
-/// be started again (`restarting`: still the same session).
-pub fn on_session_end(app: &tauri::AppHandle, game_id: &str, elapsed_secs: u64, restarting: bool) {
+/// be started again (`restarting`: still the same session). `true` when the
+/// signed-in player's save has something new in it.
+pub fn on_session_end(
+    app: &tauri::AppHandle,
+    game_id: &str,
+    elapsed_secs: u64,
+    restarting: bool,
+) -> bool {
+    let mut saved = false;
     with_remote(app, |_, remote| {
-        remote.session_ended(game_id, elapsed_secs, restarting)
+        saved = remote.session_ended(game_id, elapsed_secs, restarting);
     });
+    saved
 }
 
 /// The game `game_id` was closed to be started again, and didn't: its session

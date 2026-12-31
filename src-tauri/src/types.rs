@@ -25,7 +25,7 @@ pub enum LauncherError {
     /// "not supported on this OS" message without an error-shape change.
     UnsupportedPlatform(String),
     /// The memory cards of the launch (a preset, or a signed-in player's
-    /// slot) couldn't be set up, so the emulator game is not started (it
+    /// save) couldn't be set up, so the emulator game is not started (it
     /// would run on a blank or wrong card).
     SavesUnavailable(String),
     /// A player action (sign-in, favourite) failed; the message says why.
@@ -233,7 +233,7 @@ pub struct LaunchOption {
     /// position of this option in the manifest.
     pub image_url: Option<String>,
     /// A `personal-save` option: `launcher` is the game's first PCSX2 /
-    /// DuckStation option, started on one of the signed-in player's slots.
+    /// DuckStation option, started on the signed-in player's own memory cards.
     pub personal_save: bool,
     /// `save` / `preset` (+ `keepProgress`). `None`: the player's own save when one is signed
     /// in, the station's files otherwise.
@@ -352,6 +352,10 @@ pub struct GameStartedPayload {
     pub game_id: String,
     /// [`LaunchOption::restartable`] of the option it was started with.
     pub restartable: bool,
+    /// The number of the option it was started with (0-based), and the option
+    /// itself: the library may have been reloaded since.
+    pub option: usize,
+    pub launch_option: Option<LaunchOption>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -362,6 +366,8 @@ pub struct GameStoppedPayload {
     /// The game was closed to be started again: `game_started` or
     /// `game_restart_failed` follows.
     pub restarting: bool,
+    /// The signed-in player got further: their save has something new in it.
+    pub progress_saved: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]

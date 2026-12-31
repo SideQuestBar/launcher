@@ -70,7 +70,7 @@ use super::model::{
 };
 use super::player::{PlayerState, RemoteSave};
 use super::uploads::{CommonSaveUpload, SaveFile, SaveUpload, SaveVersions, Uploads};
-use crate::memory_cards::{is_valid_card_name, Emulator, MemoryCards, PERSONAL_SLOTS};
+use crate::memory_cards::{is_valid_card_name, Emulator, MemoryCards, STORED_SLOTS};
 use crate::save_files::{self, Matcher, OffLimits};
 use crate::util::lock_or_recover;
 pub use common::{encode_preset, is_valid_preset_key};
@@ -409,6 +409,13 @@ pub struct FileTarget {
     pub off_limits: OffLimits,
 }
 
+/// A player's slot with progress the platform hasn't got yet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SavedSlot {
+    pub player_id: String,
+    pub slot: u8,
+}
+
 /// The signed-in player as far as the launch path is concerned.
 pub struct SaveOwner<'a> {
     pub player_id: &'a str,
@@ -437,7 +444,7 @@ pub struct Saves {
 }
 
 fn is_valid_slot(slot: u8) -> bool {
-    (1..=PERSONAL_SLOTS).contains(&slot)
+    (1..=STORED_SLOTS).contains(&slot)
 }
 
 /// What the save folder holds when the game starts.
@@ -1060,18 +1067,20 @@ impl Saves {
         }
         .and_then(|()| self.unmount_files(active, false));
         match undone {
-            Ok(()) => self.clear_mount(),
+            Ok(_) => self.clear_mount(),
             Err(e) => log::error!("remote: cannot put the station's save files back: {e}"),
         }
     }
 
     /// Ends a save-files mount from whatever phase it is in: collects the
     /// player's progress if the game ran, removes the player's files and
-    /// moves the station's back. Safe to repeat. Call with `lock` held.
-    fn unmount_files(&self, active: &mut ActiveSave, recovered: bool) -> Result<(), String> {
+    /// moves the station's back. Safe to repeat. `true` when a new version of
+    /// the player's save was queued. Call with `lock` held.
+    fn unmount_files(&self, active: &mut ActiveSave, recovered: bool) -> Result<bool, String> {
         let Some(mount) = active.files.clone() else {
-            return Ok(());
+            return Ok(false);
         };
+        let mut saved = false;
         let matcher = Matcher::parse(&mount.rules)?;
         // A game may delete its own save folder, and it goes with the package.
         // That is no empty save: the copy stays as it is.
@@ -1093,7 +1102,7 @@ impl Saves {
             } else if let Some(key) = active.common.clone() {
                 self.collect_common(active, &key, &mount, &matcher, recovered)?;
             } else if !active.player_id.is_empty() {
-                self.collect_files(active, &mount, &matcher, recovered)?;
+                saved = self.collect_files(active, &mount, &matcher, recovered)?;
             }
             phase = Phase::Clearing;
             self.set_phase(active, phase)?;
@@ -1110,18 +1119,20 @@ impl Saves {
         }
         if !self.takes_files_back(&active.game, &mount.root) {
             let why = format!("whose place is gone ({})", mount.root.display());
-            return self.set_stash_aside(&why);
+            self.set_stash_aside(&why)?;
+            return Ok(saved);
         }
         let stash = self.paths.guest_saves_dir();
         for rel in save_files::list_tree(&stash)? {
             save_files::move_file(&stash, &mount.root, &rel)?;
         }
         syncfs(&mount.root);
-        remove_dir_all_if_exists(&stash).map_err(io_err("cannot clear", &stash))
+        remove_dir_all_if_exists(&stash).map_err(io_err("cannot clear", &stash))?;
+        Ok(saved)
     }
 
     /// Queues what the game left in its save folder as the player's newest
-    /// save, when it changed. Call with `lock` held.
+    /// save, when it changed (`true`). Call with `lock` held.
     ///
     /// Links become files of their own first: from then on the save folder
     /// holds everything, whatever happens to the station's copy, so this can
@@ -1133,7 +1144,7 @@ impl Saves {
         mount: &FileMount,
         matcher: &Matcher,
         recovered: bool,
-    ) -> Result<(), String> {
+    ) -> Result<bool, String> {
         let players = self.paths.players_dir();
         for rel in save_files::links_into(&mount.root, matcher, &mount.off_limits, &players)? {
             if matcher.matches(&rel) {
@@ -1174,7 +1185,7 @@ impl Saves {
                 remove_whole(&dir).map_err(io_err("cannot clear", &dir))?;
                 self.forget_known(&active.player_id, &active.game, active.slot);
             }
-            return Ok(());
+            return Ok(false);
         }
         let incoming = dir.with_file_name(format!(
             ".{}.incoming-{}",
@@ -1209,7 +1220,8 @@ impl Saves {
         if !matches!(collected, Ok(true)) {
             discard(&incoming);
         }
-        match collected? {
+        let queued = collected?;
+        match queued {
             true if recovered => log::warn!(
                 "remote: the save of '{}' was still in use when the launcher stopped - it is \
                  queued for upload",
@@ -1218,7 +1230,7 @@ impl Saves {
             true => log::info!("remote: the save of '{}' is queued for upload", active.game),
             false => log::info!("remote: the save of '{}' didn't change", active.game),
         }
-        Ok(())
+        Ok(queued)
     }
 
     /// Finishes a save-files mount that couldn't be taken back when its game
@@ -1292,7 +1304,9 @@ impl Saves {
     /// The session of `game` ended: queue the slot's cards for upload when
     /// they changed. (The emulator gets its own folder back from
     /// [`crate::memory_cards::on_session_end`].)
-    pub fn finish(&self, game: &str) {
+    ///
+    /// Answers whose save, and which slot, has something new in it.
+    pub fn finish(&self, game: &str) -> Option<SavedSlot> {
         // The lock before the slot is released: a sync must find it either
         // mounted or queued, never in between.
         let _guard = lock_or_recover(&self.lock);
@@ -1303,31 +1317,31 @@ impl Saves {
                 _ => None,
             }
         };
-        let Some(mut active) = active else {
-            return;
+        let mut active = active?;
+        let saved = if active.files.is_some() {
+            self.unmount_files(&mut active, false)
+                .map_err(|e| log::error!("remote: cannot collect the save of '{game}': {e}"))
+        } else {
+            self.queue_changes(&active, false)
         };
-        if active.files.is_some() {
-            match self.unmount_files(&mut active, false) {
-                Ok(()) => self.clear_mount(),
-                Err(e) => log::error!("remote: cannot collect the save of '{game}': {e}"),
-            }
-            return;
-        }
         // On failure the mount record stays: the next start tries again.
-        if self.queue_changes(&active, false).is_ok() {
-            self.clear_mount();
-        }
+        let saved = saved.ok()?;
+        self.clear_mount();
+        saved.then_some(SavedSlot {
+            player_id: active.player_id,
+            slot: active.slot,
+        })
     }
 
     /// Queues the cards of `active`'s slot when they changed since it was
-    /// mounted. Call with `lock` held.
-    fn queue_changes(&self, active: &ActiveSave, recovered: bool) -> Result<(), ()> {
+    /// mounted (`true`). Call with `lock` held.
+    fn queue_changes(&self, active: &ActiveSave, recovered: bool) -> Result<bool, ()> {
         let dir = self.slot_dir(&active.player_id, &active.game, active.slot);
         let after = snapshot(&dir).map_err(|e| {
             log::warn!("remote: cannot read {}: {e}", dir.display());
         })?;
         if after == active.baseline {
-            return Ok(());
+            return Ok(false);
         }
         let mut state = self.load_state(&active.player_id);
         self.queue_upload(
@@ -1356,7 +1370,7 @@ impl Saves {
                 active.game
             );
         }
-        Ok(())
+        Ok(true)
     }
 
     /// At startup, before anything else touches the players' folders: a
@@ -1400,7 +1414,7 @@ impl Saves {
         let _guard = lock_or_recover(&self.lock);
         if active.files.is_some() {
             match self.unmount_files(&mut active, true) {
-                Ok(()) => self.clear_mount(),
+                Ok(_) => self.clear_mount(),
                 Err(e) => log::error!("remote: cannot take back the save of a player: {e}"),
             }
             return;

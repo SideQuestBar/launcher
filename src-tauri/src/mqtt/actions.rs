@@ -389,7 +389,6 @@ pub(super) fn dispatch_action(
                         game_id: game_id.clone(),
                         option,
                         launch_option: launch_option.clone(),
-                        slot: None,
                         asked_at: std::time::Instant::now(),
                     };
                     let (app, game_process) = (app_handle.clone(), Arc::clone(game_process));

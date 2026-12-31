@@ -241,6 +241,7 @@ fn finish_session(
     output: &OutputTail,
 ) -> (String, u64, Option<LaunchRequest>) {
     let exit_code = exit.exit_code;
+    let mut progress_saved = false;
     let (gid, elapsed_secs, restart) = end_session(handles, |gid, duration_secs, restarting| {
         let exit = GameExit {
             duration_secs,
@@ -254,7 +255,7 @@ fn finish_session(
         });
         // Remote management's session log uses the same clock as playtime. A
         // local append only - never waits on the network.
-        crate::remote::on_session_end(app_handle, gid, duration_secs, restarting);
+        progress_saved = crate::remote::on_session_end(app_handle, gid, duration_secs, restarting);
         // After the remote hook, which reads a player's cards for upload.
         crate::memory_cards::on_session_end(app_handle, gid);
     });
@@ -269,6 +270,7 @@ fn finish_session(
             game_id: gid.clone(),
             exit_code,
             restarting: restart.is_some(),
+            progress_saved,
         },
     );
     (gid, elapsed_secs, restart)
@@ -755,11 +757,13 @@ impl GameProcessManager {
     }
 
     fn started_payload(&self, game_id: &str) -> GameStartedPayload {
+        let launch = lock_or_recover(&self.session_launch);
+        let request = launch.as_ref().map(|l| &l.request);
         GameStartedPayload {
             game_id: game_id.to_string(),
-            restartable: lock_or_recover(&self.session_launch)
-                .as_ref()
-                .is_some_and(|l| l.request.launch_option.restartable),
+            restartable: request.is_some_and(|r| r.launch_option.restartable),
+            option: request.and_then(|r| r.option).unwrap_or(0),
+            launch_option: request.map(|r| r.launch_option.clone()),
         }
     }
 
@@ -1458,7 +1462,6 @@ mod tests {
                 game_id: "celeste".into(),
                 option: Some(3),
                 launch_option: game.launch_options.remove(0),
-                slot: Some(2),
                 asked_at: Instant::now(),
             },
             restart,
@@ -1473,7 +1476,7 @@ mod tests {
         handles.stop_requested.store(true, Ordering::SeqCst);
 
         let request = take_restart(&handles).expect("a restart was asked for");
-        assert_eq!((request.option, request.slot), (Some(3), Some(2)));
+        assert_eq!(request.option, Some(3));
         assert!(handles.restarting.load(Ordering::SeqCst));
         assert!(
             !handles.stop_requested.load(Ordering::SeqCst),

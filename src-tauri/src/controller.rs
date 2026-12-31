@@ -147,7 +147,8 @@ fn play_rumble(effect: &Effect, gamepad_id: GamepadId) {
 /// Whether an emitted action should trigger nav-feedback rumble. Limited
 /// to the navigation buttons - `a`/`b`/`x`/`y`/`home` are deliberate
 /// menu-action presses where rumble would feel like the pad acknowledging
-/// a launch or a confirmation, which is misleading.
+/// a launch or a confirmation, which is misleading. Scrolling doesn't move
+/// the selection.
 fn is_nav_action(action: &str) -> bool {
     matches!(
         action,
@@ -156,10 +157,7 @@ fn is_nav_action(action: &str) -> bool {
 }
 
 fn is_repeatable(action: &str) -> bool {
-    matches!(
-        action,
-        "nav_left" | "nav_right" | "nav_up" | "nav_down" | "lb" | "rb"
-    )
+    is_nav_action(action) || matches!(action, "scroll_up" | "scroll_down")
 }
 
 /// Whether nav-feedback rumble should fire right now. Suppressed while a
@@ -536,10 +534,8 @@ pub fn spawn_controller_thread(
                         // selection moved opposite to the user's hand. Map
                         // negative → nav_down and positive → nav_up so the
                         // motion matches the physical stick direction.
-                        let (axis_key, neg_action, pos_action) = match axis {
-                            Axis::LeftStickX => ("x", "nav_left", "nav_right"),
-                            Axis::LeftStickY => ("y", "nav_down", "nav_up"),
-                            _ => continue,
+                        let Some((axis_key, neg_action, pos_action)) = axis_actions(axis) else {
+                            continue;
                         };
 
                         let new_dir = if value < -deadzone {
@@ -559,6 +555,7 @@ pub fn spawn_controller_thread(
                             }
                             *prev = new_dir_owned.clone();
                             if let Some(action) = new_dir_owned {
+                                let navigates = is_nav_action(&action);
                                 held_actions.insert((gamepad_id, action.clone()), (now, now));
                                 let _ = app_handle.emit(
                                     "controller_input",
@@ -568,7 +565,8 @@ pub fn spawn_controller_thread(
                                 // Stick direction-change counts as a nav, but
                                 // still gated on the rumble-allowed state so
                                 // the pad doesn't buzz mid-game.
-                                if vibration_enabled.load(Ordering::Relaxed)
+                                if navigates
+                                    && vibration_enabled.load(Ordering::Relaxed)
                                     && !vibration_suppressed.load(Ordering::Relaxed)
                                     && rumble_allowed_in_state(&shared)
                                 {
@@ -709,43 +707,14 @@ fn press(
     }
 }
 
-/// Axis-position-to-nav-action mapping, used by the unit tests.
-///
-/// The production polling loop in `spawn_controller_thread` (see the
-/// `EventType::AxisChanged` arm) inlines the same logic with its own
-/// `prev/new_dir` debounce wrapper, so this helper isn't called from
-/// release code. Kept as a separate function purely so the mapping rules
-/// can be asserted in isolation without driving the full event loop.
-#[cfg(test)]
-/// Returns `Some(action)` once the absolute stick value crosses the supplied
-/// `threshold` (post-deadzone); `None` otherwise.
-///
-/// Y axis polarity matches the production `AxisChanged` handler - on the
-/// hardware we test against (Xbox One via xpadneo, DualShock 4 via hid-sony)
-/// gilrs 0.11 reports LeftStickY positive when the stick is pushed UP, so
-/// positive Y → `nav_up` and negative Y → `nav_down`. The previous version
-/// of the docs swapped this; the source-of-truth is the `EventType::AxisChanged`
-/// arm in `spawn_controller_thread`.
-fn map_axis(axis: Axis, value: f32, threshold: f32) -> Option<&'static str> {
+/// The actions of a stick axis, as (key, negative side, positive side). The
+/// left stick moves the selection, the right one scrolls what is next to it
+/// (the in-game menu); its X axis has no action.
+fn axis_actions(axis: Axis) -> Option<(&'static str, &'static str, &'static str)> {
     match axis {
-        Axis::LeftStickX | Axis::RightStickX => {
-            if value > threshold {
-                Some("nav_right")
-            } else if value < -threshold {
-                Some("nav_left")
-            } else {
-                None
-            }
-        }
-        Axis::LeftStickY | Axis::RightStickY => {
-            if value > threshold {
-                Some("nav_up")
-            } else if value < -threshold {
-                Some("nav_down")
-            } else {
-                None
-            }
-        }
+        Axis::LeftStickX => Some(("x", "nav_left", "nav_right")),
+        Axis::LeftStickY => Some(("y", "nav_down", "nav_up")),
+        Axis::RightStickY => Some(("ry", "scroll_down", "scroll_up")),
         _ => None,
     }
 }
@@ -884,42 +853,34 @@ mod tests {
     // UNIT-R-07: axis-to-action conversion across ±0.0/±0.49/±0.5/±1.0.
 
     #[test]
-    fn axis_within_threshold_returns_none() {
-        // INPUT-04 / INPUT-15: stick noise around ±0.49 must NOT spam nav events.
-        assert_eq!(map_axis(Axis::LeftStickX, 0.0, 0.5), None);
-        assert_eq!(map_axis(Axis::LeftStickX, 0.49, 0.5), None);
-        assert_eq!(map_axis(Axis::LeftStickX, -0.49, 0.5), None);
-        assert_eq!(map_axis(Axis::LeftStickY, 0.4, 0.5), None);
-    }
-
-    #[test]
-    fn axis_just_above_threshold_emits_nav() {
-        // INPUT-04: past ±0.5 → corresponding nav action.
-        assert_eq!(map_axis(Axis::LeftStickX, 0.51, 0.5), Some("nav_right"));
-        assert_eq!(map_axis(Axis::LeftStickX, -0.51, 0.5), Some("nav_left"));
-        assert_eq!(map_axis(Axis::LeftStickX, 1.0, 0.5), Some("nav_right"));
-        assert_eq!(map_axis(Axis::LeftStickX, -1.0, 0.5), Some("nav_left"));
-    }
-
-    #[test]
     fn axis_y_matches_production_polarity() {
         // INPUT-05: on the hardware the production polling code uses,
         // gilrs reports Y-positive when the stick is pushed UP.
-        assert_eq!(map_axis(Axis::LeftStickY, 0.7, 0.5), Some("nav_up"));
-        assert_eq!(map_axis(Axis::LeftStickY, -0.7, 0.5), Some("nav_down"));
+        assert_eq!(
+            axis_actions(Axis::LeftStickY),
+            Some(("y", "nav_down", "nav_up"))
+        );
+        assert_eq!(
+            axis_actions(Axis::LeftStickX),
+            Some(("x", "nav_left", "nav_right"))
+        );
     }
 
     #[test]
-    fn axis_right_stick_mirrors_left() {
-        assert_eq!(map_axis(Axis::RightStickX, 0.8, 0.5), Some("nav_right"));
-        assert_eq!(map_axis(Axis::RightStickY, 0.8, 0.5), Some("nav_up"));
+    fn the_right_stick_scrolls_and_never_moves_the_selection() {
+        let (_, down, up) = axis_actions(Axis::RightStickY).unwrap();
+        assert_eq!((down, up), ("scroll_down", "scroll_up"));
+        for action in [down, up] {
+            assert!(is_repeatable(action) && !is_nav_action(action));
+        }
+        assert_eq!(axis_actions(Axis::RightStickX), None);
     }
 
     #[test]
     fn axis_unknown_returns_none() {
         // Triggers should be unmapped here (they go through Button::LeftTrigger).
-        assert_eq!(map_axis(Axis::LeftZ, 0.9, 0.5), None);
-        assert_eq!(map_axis(Axis::RightZ, 0.9, 0.5), None);
+        assert_eq!(axis_actions(Axis::LeftZ), None);
+        assert_eq!(axis_actions(Axis::RightZ), None);
     }
 
     // UNIT-R-09 (cont.): is_nav_action and is_repeatable parity.

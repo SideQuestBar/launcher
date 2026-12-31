@@ -37,8 +37,6 @@ pub struct LaunchRequest {
     /// The option itself, not looked up again for a restart: the library may
     /// have been reloaded while the game was running.
     pub launch_option: LaunchOption,
-    /// The signed-in player's memory card of a personal-save option.
-    pub slot: Option<u8>,
     pub asked_at: Instant,
 }
 
@@ -400,7 +398,6 @@ impl GameProcessManager {
                 game_id: game_id.into(),
                 option: None,
                 launch_option: game.launch_options.remove(0),
-                slot: None,
                 asked_at,
             },
             restart: false,
@@ -1291,7 +1288,6 @@ mod tests {
                 game_id: "celeste".into(),
                 option: Some(0),
                 launch_option,
-                slot: Some(2),
                 asked_at: Instant::now(),
             },
             restart: false,
@@ -1300,6 +1296,21 @@ mod tests {
 
     fn restart_wanted(m: &GameProcessManager) -> bool {
         m.session_launch.lock().unwrap().as_ref().unwrap().restart
+    }
+
+    #[test]
+    fn the_started_event_says_what_was_started() {
+        let m = dummy_manager();
+        m.pretend_launched("celeste", Instant::now());
+        running(&m, true);
+        let started = std::cell::Cell::new(None);
+        m.with_running_game(|game| started.set(Some(serde_json::json!(game))));
+        let started = started.take().expect("a game is running");
+        assert_eq!(
+            (&started["option"], &started["restartable"]),
+            (&0.into(), &true.into())
+        );
+        assert_eq!(started["launchOption"]["type"], "steam");
     }
 
     #[test]

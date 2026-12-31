@@ -44,7 +44,7 @@ fn run(
         };
         let option = &request.launch_option;
         let env = crate::remote::launch_env(app, game_id, request.option, option);
-        let prepared = crate::memory_cards::prepare_launch(app, game_id, option, request.slot);
+        let prepared = crate::memory_cards::prepare_launch(app, game_id, option);
         let _ = ready.set((request, env));
         prepared
     };
@@ -170,7 +170,6 @@ mod tests {
             game_id: "g".into(),
             option,
             launch_option: games[0].launch_option(option).unwrap().clone(),
-            slot: None,
             asked_at: std::time::Instant::now(),
         }
     }

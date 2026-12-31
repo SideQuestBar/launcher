@@ -193,6 +193,8 @@ pub struct Uploads {
     blob_lock: Mutex<()>,
     tx: Mutex<Option<Sender<()>>>,
     versions: OnceLock<Arc<dyn SaveVersions>>,
+    /// Told when a player's save left the queue.
+    on_save_sent: OnceLock<Box<dyn Fn() + Send + Sync>>,
     /// Saves the platform refused, by job id: when to try each one again.
     deferred: Mutex<HashMap<String, Deferred>>,
 }
@@ -285,12 +287,19 @@ impl Uploads {
             blob_lock: Mutex::new(()),
             tx: Mutex::new(None),
             versions: OnceLock::new(),
+            on_save_sent: OnceLock::new(),
             deferred: Mutex::new(HashMap::new()),
         })
     }
 
     pub fn set_versions(&self, versions: Arc<dyn SaveVersions>) {
         let _ = self.versions.set(versions);
+    }
+
+    /// `f` runs on the upload thread after a player's save left the queue:
+    /// from then on the platform's answer is the newest state again.
+    pub fn on_save_sent(&self, f: Box<dyn Fn() + Send + Sync>) {
+        let _ = self.on_save_sent.set(f);
     }
 
     fn blob_path(&self, sha256: &str) -> PathBuf {
@@ -526,6 +535,23 @@ impl Uploads {
         })
     }
 
+    /// The games of which a save of the player is still waiting to upload.
+    /// None of them when the queue can't be read.
+    pub fn games_with_pending_save(&self, player_id: &str) -> HashSet<String> {
+        self.jobs()
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|j| match j {
+                UploadJob::Save {
+                    player_id: p,
+                    game,
+                    save,
+                } if p == player_id && !save.archive => Some(game),
+                _ => None,
+            })
+            .collect()
+    }
+
     /// Players that still have saves in the queue; `None` when the queue
     /// can't be read (keep every player's cards then).
     pub fn pending_players(&self) -> Option<HashSet<String>> {
@@ -670,6 +696,9 @@ impl Uploads {
                 self.collect_blobs();
                 if let Some(v) = self.versions.get() {
                     v.sweep();
+                }
+                if let (UploadJob::Save { .. }, Some(f)) = (&job, self.on_save_sent.get()) {
+                    f();
                 }
             }
         }

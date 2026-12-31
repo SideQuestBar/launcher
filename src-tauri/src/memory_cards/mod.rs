@@ -33,8 +33,11 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-/// Personal slots per player and game.
-pub const PERSONAL_SLOTS: u8 = 3;
+/// A player has one save per game, in this slot.
+pub const PERSONAL_SLOT: u8 = 1;
+/// Slots a stored save may name: older launchers offered three of them, and
+/// what they left (queued uploads, records, folders) is still theirs.
+pub const STORED_SLOTS: u8 = 3;
 
 const MAX_NAME_LEN: usize = 128;
 
@@ -298,13 +301,11 @@ fn memory_cards(app: &tauri::AppHandle) -> Option<Arc<MemoryCards>> {
 }
 
 /// Right before `game_id` is spawned with `option`: sets up its memory
-/// cards. `slot` (1-based) picks the player's card for a personal-save
-/// option. An error means: don't launch.
+/// cards. An error means: don't launch.
 pub fn prepare_launch(
     app: &tauri::AppHandle,
     game_id: &str,
     option: &LaunchOption,
-    slot: Option<u8>,
 ) -> Result<(), LauncherError> {
     if let Some(saves) = saves(app) {
         saves
@@ -312,7 +313,7 @@ pub fn prepare_launch(
             .map_err(LauncherError::SavesUnavailable)?;
     }
     let cards = cards_of(option);
-    prepare_cards(app, game_id, cards, slot)?;
+    prepare_cards(app, game_id, cards)?;
     if matches!(cards, None | Some((_, Cards::Shared))) {
         prepare_save_files(app, game_id, option)?;
     }
@@ -442,7 +443,6 @@ fn prepare_cards(
     app: &tauri::AppHandle,
     game_id: &str,
     cards: Option<(Emulator, Cards<'_>)>,
-    slot: Option<u8>,
 ) -> Result<(), LauncherError> {
     let Some((emulator, cards)) = cards else {
         return Ok(());
@@ -462,13 +462,10 @@ fn prepare_cards(
             LauncherError::SavesUnavailable(e)
         }),
         Cards::Personal => {
-            let slot = slot
-                .filter(|s| (1..=PERSONAL_SLOTS).contains(s))
-                .ok_or_else(|| LauncherError::SavesUnavailable("no save slot chosen".into()))?;
             let players = crate::remote::players(app).ok_or_else(|| {
                 LauncherError::SavesUnavailable("player sign-in is not enabled".into())
             })?;
-            players.prepare_personal(game_id, emulator, slot)
+            players.prepare_personal(game_id, emulator)
         }
     }
 }

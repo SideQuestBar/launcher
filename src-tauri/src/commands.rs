@@ -127,13 +127,11 @@ fn launchable(
 }
 
 /// Launches game `id` with its launch option at `option` (0-based; the
-/// first option when omitted). `slot` (1-3) picks the signed-in player's
-/// memory card for a personal-save option.
+/// first option when omitted).
 #[tauri::command]
 pub async fn launch_game(
     id: String,
     option: Option<usize>,
-    slot: Option<u8>,
     app_handle: tauri::AppHandle,
     state: State<'_, AppState>,
 ) -> Result<(), LauncherError> {
@@ -151,7 +149,6 @@ pub async fn launch_game(
             game_id: id.clone(),
             option,
             launch_option,
-            slot,
             asked_at,
         };
         blocking(move || {
@@ -953,13 +950,17 @@ mod tests {
         *shared.only_game_id.lock().unwrap() = Some("tetris".into());
         *shared.locked_category_id.lock().unwrap() = Some("arcade".into());
         game_process.pretend_launched("tetris", Instant::now());
+        let mut events = missed();
+        let (event, started) = events.remove(0);
+        assert_eq!(event, "game_started");
         assert_eq!(
-            missed(),
+            (&started["gameId"], &started["restartable"]),
+            (&json!("tetris"), &json!(false))
+        );
+        assert_eq!(started["launchOption"]["type"], "steam");
+        assert_eq!(
+            events,
             [
-                (
-                    "game_started".to_string(),
-                    json!({ "gameId": "tetris", "restartable": false })
-                ),
                 ("lock_changed".to_string(), json!({ "locked": true })),
                 (
                     "only_game_changed".to_string(),

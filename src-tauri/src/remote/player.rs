@@ -16,14 +16,14 @@
 
 use super::client::{ApiError, StationClient};
 use super::model::{now_iso, read_json, remove_file_durable, RemotePaths};
-use super::saves::{FileSource, FileTarget, SaveKind, SaveOwner, Saves};
+use super::saves::{FileSource, FileTarget, SaveKind, SaveOwner, SavedSlot, Saves};
 use super::uploads::{PlayerEventKind, SaveFile, Uploads};
 use crate::config::PlayerConfig;
-use crate::memory_cards::{Emulator, MemoryCards, PERSONAL_SLOTS};
+use crate::memory_cards::{Emulator, MemoryCards, PERSONAL_SLOT};
 use crate::types::LauncherError;
 use crate::util::lock_or_recover;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
@@ -75,7 +75,7 @@ pub enum LoginPoll {
 #[serde(rename_all = "camelCase")]
 pub struct RemoteSave {
     pub game: String,
-    /// 1-3; anything else (or missing) is ignored.
+    /// 1; a platform that predates one save per game may name others.
     #[serde(default)]
     pub slot: u64,
     pub emulator: String,
@@ -108,6 +108,10 @@ pub struct PlayerStats {
     pub last_played: Option<PlayedGame>,
     #[serde(default)]
     pub most_played: Option<PlayedGame>,
+    /// Package id → seconds, for the games they played. `None` from a platform
+    /// that predates it.
+    #[serde(default)]
+    pub playtime_by_game: Option<BTreeMap<String, u64>>,
 }
 
 /// `GET /player` response.
@@ -138,27 +142,46 @@ struct StoredSession {
     player: PlayerInfo,
 }
 
-/// One filled personal slot, as the launch-options picker shows it.
+/// A game the player has a save of, as the launch-options picker shows it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct SlotSummary {
+pub struct SaveSummary {
     pub game: String,
-    pub slot: u8,
     pub updated_at: Option<String>,
 }
 
-fn slot_summaries(saves: &[RemoteSave]) -> Vec<SlotSummary> {
+fn save_summaries(saves: &[RemoteSave]) -> Vec<SaveSummary> {
     saves
         .iter()
-        .filter_map(|s| {
-            let slot = u8::try_from(s.slot).ok()?;
-            (1..=PERSONAL_SLOTS).contains(&slot).then(|| SlotSummary {
-                game: s.game.clone(),
-                slot,
-                updated_at: s.updated_at.clone(),
-            })
+        .filter(|s| s.slot == u64::from(PERSONAL_SLOT))
+        .map(|s| SaveSummary {
+            game: s.game.clone(),
+            updated_at: s.updated_at.clone(),
         })
         .collect()
+}
+
+/// The platform's list, except for the games in `pending`: what it doesn't
+/// have yet is only known here.
+fn merge_saves(
+    remote: Vec<SaveSummary>,
+    local: &[SaveSummary],
+    pending: &HashSet<String>,
+) -> Vec<SaveSummary> {
+    let here = |game: &str| {
+        let kept = pending.contains(game);
+        local.iter().find(|s| kept && s.game == game)
+    };
+    let mut saves: Vec<SaveSummary> = remote
+        .into_iter()
+        .map(|s| here(&s.game).cloned().unwrap_or(s))
+        .collect();
+    for save in local.iter().filter(|s| pending.contains(&s.game)) {
+        if !saves.iter().any(|s| s.game == save.game) {
+            saves.push(save.clone());
+        }
+    }
+    saves
 }
 
 /// What the frontend sees: `player_changed` payload and `get_player_state`.
@@ -167,8 +190,8 @@ fn slot_summaries(saves: &[RemoteSave]) -> Vec<SlotSummary> {
 pub struct PlayerEvent {
     pub player: Option<PlayerInfo>,
     pub favorites: Vec<String>,
-    /// The player's filled personal slots (empty slots aren't listed).
-    pub saves: Vec<SlotSummary>,
+    /// The games the player has a save of.
+    pub saves: Vec<SaveSummary>,
     /// `None` until the first heartbeat answered, and for guests.
     pub stats: Option<PlayerStats>,
     /// Preview packages the player may see and launch ([`PlayerState::previews`]).
@@ -181,7 +204,7 @@ pub struct PlayerEvent {
 struct Active {
     stored: StoredSession,
     favorites: Vec<String>,
-    saves: Vec<SlotSummary>,
+    saves: Vec<SaveSummary>,
     stats: Option<PlayerStats>,
     previews: Vec<String>,
 }
@@ -287,10 +310,12 @@ impl Players {
                 self.saves.set_player(None);
             }
         }
-        self.uploads.start(self.client.clone());
-
         let (tx, rx) = mpsc::channel();
-        *lock_or_recover(&self.tx) = Some(tx);
+        *lock_or_recover(&self.tx) = Some(tx.clone());
+        self.uploads.on_save_sent(Box::new(move || {
+            let _ = tx.send(Cmd::Refresh);
+        }));
+        self.uploads.start(self.client.clone());
         let me = Arc::clone(self);
         let spawned = std::thread::Builder::new()
             .name("remote-player".into())
@@ -353,8 +378,12 @@ impl Players {
         let Some((token, session_id)) = self.token() else {
             return;
         };
+        // A save that is waiting to upload before the platform is asked, or
+        // was queued while it answered, isn't in that answer.
+        let mut pending = self.pending_saves();
         match self.client.player(&token) {
             Ok(state) => {
+                pending.extend(self.pending_saves());
                 if *failing {
                     log::info!("remote: player heartbeat recovered");
                 }
@@ -363,7 +392,8 @@ impl Players {
                     let mut active = lock_or_recover(&self.active);
                     match active.as_mut() {
                         Some(a) if a.stored.session_id == session_id => {
-                            let saves = slot_summaries(&state.saves);
+                            let saves =
+                                merge_saves(save_summaries(&state.saves), &a.saves, &pending);
                             let saves_changed = a.saves != saves;
                             let changed = a.favorites != state.favorites
                                 || a.stored.player != state.player
@@ -398,6 +428,16 @@ impl Players {
                 *failing = true;
             }
         }
+    }
+
+    /// The games of which the signed-in player's save still has to upload.
+    fn pending_saves(&self) -> HashSet<String> {
+        let player = lock_or_recover(&self.active)
+            .as_ref()
+            .map(|a| a.stored.player.id.clone());
+        player
+            .map(|id| self.uploads.games_with_pending_save(&id))
+            .unwrap_or_default()
     }
 
     /// Writes `player.json` while holding `active`: a sign-out removes the
@@ -659,14 +699,9 @@ impl Players {
         }
     }
 
-    /// Right before `game` starts on the signed-in player's `slot`: mounts
-    /// that slot's cards. An error means: don't launch.
-    pub fn prepare_personal(
-        &self,
-        game: &str,
-        emulator: Emulator,
-        slot: u8,
-    ) -> Result<(), LauncherError> {
+    /// Right before `game` starts on the signed-in player's own save: mounts
+    /// its cards. An error means: don't launch.
+    pub fn prepare_personal(&self, game: &str, emulator: Emulator) -> Result<(), LauncherError> {
         let owner = lock_or_recover(&self.active).as_ref().map(|a| {
             (
                 a.stored.player.id.clone(),
@@ -685,9 +720,9 @@ impl Players {
             token: &token,
         };
         self.saves
-            .prepare(&self.client, owner, game, emulator, slot)
+            .prepare(&self.client, owner, game, emulator, PERSONAL_SLOT)
             .map_err(|e| {
-                log::warn!("remote: not launching '{game}' on save {slot}: {e}");
+                log::warn!("remote: not launching '{game}' on the player's save: {e}");
                 LauncherError::SavesUnavailable(e)
             })
     }
@@ -743,8 +778,38 @@ impl Players {
         self.saves.abort();
     }
 
-    pub fn session_ended(&self, game: &str) {
-        self.saves.finish(game);
+    /// The game exited. `true` when the signed-in player got further.
+    ///
+    /// The frontend is told at once that there is a save, and the platform is
+    /// asked for the player's state now rather than at the next heartbeat. It
+    /// can't have the save yet: that is still uploading, and once it is there
+    /// the platform is asked again ([`Uploads::on_save_sent`]).
+    pub fn session_ended(&self, game: &str) -> bool {
+        let saved = self.saves.finish(game);
+        let shown = saved.is_some_and(|saved| self.show_saved(game, &saved));
+        self.refresh();
+        shown
+    }
+
+    /// Lists the save `saved` of `game` as of now, if it is the signed-in
+    /// player's.
+    fn show_saved(&self, game: &str, saved: &SavedSlot) -> bool {
+        {
+            let mut active = lock_or_recover(&self.active);
+            let Some(a) = active
+                .as_mut()
+                .filter(|a| a.stored.player.id == saved.player_id && saved.slot == PERSONAL_SLOT)
+            else {
+                return false;
+            };
+            a.saves.retain(|s| s.game != game);
+            a.saves.push(SaveSummary {
+                game: game.to_string(),
+                updated_at: Some(now_iso()),
+            });
+        }
+        (self.emit)(&self.snapshot_event(None));
+        true
     }
 
     /// The easter egg was found on the station itself. The platform is told
@@ -879,7 +944,8 @@ mod tests {
                   "game": "ico", "title": "ICO",
                   "endedAt": "2026-10-24T21:00:00.000Z", "playtimeSecs": 600
                 },
-                "mostPlayed": { "game": "celeste", "title": "Celeste", "playtimeSecs": 3600 }
+                "mostPlayed": { "game": "celeste", "title": "Celeste", "playtimeSecs": 3600 },
+                "playtimeByGame": { "celeste": 3600, "ico": 1800 }
               },
               "previews": ["celeste.preview"]
             }"#,
@@ -890,6 +956,7 @@ mod tests {
             (stats.playtime_secs, stats.sessions, stats.games),
             (5400, 6, 3)
         );
+        assert_eq!(stats.playtime_by_game.expect("by game")["ico"], 1800);
         let last = stats.last_played.expect("last played");
         assert_eq!((last.title.as_str(), last.playtime_secs), ("ICO", 600));
         assert_eq!(last.ended_at.as_deref(), Some("2026-10-24T21:00:00.000Z"));
@@ -920,11 +987,13 @@ mod tests {
             }"#,
         )
         .unwrap();
-        assert_eq!(never_played.stats.expect("stats").last_played, None);
+        let stats = never_played.stats.expect("stats");
+        assert_eq!(stats.last_played, None);
+        assert_eq!(stats.playtime_by_game, None);
     }
 
     #[test]
-    fn only_slots_1_to_3_reach_the_frontend() {
+    fn one_save_per_game_reaches_the_frontend() {
         let save = |slot: u64| RemoteSave {
             game: "ico".into(),
             slot,
@@ -933,12 +1002,40 @@ mod tests {
             updated_at: Some("t".into()),
             files: vec![],
         };
-        let summaries = slot_summaries(&[save(0), save(1), save(3), save(4), save(300)]);
-        assert_eq!(summaries.iter().map(|s| s.slot).collect::<Vec<_>>(), [1, 3]);
+        let summaries = save_summaries(&[save(0), save(1), save(3), save(300)]);
+        assert_eq!(summaries.len(), 1);
         let v = serde_json::to_value(&summaries[0]).unwrap();
+        assert_eq!(v, serde_json::json!({ "game": "ico", "updatedAt": "t" }));
+    }
+
+    #[test]
+    fn a_save_that_still_uploads_is_not_taken_back_by_the_platforms_answer() {
+        let save = |game: &str, at: &str| SaveSummary {
+            game: game.into(),
+            updated_at: Some(at.into()),
+        };
+        let local = [
+            save("ico", "now"),
+            save("thps4", "now"),
+            save("gone", "old"),
+        ];
+        let pending = HashSet::from(["ico".to_string(), "thps4".to_string()]);
         assert_eq!(
-            v,
-            serde_json::json!({ "game": "ico", "slot": 1, "updatedAt": "t" })
+            merge_saves(
+                vec![save("ico", "old"), save("celeste", "t")],
+                &local,
+                &pending
+            ),
+            [
+                save("ico", "now"),
+                save("celeste", "t"),
+                save("thps4", "now")
+            ]
+        );
+        assert_eq!(
+            merge_saves(vec![save("ico", "t")], &local, &HashSet::new()),
+            [save("ico", "t")],
+            "uploaded: the platform's list again"
         );
     }
 

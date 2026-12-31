@@ -38,6 +38,8 @@ fn sha(data: &[u8]) -> String {
 struct Platform {
     polls: u32,
     ended: bool,
+    /// `GET /player` that were answered with the player's state.
+    player_requests: u32,
     /// `GET /player` answers 503 (the platform is unreachable for it).
     player_down: bool,
     /// Answers to this route (or, with a `/` at its end, those below it) begin
@@ -57,6 +59,8 @@ struct Platform {
     /// `PUT /saves` answers this (status, body) instead of storing.
     saves_fail: Option<(&'static str, &'static str)>,
     refused: u32,
+    /// `PUT /saves` is answered once this is off again.
+    saves_wait: bool,
     saves_put: Vec<serde_json::Value>,
     logouts: Vec<String>,
     blob_requests: u32,
@@ -187,6 +191,11 @@ fn handle(stream: &mut TcpStream, st: &Arc<Mutex<Platform>>) {
             p = st.lock().unwrap();
         }
     }
+    while p.saves_wait && method == "PUT" && route.starts_with("saves/") {
+        drop(p);
+        std::thread::sleep(Duration::from_millis(10));
+        p = st.lock().unwrap();
+    }
     match (method.as_str(), route.as_str()) {
         ("POST", "player/logins") => {
             p.polls = 0;
@@ -213,7 +222,10 @@ fn handle(stream: &mut TcpStream, st: &Arc<Mutex<Platform>>) {
             }
         }
         ("GET", "player") if p.player_down => respond(stream, "503 Service Unavailable", b"{}"),
-        ("GET", "player") => respond(stream, "200 OK", player_state(&p).as_bytes()),
+        ("GET", "player") => {
+            p.player_requests += 1;
+            respond(stream, "200 OK", player_state(&p).as_bytes())
+        }
         ("POST", "player/logout") => {
             let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
             p.logouts.push(v["reason"].as_str().unwrap().to_string());
@@ -433,10 +445,10 @@ fn qr_sign_in_loads_the_card_and_uploads_the_played_one() {
         s.players.state().favorites == ["celeste"]
     });
     let slots = s.players.state().saves;
-    assert_eq!(slots.len(), 1, "only filled slots are listed");
+    assert_eq!(slots.len(), 1);
     assert_eq!(
-        (slots[0].slot, slots[0].updated_at.as_deref()),
-        (1, Some("t"))
+        (slots[0].game.as_str(), slots[0].updated_at.as_deref()),
+        ("ico", Some("t"))
     );
     assert!(s
         .events
@@ -448,9 +460,7 @@ fn qr_sign_in_loads_the_card_and_uploads_the_played_one() {
     // Launch on slot 1: the card is downloaded and PCSX2 pointed at that
     // slot's folder.
     assert_eq!(platform.lock().unwrap().blob_requests, 0);
-    s.players
-        .prepare_personal("ico", Emulator::Pcsx2, 1)
-        .unwrap();
+    s.players.prepare_personal("ico", Emulator::Pcsx2).unwrap();
     assert_eq!(std::fs::read(&card).unwrap(), b"cloud card v3");
     let ini = std::fs::read_to_string(&s.ini).unwrap();
     assert!(
@@ -506,6 +516,52 @@ fn qr_sign_in_loads_the_card_and_uploads_the_played_one() {
     assert_eq!(std::fs::read(&card).unwrap(), b"card after playing");
 }
 
+/// A player's first save showed up as empty until the next heartbeat.
+#[test]
+fn the_save_shows_up_as_soon_as_the_game_exits() {
+    // The upload takes its time; until then the platform says "no save".
+    let (url, platform) = start_platform(Platform {
+        saves_wait: true,
+        ..Platform::default()
+    });
+    let s = station(&url);
+    sign_in(&s);
+    wait_for("the first heartbeat", || {
+        platform.lock().unwrap().player_requests > 0
+    });
+    s.players.prepare_personal("ico", Emulator::Pcsx2).unwrap();
+    assert!(!s.players.session_ended("ico"), "nothing new in it");
+    assert!(s.players.state().saves.is_empty());
+    s.players.prepare_personal("ico", Emulator::Pcsx2).unwrap();
+    let card = write_card(&s.appdata, 1, b"first progress");
+    let before = platform.lock().unwrap().player_requests;
+    assert!(s.players.session_ended("ico"));
+    s.cards.release();
+    assert!(card.exists());
+    let saved = |s: &Station| {
+        let saves = s.players.state().saves;
+        saves.first().map(|save| save.updated_at.clone().unwrap())
+    };
+    let shown = saved(&s).expect("listed at once");
+    assert_eq!(
+        s.events.lock().unwrap().last().unwrap().saves[0].game,
+        "ico",
+        "and the frontend was told"
+    );
+    // Asked right at the exit; its answer doesn't take the save back.
+    wait_for("the check at the exit", || {
+        platform.lock().unwrap().player_requests > before
+    });
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(saved(&s).as_ref(), Some(&shown));
+
+    // Once it is uploaded, the platform is asked again.
+    platform.lock().unwrap().saves_wait = false;
+    wait_for("the platform's own date", || {
+        saved(&s).as_deref() == Some("t")
+    });
+}
+
 #[test]
 fn a_slot_whose_state_is_unknown_cannot_be_started() {
     let (url, platform) = start_platform(Platform {
@@ -516,7 +572,7 @@ fn a_slot_whose_state_is_unknown_cannot_be_started() {
     sign_in(&s);
     let err = s
         .players
-        .prepare_personal("ico", Emulator::Pcsx2, 1)
+        .prepare_personal("ico", Emulator::Pcsx2)
         .unwrap_err();
     assert!(matches!(err, LauncherError::SavesUnavailable(_)), "{err}");
     assert!(
@@ -533,10 +589,8 @@ fn a_slot_whose_state_is_unknown_cannot_be_started() {
     // Back online: the state is established at launch; an empty slot
     // starts on a blank folder.
     platform.lock().unwrap().player_down = false;
-    s.players
-        .prepare_personal("ico", Emulator::Pcsx2, 2)
-        .unwrap();
-    assert!(slot_dir(&s.appdata, 2).is_dir());
+    s.players.prepare_personal("ico", Emulator::Pcsx2).unwrap();
+    assert!(slot_dir(&s.appdata, 1).is_dir());
     s.players.launch_failed();
     s.cards.release();
     assert!(std::fs::read_to_string(&s.ini)
@@ -599,7 +653,7 @@ fn guests_have_no_personal_slots_and_shared_launches_touch_nothing() {
     let before = std::fs::read_to_string(&s.ini).unwrap();
     let err = s
         .players
-        .prepare_personal("ico", Emulator::Pcsx2, 1)
+        .prepare_personal("ico", Emulator::Pcsx2)
         .unwrap_err();
     assert!(matches!(err, LauncherError::SavesUnavailable(_)), "{err}");
     s.cards.mount(Emulator::Pcsx2, None).unwrap();
@@ -691,9 +745,7 @@ fn a_sync_uploads_cards_the_platform_never_got_instead_of_overwriting_them() {
         write_card(appdata, 1, b"played, never uploaded");
     });
     assert!(s.players.signed_in());
-    s.players
-        .prepare_personal("ico", Emulator::Pcsx2, 1)
-        .unwrap();
+    s.players.prepare_personal("ico", Emulator::Pcsx2).unwrap();
 
     wait_for("the save upload", || {
         !platform.lock().unwrap().saves_put.is_empty()
@@ -794,9 +846,7 @@ fn cards_an_older_launcher_left_are_kept_in_the_history_before_a_newer_save_load
         write_card(appdata, 1, b"maybe progress");
     });
     let card = slot_dir(&s.appdata, 1).join("Mcd001.ps2");
-    s.players
-        .prepare_personal("ico", Emulator::Pcsx2, 1)
-        .unwrap();
+    s.players.prepare_personal("ico", Emulator::Pcsx2).unwrap();
     assert_eq!(std::fs::read(&card).unwrap(), b"cloud card v5");
     wait_for("the history upload", || {
         !platform.lock().unwrap().saves_put.is_empty()
@@ -1263,9 +1313,7 @@ fn progress_the_platform_refused_for_good_is_kept_and_sent_again() {
     launch().unwrap();
     std::fs::write(&slot1, "ada 2").unwrap();
     s.players.session_ended("neon");
-    s.players
-        .prepare_personal("ico", Emulator::Pcsx2, 1)
-        .unwrap();
+    s.players.prepare_personal("ico", Emulator::Pcsx2).unwrap();
     std::fs::write(&card, "card 4").unwrap();
     s.players.session_ended("ico");
     s.cards.release();
@@ -1287,9 +1335,7 @@ fn progress_the_platform_refused_for_good_is_kept_and_sent_again() {
     launch().unwrap();
     assert_eq!(std::fs::read_to_string(&slot1).unwrap(), "ada 2");
     s.players.session_ended("neon");
-    s.players
-        .prepare_personal("ico", Emulator::Pcsx2, 1)
-        .unwrap();
+    s.players.prepare_personal("ico", Emulator::Pcsx2).unwrap();
     assert_eq!(std::fs::read(&card).unwrap(), b"card 4");
     s.players.session_ended("ico");
     s.cards.release();
@@ -1727,10 +1773,7 @@ fn a_save_folder_nobody_can_tidy_up_only_stops_its_own_game() {
         )
         .is_err());
     s.players.launch_failed();
-    assert!(s
-        .players
-        .prepare_personal("ico", Emulator::Pcsx2, 1)
-        .is_err());
+    assert!(s.players.prepare_personal("ico", Emulator::Pcsx2).is_err());
     s.players.launch_failed();
     assert_eq!(tree(&elsewhere), pairs(&[("Saves/a.sav", "guest")]));
     assert_eq!(
