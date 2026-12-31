@@ -164,6 +164,27 @@
   color: rgba(255, 255, 255, 0.76);
 }
 
+/* The one way to start the game here (a challenge), before the game itself. */
+.onlyOption {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  padding-left: 0.9rem;
+  border-left: 3px solid var(--accent);
+}
+
+.onlyOption h2 {
+  font-size: 1.15rem;
+  font-weight: 700;
+  letter-spacing: -0.015em;
+}
+
+.scrollContent .onlyOption p {
+  font-size: 1rem;
+  color: var(--text);
+}
+
 /* ── QR code ── */
 
 /* Right column: the leaderboard at the top (below the player badge), the QR

@@ -5,6 +5,7 @@ import { createEffect, createMemo, For, on, onCleanup, onMount, Show } from 'sol
 import { t } from '../i18n';
 import { formatCountries } from '../lib/country';
 import { subscribe } from '../lib/eventBus';
+import { savedText } from '../lib/progress';
 import { fitsQrCode } from '../lib/qrLink';
 import { registerPanelScroller } from '../panelEvents';
 import { useLauncherStore } from '../store';
@@ -48,12 +49,25 @@ export default function CenterPanel() {
   };
   onCleanup(() => registerPanelScroller(null));
 
+  // A game with a single way to start it here (a tab with only its challenge)
+  // starts without the picker, which would have described it.
+  const onlyOption = createMemo(() => {
+    const tiles = actions.currentLaunchTiles();
+    const option = tiles.length === 1 ? tiles[0].option : null;
+    return option?.description && !option.personalSave ? option : null;
+  });
+
+  // The signed-in player's save of this game.
+  const save = createMemo(() =>
+    state.player.info ? state.player.saves.find((each) => each.game === currentGame()?.id) : null,
+  );
+
   // Each game's description starts at the top: down scrolls it before
   // moving on to the launch options, so a scroll position left over from
   // the previous game would skip straight past the text.
   createEffect(
     on(
-      () => currentGame()?.id,
+      () => [currentGame()?.id, onlyOption()?.description],
       () => {
         if (!scrollRef || !scrolled) return;
         scrollRef.scrollTop = 0;
@@ -134,7 +148,9 @@ export default function CenterPanel() {
                 >
                   <span class={s.metaChunk} data-testid="saved-progress">
                     <Save size={14} />
-                    {t('game.savedProgress')}
+                    <Show when={save()} fallback={t('game.savedProgress')}>
+                      {(mine) => savedText(mine().updatedAt)}
+                    </Show>
                   </span>
                 </Show>
                 <Show when={state.player.info && state.player.favorites.includes(game().id)}>
@@ -151,8 +167,16 @@ export default function CenterPanel() {
                 </div>
               </Show>
 
-              <Show when={game().description.length > 0}>
+              <Show when={game().description.length > 0 || onlyOption()}>
                 <div ref={setScrollRef} class={s.scrollContent}>
+                  <Show when={onlyOption()}>
+                    {(option) => (
+                      <section class={s.onlyOption} data-testid="only-option">
+                        <Show when={option().label}>{(label) => <h2>{label()}</h2>}</Show>
+                        <p>{option().description}</p>
+                      </section>
+                    )}
+                  </Show>
                   <For each={game().description}>{(para) => <p>{para}</p>}</For>
                 </div>
               </Show>

@@ -7,7 +7,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { t } from '../i18n';
 import { dispatchPanelInput } from '../panelEvents';
-import { renderWithStore } from '../test-utils';
+import { launchOption, renderWithStore } from '../test-utils';
 import { type Category, DEFAULT_UI_CONFIG, type Game } from '../types';
 import CenterPanel from './CenterPanel';
 
@@ -122,6 +122,48 @@ describe('CenterPanel', () => {
       const { container } = render(saved, cloud);
       expect(container.querySelector('[data-testid="saved-progress"]')).toBeNull();
     }
+  });
+
+  it('says when the player last saved the game', () => {
+    const { getByTestId } = renderWithStore(
+      () => <CenterPanel />,
+      (a) => {
+        a.setData([game({ savedProgress: true })], cats);
+        a.setPlayer({
+          enabled: true,
+          personalSaves: true,
+          info: { id: 'u1', name: 'Ada', image: null },
+          saves: [{ game: 'celeste', updatedAt: '2026-10-24T12:00:00.000Z' }],
+        });
+      },
+    );
+    expect(getByTestId('saved-progress')).toHaveTextContent('Oct 24, 2026');
+  });
+
+  it('describes the only way to start a game, which no picker would', () => {
+    const challenge = launchOption({ label: 'Alcatraz', description: 'Highest score wins.' });
+    const render = (over: Partial<Game>, shownOptions?: Category['shownOptions']) =>
+      renderWithStore(
+        () => <CenterPanel />,
+        (a) => a.setData([game(over)], [{ ...cats[0], shownOptions }]),
+      );
+    const alone = render({ launchOptions: [challenge] });
+    expect(alone.getByTestId('only-option')).toHaveTextContent('AlcatrazHighest score wins.');
+    // Before what the game itself is about.
+    expect(alone.getByText('A mountain to climb.')).toBeInTheDocument();
+    alone.unmount();
+
+    const both = { launchOptions: [launchOption({ label: 'Play' }), challenge] };
+    const picker = render(both);
+    expect(picker.queryByTestId('only-option')).toBeNull();
+    picker.unmount();
+    // A tab that only offers the challenge.
+    const tab = render(both, { celeste: [1] });
+    expect(tab.getByTestId('only-option')).toHaveTextContent('Highest score wins.');
+    tab.unmount();
+
+    const plain = render({});
+    expect(plain.queryByTestId('only-option')).toBeNull();
   });
 
   it('renders tags when present', () => {
