@@ -34,7 +34,7 @@ On the left, what you started, who is playing and for how long, and:
 - **Resume game** - Dismiss the menu and unfreeze the game.
 - **Restart game** - Close the game and start it again the same way. Only for challenges and other launch options that allow it.
 - **Settings** - Same Settings as above, available without quitting.
-- **Close game** - Stop the running game and return to the carousel.
+- **Close Game** - Stop the running game and return to the carousel.
 
 On the right, switched with **LB / RB** and scrolled with the **right stick**:
 

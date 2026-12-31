@@ -171,7 +171,7 @@ See [docs/configuration.md](docs/configuration.md) for the full config reference
 | RT or F | Add / remove the selected game from the signed-in player's favourites |
 | Right stick press or L | Show the leaderboard's next period (today, this month, …) - they also take turns by themselves |
 | Share or Print Screen | Screenshot of the running game, saved to the signed-in player's profile |
-| Guide | Open the in-game menu while a game is running. On a controller without a Guide button, Start does it (otherwise Start belongs to the game). Inside the menu: D-pad up/down to highlight an entry (Resume, Restart for launch options that allow it, Settings, Close game), A to select, LB / RB (or left/right) to switch between Controls & help, Leaderboard and About game, right stick up/down (Page Up / Page Down) to scroll, B / Guide to return to the game. |
+| Guide | Open the in-game menu while a game is running. On a controller without a Guide button, Start does it (otherwise Start belongs to the game). Inside the menu: D-pad up/down to highlight an entry (Resume, Restart for launch options that allow it, Settings, Close Game), A to select, LB / RB (or left/right) to switch between Controls & help, Leaderboard and About game, right stick up/down (Page Up / Page Down) to scroll, B / Guide to return to the game. |
 
 ---
 

@@ -113,7 +113,7 @@
     "launching": "Launching {{ title }}…",
     "closing": "Closing {{ title }}…",
     "unsavedWarning": "Any unsaved progress will be lost.",
-    "closeGameButton": "Close game",
+    "closeGameButton": "Close Game",
     "fallbackTitle": "Game",
     "developedBy": "Developed by {{ developer }}",
     "developedByPublished": "Developed by {{ developer }}, published by {{ publisher }}",

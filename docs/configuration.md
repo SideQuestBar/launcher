@@ -393,7 +393,7 @@ a controller without a Guide button: Start, which otherwise belongs to the
 game). On the left it says what was started and who is playing, around the
 entries: **Resume game** (default focus), **Restart game** for a launch option
 that is `restartable` (see [Restarting](game-packages.md#restarting)),
-**Settings** and **Close game**. On the right are tabs, switched with LB / RB
+**Settings** and **Close Game**. On the right are tabs, switched with LB / RB
 and scrolled with the right stick: **Controls & help**, **Leaderboard** (when
 the launch option has one) and **About game**. Settings and two of the tabs can
 be left out:
