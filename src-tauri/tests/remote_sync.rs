@@ -255,7 +255,7 @@ fn full_sync_resume_apply_cycle() {
     let client = StationClient::new(&cfg(&server.url, TOKEN)).unwrap();
 
     // 1st attempt: the big blob is cut off - nothing staged, part kept.
-    let err = sync(&client, &paths, None, &mut |_, _| {}).unwrap_err();
+    let err = sync(&client, &paths, None, &mut |_| {}).unwrap_err();
     assert!(err.contains(&sha(&big)), "{err}");
     assert!(!paths.staged_json().exists());
     let part = paths.downloads_dir().join(format!("{}.part", sha(&big)));
@@ -264,7 +264,10 @@ fn full_sync_resume_apply_cycle() {
 
     // 2nd attempt resumes with Range and stages everything.
     let mut last = (0, 0);
-    let out = sync(&client, &paths, None, &mut |d, t| last = (d, t)).unwrap();
+    let out = sync(&client, &paths, None, &mut |p| {
+        last = (p.bytes_done, p.bytes_total)
+    })
+    .unwrap();
     assert!(matches!(out, SyncOutcome::Staged { ref revision, .. } if revision == "rev1"));
     assert_eq!(last.0, last.1);
     {
@@ -317,7 +320,7 @@ fn full_sync_resume_apply_cycle() {
 
     // Later sync: If-None-Match carries the applied revision → 304.
     assert_eq!(
-        sync(&client, &paths, Some(&applied), &mut |_, _| {}).unwrap(),
+        sync(&client, &paths, Some(&applied), &mut |_| {}).unwrap(),
         SyncOutcome::Unchanged
     );
     let st = server.state.lock().unwrap();
@@ -375,7 +378,7 @@ fn unknown_token_is_reported_without_leaking_it() {
     let dir = TempDir::new().unwrap();
     let paths = RemotePaths::new(dir.path(), &dir.path().join("games"));
     let client = StationClient::new(&cfg(&server.url, "sls_wrong_secret")).unwrap();
-    let err = sync(&client, &paths, None, &mut |_, _| {}).unwrap_err();
+    let err = sync(&client, &paths, None, &mut |_| {}).unwrap_err();
     assert!(err.contains("401"), "{err}");
     assert!(!err.contains("sls_wrong_secret"), "{err}");
     assert!(!paths.dir.exists() && !paths.staging.exists());

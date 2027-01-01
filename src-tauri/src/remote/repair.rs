@@ -213,7 +213,7 @@ mod tests {
     fn run_sync(src: &FakeSource, p: &RemotePaths) -> SyncOutcome {
         let applied: Option<AppliedDeployment> = read_json(&p.applied_json()).unwrap();
         src.fetched.borrow_mut().clear();
-        sync(src, p, applied.as_ref(), &mut |_, _| {}).unwrap()
+        sync(src, p, applied.as_ref(), &mut |_| {}).unwrap()
     }
 
     fn sync_and_apply(src: &FakeSource, p: &RemotePaths) -> ApplyResult {

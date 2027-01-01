@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - **Up to four controllers on PS2 games** - `scripts/setup-machine.sh` sets up PCSX2's multitap for all games and maps controllers 2 to 4 like the first one. *The Simpsons: Hit & Run*, which would count controller 2 twice, gets an input profile of its own. On a cabinet that is already set up, close PCSX2 and run the script again (step 5).
+- **How far an update is** - while games are downloaded, the SideQuest platform learns every 10 seconds how much of each game is there and how fast it goes, and shows the games that are done and the time left (platform 0.6.0 or later; before, only the bytes of the whole update, every 30 seconds).
 
 ### Changed
 

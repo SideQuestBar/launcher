@@ -57,7 +57,7 @@ use model::{read_json, truncate_chars, AppliedDeployment, RemotePaths, StagedDep
 use player::{PlayerEvent, Players};
 use serde::Serialize;
 use sessions::{Outbox, SessionRecord, SessionTracker, MAX_BATCH};
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
@@ -82,7 +82,9 @@ const RETRY_MAX: Duration = Duration::from_secs(30 * 60);
 /// How often the copies of players' saves are gone through ([`Worker::tidy_saves`]).
 const TIDY_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
 /// While downloading, push progress to the platform at most this often.
-const PROGRESS_STATUS_EVERY: Duration = Duration::from_secs(30);
+const PROGRESS_STATUS_EVERY: Duration = Duration::from_secs(10);
+/// The speed of a download is measured over this long.
+const SPEED_WINDOW: Duration = Duration::from_secs(30);
 /// While a staged deployment waits for the game being played, how often the
 /// remote thread looks again.
 const APPLY_RETRY: Duration = Duration::from_secs(10);
@@ -272,6 +274,10 @@ pub struct SyncStatus {
     pub last_sync_at: Option<String>,
     pub bytes_done: u64,
     pub bytes_total: u64,
+    /// Only while downloading, and once it can be told.
+    pub bytes_per_sec: Option<u64>,
+    /// What changes, only while a sync is running.
+    pub packages: Vec<sync::PackageProgress>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -541,6 +547,8 @@ impl Remote {
                 last_sync_at: None,
                 bytes_done: 0,
                 bytes_total: 0,
+                bytes_per_sec: None,
+                packages: vec![],
             },
             mqtt,
             steam_app_ids: Vec::new(),
@@ -976,7 +984,8 @@ impl Worker {
         self.post_status();
 
         let started = Instant::now();
-        let mut last_post = Instant::now();
+        let mut last_post: Option<Instant> = None;
+        let mut speed = Speed::default();
         let mut progress_report = self.status_report();
         let client = &self.client;
         let status_failing = &mut self.status_failing;
@@ -984,11 +993,17 @@ impl Worker {
             client,
             &self.paths,
             self.applied.as_ref(),
-            &mut |done, total| {
-                progress_report.sync.bytes_done = done;
-                progress_report.sync.bytes_total = total;
-                if last_post.elapsed() >= PROGRESS_STATUS_EVERY {
-                    last_post = Instant::now();
+            &mut |progress| {
+                let now = Instant::now();
+                speed.add(now, progress.received);
+                let sync = &mut progress_report.sync;
+                sync.bytes_done = progress.bytes_done;
+                sync.bytes_total = progress.bytes_total;
+                // The first one right away: it says what there is to load.
+                if last_post.is_none_or(|at| now.duration_since(at) >= PROGRESS_STATUS_EVERY) {
+                    last_post = Some(now);
+                    sync.bytes_per_sec = speed.bytes_per_sec(now, progress.received);
+                    sync.packages.clone_from(&progress.packages);
                     post_status_logged(client, &progress_report, status_failing);
                 }
             },
@@ -1193,6 +1208,41 @@ impl Worker {
         self.outbox
             .ack(&ids)
             .map_err(|e| format!("cannot update the outbox: {e}"))
+    }
+}
+
+/// How fast a download has been going lately.
+#[derive(Default)]
+struct Speed {
+    /// What had arrived at a time, oldest first.
+    samples: VecDeque<(Instant, u64)>,
+}
+
+impl Speed {
+    fn add(&mut self, now: Instant, received: u64) {
+        let since = |at: Instant| now.duration_since(at);
+        if self
+            .samples
+            .back()
+            .is_some_and(|(at, _)| since(*at) < Duration::from_secs(1))
+        {
+            return;
+        }
+        self.samples.push_back((now, received));
+        while self
+            .samples
+            .get(1)
+            .is_some_and(|(at, _)| since(*at) >= SPEED_WINDOW)
+        {
+            self.samples.pop_front();
+        }
+    }
+
+    /// None in the first seconds, when it would only be a guess.
+    fn bytes_per_sec(&self, now: Instant, received: u64) -> Option<u64> {
+        let (at, before) = self.samples.front()?;
+        let secs = now.duration_since(*at).as_secs();
+        (secs >= 5).then(|| received.saturating_sub(*before) / secs)
     }
 }
 
@@ -1420,6 +1470,8 @@ mod tests {
                     last_sync_at: None,
                     bytes_done: 0,
                     bytes_total: 0,
+                    bytes_per_sec: None,
+                    packages: vec![],
                 },
                 mqtt: None,
                 steam_app_ids: vec![],
@@ -1471,7 +1523,7 @@ mod tests {
             launch_options: Default::default(),
             launch_option_ids: Default::default(),
         });
-        sync::sync(&src, &p, None, &mut |_, _| {}).unwrap();
+        sync::sync(&src, &p, None, &mut |_| {}).unwrap();
 
         let library = LibraryStore::load(&p.games, vec![], None);
         let idle = Arc::new(AtomicBool::new(false));
@@ -1503,7 +1555,7 @@ mod tests {
         let manifest: &[u8] = b"title: Celeste\ndeveloper: D\nplayers: 1\nreleaseDate: 2018\n\
             launchers:\n  - type: steam\n    appId: 504230\n";
         let src = FakeSource::new("r1", &[("celeste", &[("manifest.yaml", manifest, 0o644)])]);
-        sync::sync(&src, &p, None, &mut |_, _| {}).unwrap();
+        sync::sync(&src, &p, None, &mut |_| {}).unwrap();
 
         let library = LibraryStore::load(&p.games, vec![], None);
         let mut worker = idle_worker(p, Arc::clone(&library), Arc::default());
@@ -1524,7 +1576,7 @@ mod tests {
         let dir = tempfile::TempDir::new().unwrap();
         let p = paths(&dir);
         let src = FakeSource::new("r1", &[("neon", &[("manifest.yaml", b"n1", 0o644)])]);
-        sync::sync(&src, &p, None, &mut |_, _| {}).unwrap();
+        sync::sync(&src, &p, None, &mut |_| {}).unwrap();
         let root = p.games.canonicalize().unwrap().join("neon/Saves");
         let record = serde_json::json!({
             "playerId": "", "sessionId": "", "game": "neon", "slot": 1,
@@ -1820,6 +1872,12 @@ mod tests {
                 last_sync_at: None,
                 bytes_done: 0,
                 bytes_total: 0,
+                bytes_per_sec: Some(2_500_000),
+                packages: vec![sync::PackageProgress {
+                    id: "celeste".into(),
+                    bytes_done: 10,
+                    bytes_total: 40,
+                }],
             },
             mqtt: Some(MqttIdentity {
                 topic_prefix: "gamestation".into(),
@@ -1865,6 +1923,10 @@ mod tests {
         }
         assert!(v["sync"].get("lastSyncAt").is_some());
         assert!(v["sync"].get("bytesTotal").is_some());
+        assert_eq!(v["sync"]["bytesPerSec"], 2_500_000);
+        assert_eq!(v["sync"]["packages"][0]["id"], "celeste");
+        assert_eq!(v["sync"]["packages"][0]["bytesDone"], 10);
+        assert_eq!(v["sync"]["packages"][0]["bytesTotal"], 40);
     }
 
     #[test]
@@ -1887,6 +1949,33 @@ mod tests {
         assert_eq!(r.duration_secs, MAX_DURATION_SECS);
         assert_eq!(r.controllers_at_start, MAX_CONTROLLERS);
         assert_eq!(r.controllers_max, MAX_CONTROLLERS);
+    }
+
+    #[test]
+    fn the_speed_of_a_download_is_that_of_the_last_half_minute() {
+        const MB: u64 = 1_000_000;
+        let start = Instant::now();
+        let at = |secs: u64| start + Duration::from_secs(secs);
+        let mut speed = Speed::default();
+        assert_eq!(speed.bytes_per_sec(at(0), 0), None);
+        speed.add(at(0), 0);
+        assert_eq!(
+            speed.bytes_per_sec(at(2), 8 * MB),
+            None,
+            "too early to tell"
+        );
+        // A minute at 4 MB/s, then the line gets slower.
+        for s in 1..=60 {
+            speed.add(at(s), s * 4 * MB);
+        }
+        assert_eq!(speed.bytes_per_sec(at(60), 240 * MB), Some(4 * MB));
+        for s in 1..=40 {
+            speed.add(at(60 + s), (240 + s) * MB);
+        }
+        assert_eq!(speed.bytes_per_sec(at(100), 280 * MB), Some(MB));
+        assert!(speed.samples.len() <= 32);
+        // Nothing arrives any more.
+        assert_eq!(speed.bytes_per_sec(at(170), 280 * MB), Some(300_000));
     }
 
     #[test]

@@ -24,6 +24,7 @@ use super::model::{
     AppliedDeployment, Deployment, FileEntry, PackageEntry, RemotePaths, Repair, StagedDeployment,
 };
 use super::repair;
+use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -48,6 +49,28 @@ pub enum SyncOutcome {
     },
 }
 
+/// How far the downloads of a sync are.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Progress {
+    pub bytes_done: u64,
+    pub bytes_total: u64,
+    /// What came over the network in this sync. `bytes_done` also counts what
+    /// an interrupted one had left.
+    pub received: u64,
+    /// The packages that change, in the order they are downloaded.
+    pub packages: Vec<PackageProgress>,
+}
+
+/// The downloads of one package. A file that several need counts for the
+/// first, and what the station has already for none.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PackageProgress {
+    pub id: String,
+    pub bytes_done: u64,
+    pub bytes_total: u64,
+}
+
 /// Removes `staged.json` and every staged tree / download.
 pub fn discard_staged(paths: &RemotePaths) -> Result<(), String> {
     let staged = paths.staged_json();
@@ -66,12 +89,12 @@ fn is_applied(pkg: &PackageEntry, applied: Option<&AppliedDeployment>) -> bool {
         .is_some_and(|m| m.version == pkg.version && m.files == pkg.files)
 }
 
-/// One sync attempt. `progress(bytes_done, bytes_total)` tracks downloads.
+/// One sync attempt. `progress` is told about the downloads.
 pub fn sync(
     src: &dyn SyncSource,
     paths: &RemotePaths,
     applied: Option<&AppliedDeployment>,
-    progress: &mut dyn FnMut(u64, u64),
+    progress: &mut dyn FnMut(&Progress),
 ) -> Result<SyncOutcome, String> {
     let free = || super::metrics::filesystem(&paths.games).map(|(_, free, _)| free);
     sync_into(src, paths, applied, progress, &free)
@@ -82,7 +105,7 @@ fn sync_into(
     src: &dyn SyncSource,
     paths: &RemotePaths,
     applied: Option<&AppliedDeployment>,
-    progress: &mut dyn FnMut(u64, u64),
+    progress: &mut dyn FnMut(&Progress),
     free: &dyn Fn() -> Option<u64>,
 ) -> Result<SyncOutcome, String> {
     // An apply that failed left its journal; it refers to the staged
@@ -238,8 +261,15 @@ struct Source<'a> {
     link: bool,
 }
 
-/// A file still to be fetched, grouped by blob.
+/// A blob still to be fetched, with the files it becomes.
 struct Pending {
+    size: u64,
+    /// The package it counts for: the first that needs it.
+    package: usize,
+    targets: Vec<Target>,
+}
+
+struct Target {
     dest: PathBuf,
     mode: u32,
 }
@@ -309,7 +339,7 @@ fn stage_packages(
     paths: &RemotePaths,
     applied: Option<&AppliedDeployment>,
     to_stage: &[Source],
-    progress: &mut dyn FnMut(u64, u64),
+    progress: &mut dyn FnMut(&Progress),
     free: &dyn Fn() -> Option<u64>,
 ) -> Result<u64, String> {
     let pkgs = paths.pkgs_dir();
@@ -361,11 +391,11 @@ fn stage_packages(
     }
 
     let mut placed: HashMap<String, PathBuf> = HashMap::new();
-    let mut pending: HashMap<String, (u64, Vec<Pending>)> = HashMap::new();
+    let mut pending: HashMap<String, Pending> = HashMap::new();
     let mut pending_order: Vec<String> = Vec::new();
     let mut trees: Vec<(PathBuf, HashSet<PathBuf>)> = Vec::new();
 
-    for Source { pkg, link } in to_stage {
+    for (package, Source { pkg, link }) in to_stage.iter().enumerate() {
         let root = paths.staged_pkg(&pkg.id);
         std::fs::create_dir_all(&root).map_err(io_err("cannot create", &root))?;
         let mut expected: HashSet<PathBuf> = HashSet::new();
@@ -404,23 +434,52 @@ fn stage_packages(
             }
             let slot = pending.entry(f.sha256.clone()).or_insert_with(|| {
                 pending_order.push(f.sha256.clone());
-                (f.size, Vec::new())
+                Pending {
+                    size: f.size,
+                    package,
+                    targets: Vec::new(),
+                }
             });
-            slot.1.push(Pending { dest, mode: f.mode });
+            slot.targets.push(Target { dest, mode: f.mode });
         }
         trees.push((root, expected));
     }
 
-    let total: u64 = pending.values().map(|(size, _)| *size).sum();
-    let mut done: u64 = 0;
-    progress(0, total);
+    let mut state = Progress {
+        bytes_total: pending.values().map(|blob| blob.size).sum(),
+        packages: to_stage
+            .iter()
+            .map(|Source { pkg, .. }| PackageProgress {
+                id: pkg.id.clone(),
+                bytes_done: 0,
+                bytes_total: 0,
+            })
+            .collect(),
+        ..Progress::default()
+    };
+    for blob in pending.values() {
+        state.packages[blob.package].bytes_total += blob.size;
+    }
+    progress(&state);
     for sha in &pending_order {
-        let (size, targets) = &pending[sha];
+        let Pending {
+            size,
+            package,
+            targets,
+        } = &pending[sha];
         let part = downloads.join(format!("{sha}.part"));
         let left = size.saturating_sub(std::fs::metadata(&part).map_or(0, |m| m.len()));
         check_space(left, free())?;
-        src.fetch_blob(sha, &part, *size, &mut |cur| progress(done + cur, total))
-            .map_err(|e| format!("download of blob {sha} failed: {e}"))?;
+        let (done, of_package) = (state.bytes_done, state.packages[*package].bytes_done);
+        let mut before = None;
+        src.fetch_blob(sha, &part, *size, &mut |cur| {
+            // The first call tells what was there already.
+            state.received += cur.saturating_sub(before.replace(cur).unwrap_or(cur));
+            state.bytes_done = done + cur;
+            state.packages[*package].bytes_done = of_package + cur;
+            progress(&state);
+        })
+        .map_err(|e| format!("download of blob {sha} failed: {e}"))?;
         let got = sha256_file(&part).map_err(io_err("cannot read", &part))?;
         if got != *sha {
             let _ = std::fs::remove_file(&part);
@@ -439,15 +498,16 @@ fn stage_packages(
                 Some(from) => copy_file(from, &t.dest, t.mode)?,
             }
         }
-        done += size;
-        progress(done, total);
+        state.bytes_done = done + size;
+        state.packages[*package].bytes_done = of_package + size;
+        progress(&state);
     }
     // Last, so the parent directories of pending files aren't pruned as empty.
     for (root, expected) in &trees {
         prune_tree(root, Path::new(""), expected).map_err(io_err("cannot clean up", root))?;
     }
     remove_dir_all_if_exists(&downloads).map_err(io_err("cannot remove", &downloads))?;
-    Ok(total)
+    Ok(state.bytes_total)
 }
 
 /// Whether `path` is a regular file with `entry`'s size and hash.
@@ -687,6 +747,95 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn progress_is_told_for_each_package_that_changes() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let p = paths(&dir);
+        let old: &[FakeFile] = &[("manifest.yaml", b"title: Same", 0o644)];
+        let v1 = FakeSource::new("r1", &[("same", old)]);
+        sync(&v1, &p, None, &mut |_| {}).unwrap();
+        crate::remote::apply::apply_pending(&p);
+        let mut v2 = FakeSource::new(
+            "r2",
+            &[
+                ("same", old),
+                (
+                    "celeste",
+                    &[
+                        ("manifest.yaml", b"title: C", 0o644),
+                        ("lib", b"0123456789", 0o644),
+                    ],
+                ),
+                (
+                    "hades",
+                    &[
+                        ("manifest.yaml", b"title: Hades", 0o644),
+                        ("lib", b"0123456789", 0o644),
+                    ],
+                ),
+                ("copy", old),
+            ],
+        );
+        v2.dep.games[0].version = v1.dep.games[0].version.clone();
+
+        let mut seen: Vec<Progress> = Vec::new();
+        let applied = applied(&v1.dep);
+        sync(&v2, &p, Some(&applied), &mut |now| seen.push(now.clone())).unwrap();
+        let told = |now: &Progress| {
+            now.packages
+                .iter()
+                .map(|g| (g.id.clone(), g.bytes_done, g.bytes_total))
+                .collect::<Vec<_>>()
+        };
+        let list = |celeste, hades| {
+            vec![
+                ("celeste".to_string(), celeste, 18),
+                // Everything in it is on the station already.
+                ("copy".to_string(), 0, 0),
+                // The library is loaded once, for the first that needs it.
+                ("hades".to_string(), hades, 12),
+            ]
+        };
+        assert_eq!(told(&seen[0]), list(0, 0));
+        assert!(seen.iter().any(|now| told(now) == list(18, 0)));
+        let last = seen.last().unwrap();
+        assert_eq!(told(last), list(18, 12));
+        for now in &seen {
+            let sum: u64 = now.packages.iter().map(|g| g.bytes_done).sum();
+            assert_eq!((now.bytes_done, now.bytes_total), (sum, 30));
+        }
+    }
+
+    /// A download that an earlier sync had begun.
+    struct Resumed(FakeSource);
+    impl SyncSource for Resumed {
+        fn deployment(&self, inm: Option<&str>) -> Result<Option<Deployment>, ApiError> {
+            self.0.deployment(inm)
+        }
+        fn fetch_blob(
+            &self,
+            sha256: &str,
+            part: &Path,
+            size: u64,
+            progress: &mut dyn FnMut(u64),
+        ) -> Result<(), ApiError> {
+            progress(size - 4);
+            progress(size - 1);
+            self.0.fetch_blob(sha256, part, size, progress)
+        }
+    }
+
+    #[test]
+    fn what_an_earlier_sync_left_was_not_received_now() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let p = paths(&dir);
+        let files: &[FakeFile] = &[("manifest.yaml", b"title: C", 0o644)];
+        let src = Resumed(FakeSource::new("r1", &[("celeste", files)]));
+        let mut last = Progress::default();
+        sync(&src, &p, None, &mut |now| last = now.clone()).unwrap();
+        assert_eq!((last.bytes_done, last.received), (8, 4));
+    }
+
+    #[test]
     fn sync_stages_every_file_and_writes_staged_json() {
         let dir = tempfile::TempDir::new().unwrap();
         let p = paths(&dir);
@@ -702,7 +851,10 @@ pub(crate) mod tests {
             )],
         );
         let mut last = (0, 0);
-        let out = sync(&src, &p, None, &mut |d, t| last = (d, t)).unwrap();
+        let out = sync(&src, &p, None, &mut |p| {
+            last = (p.bytes_done, p.bytes_total)
+        })
+        .unwrap();
         assert!(
             matches!(out, SyncOutcome::Staged { ref revision, packages: 1, .. } if revision == "r1")
         );
@@ -739,7 +891,7 @@ pub(crate) mod tests {
 
         // Second sync: the fake answers 304 to the staged revision.
         assert_eq!(
-            sync(&src, &p, None, &mut |_, _| {}).unwrap(),
+            sync(&src, &p, None, &mut |_| {}).unwrap(),
             SyncOutcome::Unchanged
         );
     }
@@ -750,11 +902,11 @@ pub(crate) mod tests {
         let p = paths(&dir);
         let src = FakeSource::new("r1", &[("g", &[("manifest.yaml", b"abc", 0o644)])]);
         *src.corrupt.borrow_mut() = Some(sha(b"abc"));
-        let err = sync(&src, &p, None, &mut |_, _| {}).unwrap_err();
+        let err = sync(&src, &p, None, &mut |_| {}).unwrap_err();
         assert!(err.contains("verification"), "{err}");
         assert!(!p.staged_json().exists());
 
-        sync(&src, &p, None, &mut |_, _| {}).unwrap();
+        sync(&src, &p, None, &mut |_| {}).unwrap();
         assert!(p.staged_json().exists());
     }
 
@@ -797,7 +949,7 @@ pub(crate) mod tests {
                 &[("manifest.yaml", b"v2", 0o644), ("data.bin", &big, 0o644)],
             )],
         );
-        sync(&v2, &p, Some(&applied), &mut |_, _| {}).unwrap();
+        sync(&v2, &p, Some(&applied), &mut |_| {}).unwrap();
         assert_eq!(
             *v2.fetched.borrow(),
             vec![sha(b"v2")],
@@ -851,7 +1003,7 @@ pub(crate) mod tests {
                 ("g", &[settings, ("new.txt", b"2", 0o644)]),
             ],
         );
-        sync(&v2, &p, Some(&applied(&v1.dep)), &mut |_, _| {}).unwrap();
+        sync(&v2, &p, Some(&applied(&v1.dep)), &mut |_| {}).unwrap();
         assert_eq!(*v2.fetched.borrow(), vec![sha(b"2")], "the rest is here");
         std::fs::write(live.join("settings.ini"), "volume=0").unwrap();
         for id in ["a.preview", "g"] {
@@ -877,7 +1029,7 @@ pub(crate) mod tests {
         // "12345" is needed twice; on btrfs and XFS that takes no space.
         std::fs::create_dir_all(&p.staging).unwrap();
         let needs = if shares_blocks(&p.staging) { 8 } else { 13 };
-        let sync = |free: u64| sync_into(&src, &p, None, &mut |_, _| {}, &|| Some(free));
+        let sync = |free: u64| sync_into(&src, &p, None, &mut |_| {}, &|| Some(free));
 
         let err = sync(RESERVE + needs - 1).unwrap_err();
         assert_eq!(
@@ -892,7 +1044,7 @@ pub(crate) mod tests {
 
         // What needs no space always gets through: it may make some.
         let empty = FakeSource::new("r2", &[]);
-        sync_into(&empty, &p, None, &mut |_, _| {}, &|| Some(0)).unwrap();
+        sync_into(&empty, &p, None, &mut |_| {}, &|| Some(0)).unwrap();
         assert!(p.staged_json().exists());
     }
 
@@ -929,7 +1081,7 @@ pub(crate) mod tests {
                 assert!(!stale.exists(), "nobody needs it, so it has to go first");
                 Some(free)
             };
-            sync_into(&v2, &p, Some(&applied(&v1.dep)), &mut |_, _| {}, &free)
+            sync_into(&v2, &p, Some(&applied(&v1.dep)), &mut |_| {}, &free)
         };
         assert!(sync(RESERVE + 1).is_err());
         assert!(part.exists(), "kept for the next try");
@@ -958,7 +1110,7 @@ pub(crate) mod tests {
         };
         let sync = |free: u64| {
             let applied = applied(&v1.dep);
-            sync_into(&v1, &p, Some(&applied), &mut |_, _| {}, &|| Some(free))
+            sync_into(&v1, &p, Some(&applied), &mut |_| {}, &|| Some(free))
         };
         let err = sync(RESERVE + copy + 2).unwrap_err();
         assert!(err.contains("not enough disk space"), "{err}");
@@ -977,7 +1129,7 @@ pub(crate) mod tests {
             &[("g", &[("a", b"12345", 0o644), ("b", b"123", 0o644)])],
         );
         let free = std::cell::Cell::new(RESERVE + 100);
-        let sync = || sync_into(&src, &p, None, &mut |_, _| {}, &|| Some(free.get()));
+        let sync = || sync_into(&src, &p, None, &mut |_| {}, &|| Some(free.get()));
 
         // Enough space, but the second file arrives broken.
         *src.corrupt.borrow_mut() = Some(sha(b"123"));
@@ -1016,7 +1168,7 @@ pub(crate) mod tests {
 
         let mut v2 = FakeSource::new("r2", &[("g", &[data, ("new.txt", b"2", 0o644)])]);
         v2.dep.games.push(v1.dep.games[1].clone());
-        sync(&v2, &p, Some(&applied(&v1.dep)), &mut |_, _| {}).unwrap();
+        sync(&v2, &p, Some(&applied(&v1.dep)), &mut |_| {}).unwrap();
         let staged = p.staged_pkg("g").join("data.bin");
         assert_eq!(std::fs::read(&staged).unwrap(), big);
         assert_ne!(ino(&staged), ino(&other));
@@ -1041,7 +1193,7 @@ pub(crate) mod tests {
         let mut v2 = FakeSource::new("r2", &[("local", &[("manifest.yaml", b"l", 0o644)])]);
         v2.dep.games.insert(0, v1.dep.games[0].clone());
 
-        let out = sync(&v2, &p, Some(&applied), &mut |_, _| {}).unwrap();
+        let out = sync(&v2, &p, Some(&applied), &mut |_| {}).unwrap();
         assert!(
             matches!(out, SyncOutcome::Staged { packages: 0, .. }),
             "{out:?}"
@@ -1056,7 +1208,7 @@ pub(crate) mod tests {
         let dir = tempfile::TempDir::new().unwrap();
         let p = paths(&dir);
         let r2 = FakeSource::new("r2", &[("g", &[("manifest.yaml", b"2", 0o644)])]);
-        sync(&r2, &p, None, &mut |_, _| {}).unwrap();
+        sync(&r2, &p, None, &mut |_| {}).unwrap();
         assert!(p.staged_json().exists());
 
         let r1 = FakeSource::new("r1", &[("g", &[("manifest.yaml", b"1", 0o644)])]);
@@ -1071,7 +1223,7 @@ pub(crate) mod tests {
             previews: vec![],
         };
         assert_eq!(
-            sync(&r1, &p, Some(&applied), &mut |_, _| {}).unwrap(),
+            sync(&r1, &p, Some(&applied), &mut |_| {}).unwrap(),
             SyncOutcome::UpToDate
         );
         assert!(!p.staged_json().exists());
@@ -1084,7 +1236,7 @@ pub(crate) mod tests {
         let p = paths(&dir);
         let r2 = FakeSource::new("r2", &[("g", &[("manifest.yaml", b"2", 0o644)])]);
         *r2.corrupt.borrow_mut() = Some(sha(b"2"));
-        sync(&r2, &p, None, &mut |_, _| {}).unwrap_err();
+        sync(&r2, &p, None, &mut |_| {}).unwrap_err();
         assert!(!p.staged_json().exists());
         assert!(p.pkgs_dir().exists());
 
@@ -1100,7 +1252,7 @@ pub(crate) mod tests {
             previews: vec![],
         };
         assert_eq!(
-            sync(&r1, &p, Some(&applied), &mut |_, _| {}).unwrap(),
+            sync(&r1, &p, Some(&applied), &mut |_| {}).unwrap(),
             SyncOutcome::Unchanged
         );
         assert!(!p.staging.exists());
@@ -1113,7 +1265,7 @@ pub(crate) mod tests {
         std::fs::create_dir_all(&p.dir).unwrap();
         std::fs::write(p.journal_json(), "{}").unwrap();
         let src = FakeSource::new("r1", &[("g", &[("manifest.yaml", b"x", 0o644)])]);
-        let err = sync(&src, &p, None, &mut |_, _| {}).unwrap_err();
+        let err = sync(&src, &p, None, &mut |_| {}).unwrap_err();
         assert!(err.contains("did not finish"), "{err}");
         assert!(!p.staging.exists());
     }
@@ -1126,9 +1278,9 @@ pub(crate) mod tests {
             "r1",
             &[("g", &[("a", b"file-a", 0o644), ("old.txt", b"old", 0o644)])],
         );
-        sync(&r1, &p, None, &mut |_, _| {}).unwrap();
+        sync(&r1, &p, None, &mut |_| {}).unwrap();
         let r2 = FakeSource::new("r2", &[("g", &[("a/b", b"nested", 0o644)])]);
-        sync(&r2, &p, None, &mut |_, _| {}).unwrap();
+        sync(&r2, &p, None, &mut |_| {}).unwrap();
         let root = p.staged_pkg("g");
         assert_eq!(std::fs::read(root.join("a/b")).unwrap(), b"nested");
         assert!(!root.join("old.txt").exists());

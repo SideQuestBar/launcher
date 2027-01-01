@@ -547,7 +547,7 @@ mod tests {
 
     fn stage(src: &FakeSource, p: &RemotePaths) {
         let applied: Option<AppliedDeployment> = read_json(&p.applied_json()).unwrap();
-        let out = sync(src, p, applied.as_ref(), &mut |_, _| {}).unwrap();
+        let out = sync(src, p, applied.as_ref(), &mut |_| {}).unwrap();
         assert!(matches!(out, SyncOutcome::Staged { .. }), "{out:?}");
     }
 
