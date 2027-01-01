@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// ControllerLayout - a game's button mapping around a controller graphic,
+// ControllerLayout - a game's button mapping around a drawing of the controller,
 // shown first in the in-game menu.
 
 import { render } from '@solidjs/testing-library';
@@ -19,7 +19,7 @@ describe('ControllerLayout', () => {
 
     const [left, right] = container.querySelectorAll('ul');
     expect(left.textContent).toBe('AimMove');
-    expect(right.textContent).toBe('JumpPause');
+    expect(right.textContent).toBe('PauseJump');
   });
 
   it('skips unbound controls', () => {
@@ -44,21 +44,36 @@ describe('ControllerLayout', () => {
     expect(rows(left)).toEqual([
       ['LT', 'L2'],
       ['LB', 'L1'],
+      [t('controllerLayout.view'), 'SELECT'],
       [t('controllerLayout.leftStick'), 'Move'],
       [t('controllerLayout.leftStickPress'), 'L3'],
-      [t('controllerLayout.view'), 'SELECT'],
     ]);
     expect(rows(right)).toEqual([
       ['RT', 'R2'],
       ['RB', 'R1'],
+      [t('controllerLayout.menu'), 'START'],
       ['Y', t('playing.triangle'), t('playing.triangle')],
-      ['X', t('playing.square'), t('playing.square')],
       ['B', t('playing.circle'), t('playing.circle')],
       ['A', t('playing.cross'), 'Ollie'],
+      ['X', t('playing.square'), t('playing.square')],
       [t('controllerLayout.rightStickPress'), 'R3'],
-      [t('controllerLayout.menu'), 'START'],
     ]);
     expect(getAllByRole('img').length).toBeGreaterThan(4);
+  });
+
+  it('draws a line from every control in use to its row, and none for the others', () => {
+    const { container, getByLabelText } = render(() => (
+      <ControllerLayout layout={{ a: 'Jump', dpadUp: 'Map', menu: 'Pause' }} />
+    ));
+    expect(getByLabelText(t('controllerLayout.controllerAlt'))).toBeInTheDocument();
+    const lines = [...container.querySelectorAll('[data-leader]')];
+    expect(lines.map((line) => line.getAttribute('data-leader'))).toEqual(['dpadUp', 'menu', 'a']);
+  });
+
+  it('keeps the words of an action as the game wrote them', () => {
+    const label = 'Look behind / car missions / horn';
+    const { container } = render(() => <ControllerLayout layout={{ a: label }} />);
+    expect(container.querySelector('li')?.textContent).toBe(label);
   });
 
   it('hasControllerLayout is false for an empty or missing layout', () => {

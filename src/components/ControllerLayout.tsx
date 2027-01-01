@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { createMemo, For, Show } from 'solid-js';
-import imgController from '@/assets/controller/controller_xboxseries.svg';
 import imgA from '@/assets/controller/xbox_button_color_a.svg';
 import imgB from '@/assets/controller/xbox_button_color_b.svg';
 import imgX from '@/assets/controller/xbox_button_color_x.svg';
@@ -27,6 +26,7 @@ import {
   type PlayStationButton,
 } from '../lib/playstation';
 import type { ControllerLayoutKey, Game } from '../types';
+import ControllerDrawing from './ControllerDrawing';
 import s from './ControllerLayout.module.css';
 import PlayStationGlyph, { playStationButtonName } from './PlayStationGlyph';
 
@@ -55,29 +55,30 @@ const CONTROLS: Record<ControllerLayoutKey, { src: string; name: () => string }>
 };
 
 // Split by the hand that operates the control, so each list sits on the
-// matching side of the controller graphic.
+// matching side of the drawing, in the order that keeps its lines apart
+// (TARGETS in lib/controllerDrawing.ts).
 const LEFT_SIDE: ControllerLayoutKey[] = [
   'lt',
   'lb',
+  'view',
   'leftStick',
   'leftStickPress',
-  'dpad',
   'dpadUp',
-  'dpadDown',
   'dpadLeft',
+  'dpad',
+  'dpadDown',
   'dpadRight',
-  'view',
 ];
 const RIGHT_SIDE: ControllerLayoutKey[] = [
   'rt',
   'rb',
+  'menu',
   'y',
-  'x',
   'b',
   'a',
+  'x',
   'rightStick',
   'rightStickPress',
-  'menu',
 ];
 
 export function hasControllerLayout(game: Game | null | undefined): boolean {
@@ -101,7 +102,7 @@ interface Binding {
 const buttonName = (button: PlayStationButton | null) =>
   button && isPlayStationSymbol(button) ? playStationButtonName(button) : null;
 
-/** The game's button mapping around a controller graphic (in-game menu). */
+/** The game's button mapping around a drawing of the controller (in-game menu). */
 export default function ControllerLayout(props: Props) {
   const bindings = (keys: ControllerLayoutKey[]) =>
     keys.flatMap<Binding>((key) => {
@@ -117,14 +118,34 @@ export default function ControllerLayout(props: Props) {
       when={p.of.label}
       fallback={<span class={`${s.label} ${s.name}`}>{buttonName(p.of.button)}</span>}
     >
-      {(label) => <span class={s.label}>{label()}</span>}
+      {(label) => (
+        <span class={s.label}>
+          {/* "Look behind / car missions" breaks after the slash, if it has to. */}
+          <For each={label().split(' / ')}>
+            {(part, i) => (
+              <>
+                {i() > 0 && ' '}
+                <span class={s.part}>
+                  {part}
+                  {i() < label().split(' / ').length - 1 && ' /'}
+                </span>
+              </>
+            )}
+          </For>
+        </span>
+      )}
     </Show>
   );
   const Icon = (p: { of: Binding }) => (
     <img class={s.icon} src={CONTROLS[p.of.key].src} alt={CONTROLS[p.of.key].name()} />
   );
+  // A column of its own, so that the labels line up.
   const Glyph = (p: { of: Binding }) => (
-    <Show when={p.of.button}>{(button) => <PlayStationGlyph button={button()} />}</Show>
+    <Show when={props.playstation}>
+      <span class={s.glyph}>
+        <Show when={p.of.button}>{(button) => <PlayStationGlyph button={button()} />}</Show>
+      </span>
+    </Show>
   );
 
   return (
@@ -141,7 +162,7 @@ export default function ControllerLayout(props: Props) {
             )}
           </For>
         </ul>
-        <img class={s.controller} src={imgController} alt={t('controllerLayout.controllerAlt')} />
+        <ControllerDrawing left={left().map((b) => b.key)} right={right().map((b) => b.key)} />
         <ul class={s.side}>
           <For each={right()}>
             {(b) => (

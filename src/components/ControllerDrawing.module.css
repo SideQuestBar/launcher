@@ -1,0 +1,112 @@
+.drawing {
+  display: block;
+  width: 28rem;
+  overflow: visible;
+}
+
+.body {
+  fill: url(#controller-body);
+  stroke: rgba(255, 255, 255, 0.14);
+}
+
+/* A control the game doesn't use. */
+.part {
+  fill: #2a2e38;
+  stroke: rgba(255, 255, 255, 0.1);
+  stroke-width: 1;
+}
+
+.part text {
+  fill: rgba(255, 255, 255, 0.35);
+  stroke: none;
+  font-size: 10px;
+  font-weight: 800;
+  text-anchor: middle;
+}
+
+.well {
+  fill: #12141a;
+}
+
+.dish {
+  fill: rgba(0, 0, 0, 0.18);
+  stroke: none;
+}
+
+.guide {
+  fill: #12141a;
+  stroke: rgba(255, 255, 255, 0.12);
+}
+
+.on {
+  fill: #dfe2e9;
+  stroke: none;
+}
+
+.on .well {
+  fill: #12141a;
+  stroke: rgba(255, 255, 255, 0.35);
+}
+
+.on text {
+  fill: #14161b;
+}
+
+.on.a {
+  fill: #7db700;
+}
+
+.on.b {
+  fill: #ef4e29;
+}
+
+.on.x {
+  fill: #0a9ce8;
+}
+
+.on.y {
+  fill: #ffb400;
+}
+
+/* ─── The lines to the rows ──────────────────────────────────────────────── */
+
+.leader {
+  --line: rgba(255, 255, 255, 0.42);
+}
+
+.to-a {
+  --line: #7db700;
+}
+
+.to-b {
+  --line: #ef4e29;
+}
+
+.to-x {
+  --line: #0a9ce8;
+}
+
+.to-y {
+  --line: #ffb400;
+}
+
+.leader polyline {
+  fill: none;
+  stroke: var(--line);
+  stroke-width: 1.2;
+  stroke-linejoin: round;
+}
+
+.leader circle {
+  fill: #fff;
+  stroke: #14161b;
+  stroke-width: 1.2;
+}
+
+/* In their own colour, the line ends at the button without one. */
+.to-a circle,
+.to-b circle,
+.to-x circle,
+.to-y circle {
+  display: none;
+}
